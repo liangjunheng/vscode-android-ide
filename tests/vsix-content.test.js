@@ -181,7 +181,7 @@ async function activateBundle(source, extensionPath) {
       onDidRenameFiles: disposable,
       onDidChangeWorkspaceFolders: disposable,
     },
-    window: { createOutputChannel: () => ({ appendLine() {}, dispose() {}, show() {} }), registerWebviewViewProvider: id => { state.views.push(id); return disposable(); }, showErrorMessage: async () => undefined },
+    window: { createOutputChannel: () => ({ appendLine() {}, dispose() {}, show() {} }), registerWebviewViewProvider: id => { state.views.push(id); return disposable(); }, showErrorMessage: async () => undefined, showQuickPick: async () => undefined, showInputBox: async () => undefined },
     commands: {
       registerCommand: id => { state.commands.push(id); return disposable(); },
       executeCommand: async (id, ...args) => { if (id === 'setContext') state.contexts.push(args); },

@@ -8,6 +8,7 @@ import { AndroidBuildController } from './androidBuild';
 import { registerAndroidDebugging } from './android-debugger/debugging';
 import { initializeRuntimeContext, resetRuntimeContext } from './runtimeContext';
 import { registerJvmDebugger } from './android-debugger/jvm-debugger/adapter';
+import { ensureGradleJavaHome, selectGradleJavaHome } from './gradleJavaHome';
 
 let closeDebuggers: (() => Promise<void>) | undefined;
 
@@ -26,6 +27,7 @@ async function refreshGradleProjectContext(): Promise<void> {
 export function activate(ctx: vscode.ExtensionContext) {
   // Android 工作区才显示设备视图；文件增删改名或工作区切换后重新计算上下文。
   refreshGradleProjectContext().catch(error => vscode.window.showErrorMessage(String(error)));
+  ensureGradleJavaHome().catch(error => vscode.window.showErrorMessage(String(error)));
   ctx.subscriptions.push(
     vscode.workspace.onDidCreateFiles(() => refreshGradleProjectContext().catch(error => vscode.window.showErrorMessage(String(error)))),
     vscode.workspace.onDidDeleteFiles(() => refreshGradleProjectContext().catch(error => vscode.window.showErrorMessage(String(error)))),
@@ -87,6 +89,7 @@ export function activate(ctx: vscode.ExtensionContext) {
     vscode.commands.registerCommand('android-ide.screenshot', (arg: any) => arg?.serial && running.screenshot(arg.serial)),
     vscode.commands.registerCommand('android-ide.screenRecord', (arg: any) => arg?.serial && running.toggleRecording(arg.serial)),
     vscode.commands.registerCommand('android-ide.refresh', refresh),
+    vscode.commands.registerCommand('android-ide.gradleSetting', () => selectGradleJavaHome().catch(error => vscode.window.showErrorMessage(String(error)))),
     vscode.commands.registerCommand('android-ide.mirroredSerial', () => running.mirroredSerial()),
     vscode.commands.registerCommand('android-ide.stopMirror', () => running.stopMirroring()),
     vscode.commands.registerCommand('android-ide.selectDevice', (device: any) => running.select(device)),

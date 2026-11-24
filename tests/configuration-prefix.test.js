@@ -143,7 +143,7 @@ test('runtime registers only android-ide commands and views', () => {
     vscode, './android-debugger/debugging': { registerAndroidDebugging: () => ({ async dispose() {} }) }, './deviceManager': deviceManager,
     './runningDevices': { RunningDeviceView: Provider }, './deviceExplorer': { DeviceExplorerController: Provider },
     './androidBuild': { AndroidBuildController: Provider }, './logcat': { LogcatView: Provider },
-    './extendedControls': {}, './android-debugger/jvm-debugger/adapter': { registerJvmDebugger() {} },
+    './extendedControls': {}, './gradleJavaHome': { async ensureGradleJavaHome() {} }, './android-debugger/jvm-debugger/adapter': { registerJvmDebugger() {} },
   });
   extension.activate({ extensionPath: '', subscriptions: [] });
   const p = require('../package.json');
@@ -152,8 +152,14 @@ test('runtime registers only android-ide commands and views', () => {
   const declared = Object.values(p.contributes.views).flat().map(view => view.id).sort();
   assert.deepEqual([...views].sort(), declared);
   for (const id of views) assert.ok(id.startsWith('android-ide.'), id);
+  const more = p.contributes.menus['view/title'].find(menu => menu.submenu === 'android-ide.more');
+  assert.equal(more.group, 'navigation@4');
+  assert.equal(p.contributes.menus['view/title'].find(menu => menu.command === 'android-ide.refresh').group, 'navigation@3');
+  assert.equal(p.contributes.submenus.find(menu => menu.id === more.submenu).icon, '$(ellipsis)');
+  assert.deepEqual(p.contributes.menus[more.submenu].map(menu => menu.command), ['android-ide.gradleSetting']);
   for (const menu of p.contributes.menus['view/title']) {
-    assert.ok(commands.has(menu.command));
+    if (menu.command) assert.ok(commands.has(menu.command));
+    else assert.ok(p.contributes.submenus.some(submenu => submenu.id === menu.submenu));
     assert.equal(menu.when, 'view == android-ide.runningDevice');
   }
 });

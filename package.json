@@ -184,6 +184,10 @@
         "command": "android-ide.addDevice",
         "title": "Device Tools: Select Device",
         "icon": "$(device-mobile)"
+      },
+      {
+        "command": "android-ide.gradleSetting",
+        "title": "Gradle Setting"
       }
     ],
     "menus": {
@@ -208,9 +212,27 @@
           "command": "android-ide.refresh",
           "when": "view == android-ide.runningDevice",
           "group": "navigation@3"
+        },
+        {
+          "submenu": "android-ide.more",
+          "when": "view == android-ide.runningDevice",
+          "group": "navigation@4"
+        }
+      ],
+      "android-ide.more": [
+        {
+          "command": "android-ide.gradleSetting",
+          "when": "view == android-ide.runningDevice"
         }
       ]
     },
+    "submenus": [
+      {
+        "id": "android-ide.more",
+        "label": "More",
+        "icon": "$(ellipsis)"
+      }
+    ],
     "debuggers": [
       {
         "type": "android-jvm",

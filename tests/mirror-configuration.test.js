@@ -16,7 +16,7 @@ const { transformSync } = require('esbuild');
 
 // 执行真实activate配置及Build/Explorer接线；Node>=22 VM回归断言命名空间读写、恢复、资源归属和只读provider的延迟取值/错误传播。
 function fixture(initializeError) {
-  const f = { value: false, workspaceValue: undefined, workspaceMode: undefined, globalMode: undefined, writes: [], applied: [], errors: [], instances: [], subscriptions: [], fail: false };
+  const f = { value: false, workspaceValue: undefined, workspaceMode: undefined, globalMode: undefined, writes: [], applied: [], errors: [], instances: [], subscriptions: [], fail: false, gradleJavaHomeCalls: 0 };
   const listener = { disposed: false, dispose() { this.disposed = true; } };
   const vscode = {
     ConfigurationTarget: { Global: 1, Workspace: 2 },
@@ -30,13 +30,13 @@ function fixture(initializeError) {
       onDidChangeConfiguration: fn => { f.listener = fn; return listener; },
     },
     debug: { registerDebugAdapterDescriptorFactory() {} },
-    commands: { registerCommand() {}, async executeCommand() {} }, window: { registerWebviewViewProvider() {}, showErrorMessage: error => f.errors.push(error) },
+    commands: { registerCommand(id, handler) { if (id === 'android-ide.gradleSetting') f.openGradleSetting = handler; }, async executeCommand() {} }, window: { registerWebviewViewProvider() {}, showErrorMessage: error => f.errors.push(error) },
   };
   class Running {
     constructor(ext, action, preference) { this.preference = preference; f.instances.push(this); }
     async applyDeviceViewMode(visible) { if (f.rejectApply) throw new Error('stream failed'); f.applied.push(visible); }
   }
-  const deps = { './android-debugger/debugging': { registerAndroidDebugging: () => ({ async dispose() {} }) }, './android-debugger/jvm-debugger/adapter': { registerJvmDebugger() {} }, './deviceExplorer': { DeviceExplorerController: class {
+  const deps = { './android-debugger/debugging': { registerAndroidDebugging: () => ({ async dispose() {} }) }, './android-debugger/jvm-debugger/adapter': { registerJvmDebugger() {} }, './gradleJavaHome': { async ensureGradleJavaHome() { f.gradleJavaHomeCalls++; }, async selectGradleJavaHome() { f.gradleSelections = (f.gradleSelections || 0) + 1; if (f.gradleSelectionError) throw f.gradleSelectionError; } }, './deviceExplorer': { DeviceExplorerController: class {
     // 保存只读provider但激活时不取值，wiring回归验证Build尚未创建时无访问。
     constructor(post, currentApplicationId, resolveDebugProject) { this.currentApplicationId = currentApplicationId; this.resolveDebugProject = resolveDebugProject; f.explorer = this; }
     async dispose() {}
@@ -62,9 +62,20 @@ test('extension starts Gradle initialization during activation and displays init
   const f = fixture(new Error('cache read failed'));
   assert.doesNotThrow(() => f.activate());
   assert.equal(f.build.initialized, true);
+  assert.equal(f.gradleJavaHomeCalls, 1);
   assert.ok(f.subscriptions.includes(f.build));
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(f.errors, ['Error: cache read failed']);
+});
+
+// 功能点：Gradle 设置菜单命令；受影响对象：activate 与 JDK 选择器；复现路径：激活后执行命令及模拟保存失败；范围：单次调用和错误提示；入口：本文件；预期：复用选择器且错误可见；判据：次数和消息匹配。
+test('Gradle Setting command opens the picker and displays failures', async () => {
+  const f = fixture(); f.activate();
+  await f.openGradleSetting();
+  assert.equal(f.gradleSelections, 1);
+  f.gradleSelectionError = new Error('settings write failed');
+  await f.openGradleSetting();
+  assert.deepEqual(f.errors, ['Error: settings write failed']);
 });
 
 // npm test：按钮默认写用户配置，已有工作区覆盖时只更新覆盖值，配置写入失败向按钮传播。
