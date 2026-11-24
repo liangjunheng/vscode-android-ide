@@ -1,9 +1,9 @@
 /**
  * 功能点：JVM 真实引擎注册、参数准备与只读协议诊断。
- * 受影响对象：registerJvmDebugger、registerJvmDiagnostics、findJava、android-jvm descriptor、扩展设置与会话日志。
- * 复现路径：Node>=22，VM 加载真实源码，mock vscode/fs/findJava；构造准备完成的 Launch/Attach 会话。
- * 测试范围：唯一 factory、真实 executable 参数、配置优先级、独立日志、缺失 JAR、非法类型、原始错误与只读 trace；保留 JDK 发现回归。
- * 执行入口：node --test tests/jvm-debugger.test.js；本任务仅编写，不执行。
+ * 受影响对象：registerJvmDebugger、registerJvmDiagnostics、共享 JDK、verifyDebuggerJava、android-jvm descriptor 与会话日志。
+ * 复现路径：Node>=22，VM 加载真实源码，替换宿主、文件系统和 Java 探测；构造 Launch/Attach 与 JDK 更换。
+ * 测试范围：准确 executable 参数、共享 JDK、版本/JDI、禁止换用其他 JDK、独立日志、非法类型、原始错误与只读诊断。
+ * 执行入口：node --test tests/jvm-debugger.test.js。
  * 预期结果：真实 JAR 直接处理 DAP，无 provider、代理、设备调用或子会话，诊断不改消息且保留连接错误。
  * 判据：descriptor、设置、原始错误、日志和 JDK 发现全部符合断言；不支持的宿主或模块调用立即失败。
  */
@@ -15,8 +15,10 @@ const vm = require('node:vm');
 const { transformSync } = require('esbuild');
 
 /** 功能：隔离加载真实入口；输入设置及失败条件；输出注册记录、文件操作和可调用 factory，不提供设备 API。 */
+class FixtureJdkError extends Error {}
+
 function fixture(options = {}) {
-  const f = { lines: [], shown: [], registrations: [], trackers: [], settings: [], reads: [], disposed: [], homes: [], checked: [], directories: [], values: options.settings ?? {} };
+  const f = { lines: [], shown: [], registrations: [], trackers: [], settings: [], reads: [], disposed: [], homes: [], verified: [], checked: [], directories: [], jdkFailures: [], values: options.settings ?? {}, home: options.home ?? '/jdk with spaces' };
   const output = { appendLine: line => f.lines.push(line), show: value => f.shown.push(value), dispose: () => f.disposed.push('output') };
   const uri = fsPath => ({ fsPath });
   const vscode = {
@@ -44,10 +46,14 @@ function fixture(options = {}) {
         if (options.directoryError) throw options.directoryError;
       },
     },
-    './java': { async findJava(home) {
-      f.homes.push(home);
+    '../../gradleJavaHome': { GradleJdkError: FixtureJdkError, requireGradleJavaRuntime() {
+      f.homes.push(f.home);
+      if (options.homeError) throw options.homeError;
+      return { home: f.home, java: path.join(f.home, 'bin', 'java') };
+    } },
+    './java': { async verifyDebuggerJava(java) {
+      f.verified.push(java);
       if (options.javaError) throw options.javaError;
-      return { java: path.join('/jdk with spaces', 'bin', 'java'), version: 21, source: 'mock' };
     } },
   };
   const module = { exports: {} };
@@ -55,7 +61,7 @@ function fixture(options = {}) {
     { module, exports: module.exports, require(id) { assert.ok(Object.hasOwn(deps, id), '禁止额外依赖：' + id); return deps[id]; } });
   const context = { subscriptions: [], extensionUri: uri('/extension with spaces'), logUri: uri('/session logs') };
   if (options.diagnosticsOnly) module.exports.registerJvmDiagnostics(context);
-  else module.exports.registerJvmDebugger(context);
+  else module.exports.registerJvmDebugger(context, error => f.jdkFailures.push(error));
   return Object.assign(f, { api: module.exports, context, vscode, factory: f.registrations[0]?.[1], trackerFactory: f.trackers[0][1] });
 }
 
@@ -80,7 +86,9 @@ test('JVM registers one real executable factory and one read-only tracker for la
     assert.equal(JSON.stringify(input), before);
     assert.deepEqual(f.settings.at(-1), ['android-ide.jvmDebugger', input.workspaceFolder.uri]);
   }
-  assert.deepEqual(f.homes, [undefined, undefined]);
+  assert.deepEqual(f.homes, [f.home, f.home]);
+  assert.deepEqual(f.verified, Array(2).fill(path.join(f.home, 'bin', 'java')));
+  assert.equal(f.reads.includes('javaHome'), false);
   assert.deepEqual(f.directories, [['/session logs', true], ['/session logs', true]]);
   assert.equal(f.context.subscriptions.length, 3);
   for (const disposable of f.context.subscriptions) disposable.dispose();
@@ -89,15 +97,19 @@ test('JVM registers one real executable factory and one read-only tracker for la
 
 // 功能：读取所属目录设置；输入带空格参数与 JDK；输出未经 shell 拼接的准确参数及独立会话日志。
 test('JVM executable respects workspace settings and isolates session log files', async () => {
-  const settings = { javaHome: '/custom jdk', adapterJvmArgs: ['-Xmx1g', '-Dlabel=hello world'], logLevel: 'WARN' };
-  const f = fixture({ settings });
+  const settings = { javaHome: '/ignored old setting', adapterJvmArgs: ['-Xmx1g', '-Dlabel=hello world'], logLevel: 'WARN' };
+  const f = fixture({ settings, home: '/first shared jdk' });
   const first = await f.factory.createDebugAdapterDescriptor(session({}, 'one'));
+  f.home = '/second shared jdk';
   const second = await f.factory.createDebugAdapterDescriptor(session({}, 'two'));
   assert.deepEqual(first.args.slice(0, 2), settings.adapterJvmArgs);
   assert.equal(first.args.at(-1), 'WARN');
   assert.equal(first.args[first.args.indexOf('--log-file') + 1], path.join(f.context.logUri.fsPath, 'jvm-one.log'));
   assert.equal(second.args[second.args.indexOf('--log-file') + 1], path.join(f.context.logUri.fsPath, 'jvm-two.log'));
-  assert.deepEqual(f.homes, ['/custom jdk', '/custom jdk']);
+  assert.deepEqual(f.homes, ['/first shared jdk', '/second shared jdk']);
+  assert.equal(first.command, path.join('/first shared jdk', 'bin', 'java'));
+  assert.equal(second.command, path.join('/second shared jdk', 'bin', 'java'));
+  assert.equal(f.reads.includes('javaHome'), false);
   assert.deepEqual(settings.adapterJvmArgs, ['-Xmx1g', '-Dlabel=hello world']);
 });
 
@@ -137,11 +149,16 @@ test('JVM rejects malformed user arguments and settings without preparing the ru
       assert.deepEqual(f.homes, []); assert.deepEqual(f.directories, []);
     }
   }
-  for (const value of [null, 17, [], {}]) {
-    const f = fixture({ settings: { javaHome: value } });
-    await assert.rejects(f.factory.createDebugAdapterDescriptor(session()), /javaHome 必须是字符串/);
-    assert.deepEqual(f.homes, []);
-  }
+});
+
+// 功能：共享配置失败后保持原始错误，不启动探测或创建日志。
+test('JVM does not select a different JDK when shared configuration fails', async () => {
+  const error = new FixtureJdkError('Invalid android-ide.gradle.java.home');
+  const f = fixture({ homeError: error, settings: { javaHome: '/unused' } });
+  await assert.rejects(f.factory.createDebugAdapterDescriptor(session()), actual => actual === error);
+  assert.deepEqual(f.verified, []);
+  assert.deepEqual(f.jdkFailures, [error]);
+  assert.deepEqual(f.directories, []);
 });
 
 // 功能：保留准备失败原始对象；输入 JDK 与目录错误；输出同一错误而非包装、吞掉或替换。
@@ -203,31 +220,36 @@ test('JVM diagnostics can still be registered without registering an engine', ()
 test('JVM settings use extension-owned namespace at the engine boundary', () => {
   const properties = require('../package.json').contributes.configuration.properties;
   assert.equal(Object.keys(properties).some(key => key.startsWith('kotlinDebugger.')), false);
-  for (const key of ['javaHome', 'adapterJvmArgs', 'traceProtocol', 'logLevel']) assert.ok(Object.hasOwn(properties, 'android-ide.jvmDebugger.' + key));
-  for (const file of ['src/android-debugger/jvm-debugger/java.ts', 'src/android-debugger/jvm-debugger/adapter.ts']) {
-    const source = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
-    assert.equal(source.includes('kotlinDebugger'), false, file);
-    assert.ok(source.includes('android-ide.jvmDebugger'), file);
-  }
+  for (const key of ['adapterJvmArgs', 'traceProtocol', 'logLevel']) assert.ok(Object.hasOwn(properties, 'android-ide.jvmDebugger.' + key));
+  assert.ok(Object.hasOwn(properties, 'android-ide.gradle.java.home'));
+  assert.equal(Object.hasOwn(properties, 'android-ide.jvmDebugger.javaHome'), false);
 });
 
-// 功能：保留真实 JDK 发现边界；输入旧 Java、缺 JDI 与受支持 JDK；输出精确接受结果及缓存，不调用真实进程。
-test('JDK discovery requires Java 17 and jdk.jdi without invoking shells', async () => {
+// 功能：校验传入的准确 Java 路径；输入旧 Java、缺 JDI 与有效 JDK；输出原错误或路径限定的验证结果。
+test('the selected JDK must provide Java 17 and jdk.jdi without invoking shells', async () => {
   const source = transformSync(fs.readFileSync(path.join(__dirname, '../src/android-debugger/jvm-debugger/java.ts'), 'utf8'), { loader: 'ts', format: 'cjs' }).code;
+  const java = path.join('/selected jdk', 'bin', 'java');
   for (const [version, jdi, accepted] of [[8, true, false], [17, false, false], [17, true, true], [21, true, true]]) {
     const module = { exports: {} }, calls = [];
     const deps = {
-      fs: { existsSync: file => file === path.join('/jdk', 'bin', process.platform === 'win32' ? 'java.exe' : 'java') },
-      child_process: { execFile(command, args, options, callback) { calls.push({ command, args }); callback(null, args[0] === '-version' ? `openjdk version "${version}.0.1"` : jdi ? `jdk.jdi@${version}` : 'java.base@17', ''); } },
+      '../../gradleJavaHome': { GRADLE_JAVA_HOME_SETTING: 'android-ide.gradle.java.home', GradleJdkError: class extends Error {} },
+      'node:child_process': { execFile(command, args, options, callback) {
+        calls.push({ command, args: Array.from(args), shell: options.shell });
+        callback(null, args[0] === '-version' ? '' : jdi ? `jdk.jdi@${version}` : 'java.base@17', args[0] === '-version' ? `openjdk version "${version}.0.1"` : '');
+      } },
+      'node:util': { promisify: fn => (...args) => new Promise((resolve, reject) => fn(...args, (error, stdout, stderr) => error ? reject(error) : resolve({ stdout, stderr }))) },
     };
-    vm.runInNewContext(source, { module, exports: module.exports, require: id => deps[id] ?? require(id), process: { platform: process.platform, env: { JAVA_HOME: '/jdk', PATH: '' } } });
-    assert.equal(module.exports.parseJavaVersion('java version "1.8.0_402"'), 8);
-    assert.equal(module.exports.parseJavaVersion('openjdk version "21.0.4"'), 21);
-    assert.equal(module.exports.parseJavaVersion('not java'), 0);
+    vm.runInNewContext(source, { module, exports: module.exports, require: id => { assert.ok(Object.hasOwn(deps, id), id); return deps[id]; } });
+    const { parseJavaVersion, verifyDebuggerJava } = module.exports;
+    assert.equal(parseJavaVersion('java version "1.8.0_402"'), 8);
+    assert.equal(parseJavaVersion('openjdk version "21.0.4"'), 21);
+    assert.equal(parseJavaVersion('not java'), 0);
     if (accepted) {
-      assert.equal((await module.exports.findJava(undefined)).version, version);
-      await module.exports.findJava(undefined); assert.equal(calls.length, 2);
-    } else await assert.rejects(module.exports.findJava(undefined), /No suitable JDK/);
-    assert.ok(calls.every(call => call.command.endsWith(process.platform === 'win32' ? 'java.exe' : 'java')));
+      await verifyDebuggerJava(java);
+      await verifyDebuggerJava(java);
+      assert.equal(calls.length, 2);
+    } else await assert.rejects(verifyDebuggerJava(java), version < 17 ? /JDK 17.*android-ide\.gradle\.java\.home/ : /jdk\.jdi.*android-ide\.gradle\.java\.home/);
+    assert.deepEqual(calls.map(call => call.args[0]), version < 17 ? ['-version'] : ['-version', '--list-modules']);
+    assert.ok(calls.every(call => call.command === java && call.shell === undefined));
   }
 });

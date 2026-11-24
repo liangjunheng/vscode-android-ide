@@ -725,7 +725,12 @@
     "configuration": {
       "title": "VSCode Android IDE",
       "properties": {
-        "android-ide.jvmDebugger.javaHome": { "type": "string", "default": "", "description": "Full JDK 17+ for the bundled JVM debugger; defaults to JAVA_HOME and PATH." },
+        "android-ide.gradle.java.home": {
+          "type": "string",
+          "scope": "machine-overridable",
+          "default": "",
+          "description": "JDK home for Gradle and the bundled Kotlin/Java debugger. When empty, use JAVA_HOME inherited by VS Code. The debugger requires JDK 17 or later with jdk.jdi."
+        },
         "android-ide.jvmDebugger.adapterJvmArgs": { "type": "array", "items": { "type": "string" }, "default": ["-Xmx512m"] },
         "android-ide.jvmDebugger.traceProtocol": { "type": "boolean", "default": false, "description": "Trace JVM DAP messages in the Android Kotlin/Java Debugger output channel." },
         "android-ide.jvmDebugger.logLevel": { "type": "string", "enum": ["ERROR", "WARN", "INFO", "DEBUG", "TRACE"], "default": "INFO" },

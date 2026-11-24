@@ -1,6 +1,6 @@
 /**
  * 功能点：注册的直接JVM descriptor启动真实JAR并调试本地Java fixture。
- * 受影响对象：registerJvmDebugger、findJava、真实JAR stdio DAP和测试自有HotSpot进程。
+ * 受影响对象：registerJvmDebugger、共享 JDK 配置、真实 JAR stdio DAP 和测试自有 HotSpot 进程。
  * 复现路径：Node>=22、esbuild、完整JDK17+及已构建JAR；显式ANDROID_REAL_ENGINES_TEST=1；
  *   ANDROID_REAL_JAVA_HOME或JAVA_HOME必须指定真实JDK。context使用固定extensionUri/logUri/subscriptions。
  * 测试范围：直接Executable、initialize、attach、initialized、断点、stopped、栈、局部变量、
@@ -83,7 +83,11 @@ async function descriptor(context, javaHome) {
   }
   const vscode = {
     Uri: { joinPath: (uri, ...parts) => ({ fsPath: path.join(uri.fsPath, ...parts) }) }, DebugAdapterExecutable: Executable,
-    workspace: { getConfiguration: () => ({ get: (key, fallback) => key === 'javaHome' ? javaHome : fallback }) },
+    workspace: { getConfiguration(section) {
+      if (section === 'android-ide.gradle') return { inspect(key) { assert.equal(key, 'java.home'); return { globalValue: javaHome }; } };
+      assert.equal(section, 'android-ide.jvmDebugger');
+      return { get: (_key, fallback) => fallback };
+    } },
     window: { createOutputChannel: () => ({ appendLine() {}, dispose() {} }) },
     debug: {
       registerDebugAdapterTrackerFactory: () => ({ dispose() {} }),

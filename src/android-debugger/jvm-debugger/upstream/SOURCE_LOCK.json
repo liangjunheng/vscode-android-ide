@@ -73,10 +73,10 @@
     {
       "path": "adapter/src/main/kotlin/dev/ktdebug/Main.kt",
       "sourcePath": "adapter/src/main/kotlin/dev/ktdebug/Main.kt",
-      "bytes": 2973,
-      "sha256": "711d115e5fe9959fdea376f2bd6f02742be76a29a2a4babc32802864ac475b17",
+      "bytes": 2978,
+      "sha256": "2ba647eaf9117fd2bde46a865f402c9e3e3734d49df9aaa56b2e67e285babfbc",
       "upstreamSha256": "4c7cc0824e724b20500af0e5590fffa93b03565aa770dd8125826b1355fc9037",
-      "adaptation": "JDK诊断设置路径改为android-ide.jvmDebugger.javaHome，避免扩展前缀冲突"
+      "adaptation": "JDK诊断指向共享设置android-ide.gradle.java.home，只有未配置时才使用JAVA_HOME"
     },
     {
       "path": "adapter/src/main/kotlin/dev/ktdebug/dap/KotlinDebugServer.kt",

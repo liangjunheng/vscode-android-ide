@@ -1,6 +1,6 @@
 /**
  * 功能点：直接JVM引擎descriptor的启动边界，替代已删除传输wrapper。
- * 受影响对象：registerJvmDebugger及公开provider配置、findJava和宿主Executable。
+ * 受影响对象：registerJvmDebugger、公开 provider、共享 JDK 及宿主 Executable。
  * 复现路径：真实注册并创建descriptor，仅模拟文件系统、JDK查找与宿主API。
  * 测试范围：配置优先级、空参数、日志隔离、缺JAR及原始查找错误；协议字节交由真实引擎入口覆盖。
  * 执行入口：node --test tests/android-engine-transport.test.js。
@@ -14,7 +14,7 @@ const { jvmFixture } = require('./fixture/android-public.cjs');
 
 // 功能：会话显式空参数覆盖宿主默认；输入两个会话；输出独立日志且无额外进程。
 test('直接descriptor保留空JVM参数并按会话隔离日志', async t => {
-  const f = jvmFixture({ settings: { javaHome: '/test/jdk', adapterJvmArgs: ['-Xmx1g'], logLevel: 'WARN' } }); t.after(f.close);
+  const f = jvmFixture({ javaHome: '/test/jdk', settings: { adapterJvmArgs: ['-Xmx1g'], logLevel: 'WARN' } }); t.after(f.close);
   const config = await f.resolve({ java: { adapterJvmArgs: [], logLevel: 'TRACE' } });
   const a = await f.descriptor.createDebugAdapterDescriptor({ id: 'a', configuration: config, workspaceFolder: f.folder });
   const b = await f.descriptor.createDebugAdapterDescriptor({ id: 'b', configuration: {}, workspaceFolder: f.folder });

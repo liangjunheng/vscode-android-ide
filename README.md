@@ -41,7 +41,7 @@ VSCode Android IDE brings Android development tools into VS Code. Manage emulato
 
 - The unified `android-debug` contribution provides Native, JVM, and Dual (Native and JVM) Launch/Attach configurations. Native starts a `type: "lldb"` CodeLLDB child; JVM uses the bundled JDI/JDWP adapter JAR through `type: "android-jvm"`.
 - Native, JVM, and Dual Launch/Attach open Run and Debug without implicitly running Gradle or installing an APK. Processes can attach to the selected PID through a session-owned ADB forward. External configurations retain their original adapters.
-- The JVM adapter needs a full JDK 17+ with `jdk.jdi`. Its independent settings are `android-ide.jvmDebugger.javaHome`, `adapterJvmArgs`, `logLevel`, and `traceProtocol` under the same prefix; it does not register the upstream extension's settings.
+- The JVM adapter needs a full JDK 17+ with `jdk.jdi`. It uses `android-ide.gradle.java.home`, the same JDK as the Gradle Tooling service and the Gradle Wrapper launched by Device Tools. `adapterJvmArgs`, `logLevel`, and `traceProtocol` are still under `android-ide.jvmDebugger`.
 - Native package names come from the selected Gradle variant/APK or device process ownership. ABI resolution prefers explicit configuration and the installed app ABI, then compatible build/device candidates. Package or ABI selection appears only when automatic resolution is unavailable or ambiguous; device/build errors remain visible.
 - Requires a trusted workspace, a debuggable app, CodeLLDB, an installed Android SDK/NDK, and matching unstripped symbols. Native sessions do not start Maven or the JVM adapter; the extension's complete development build also builds the bundled JVM JAR.
 - Native sources and upstream provenance live under `src/android-debugger/native-debugger`. See [Native design and verification](docs/android-native-debugger.md) for tested scope and remaining device validation.
@@ -175,6 +175,7 @@ Settings, commands, and view IDs use the android-ide.* namespace exclusively. Th
 
 | Setting | Default | Purpose |
 |---|---:|---|
+| `android-ide.gradle.java.home` | VS Code’s `JAVA_HOME` | Shared JDK for the Gradle Tooling service, Gradle Wrapper, and bundled Kotlin/Java debugger. Change it in Device Tools → More → Gradle Setting. Changing the effective path refreshes Gradle projects and variants after any active operation completes. For JDK failures, use **edit config** next to the error in the Device Tools status row below the Logcat button. |
 | android-ide.embeddedEmulator | true | Start emulators without their own window and show them in Running Devices. |
 | android-ide.mirrorVisible | true | Enable the device mirror surface. |
 | android-ide.deviceViewMode | mirror | Select mirror, explorer, processes, or hidden. |

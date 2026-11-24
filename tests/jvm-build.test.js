@@ -79,7 +79,7 @@ test('JVM upstream source lock matches copied bytes', () => {
       assert.ok(entry.adaptation, `${entry.path} 适配说明`);
       let original = fs.readFileSync(file, 'utf8');
       if (entry.path === adaptedPaths[0]) {
-        original = restoreAdaptation(original, 'android-ide.jvmDebugger.javaHome', 'kotlin' + 'Debugger.javaHome');
+        original = restoreAdaptation(original, 'android-ide.gradle.java.home\' (or JAVA_HOME if unset)', 'kotlin' + 'Debugger.javaHome\' (or JAVA_HOME)');
       } else if (entry.path === adaptedPaths[1]) {
         original = restoreAdaptation(original, '    val timeoutMs: Int?,', '    val timeoutMs: Int,');
         original = restoreAdaptation(original,

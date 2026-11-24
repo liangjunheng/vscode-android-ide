@@ -127,7 +127,12 @@ function jvmFixture(options = {}) {
   const api = source('src/android-debugger/jvm-debugger/adapter.ts', {
     vscode: f.vscode,
     fs: { existsSync: () => options.jar !== false, mkdirSync: directory => f.calls.push(['mkdir', directory]) },
-    './java': { findJava: async home => { f.calls.push(['java', home]); if (options.javaError) throw options.javaError; return { java: path.join(root, 'fixture-jdk', 'bin', 'java'), version: 21 }; } },
+    '../../gradleJavaHome': { GradleJdkError: class extends Error {}, requireGradleJavaRuntime: () => {
+      const home = options.javaHome ?? path.join(root, 'fixture-jdk');
+      f.calls.push(['java', home]);
+      return { home, java: path.join(home, 'bin', 'java') };
+    } },
+    './java': { verifyDebuggerJava: async () => { if (options.javaError) throw options.javaError; } },
   });
   api.registerJvmDebugger(f.context); f.descriptor = f.factories.get('android-jvm');
   return f;

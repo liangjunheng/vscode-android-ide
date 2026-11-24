@@ -36,7 +36,7 @@ fun main(args: Array<String>) {
         System.err.println(
             "The Kotlin debug adapter needs a full JDK (module jdk.jdi), but it is running on " +
                 "'${System.getProperty("java.home")}' which does not provide it. Point " +
-                "'android-ide.jvmDebugger.javaHome' (or JAVA_HOME) at a JDK 17+ installation."
+                "'android-ide.gradle.java.home' (or JAVA_HOME if unset) at a JDK 17+ installation."
         )
         exitProcess(2)
     }

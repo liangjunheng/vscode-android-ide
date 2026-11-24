@@ -70,7 +70,7 @@ test('android-ide configuration schema replaces command and view identities', ()
   assert.deepEqual(Object.keys(properties).filter(key => key.startsWith('android-ide.')).sort(), [
     'android-ide.deviceViewMode', 'android-ide.embeddedEmulator', 'android-ide.explorer.packageFilter',
     'android-ide.fixSoftwareRendering', 'android-ide.logcat.maxBytes', 'android-ide.mirrorIntervalMs', 'android-ide.mirrorVisible', 'android-ide.nativeMirror',
-    'android-ide.jvmDebugger.javaHome', 'android-ide.jvmDebugger.adapterJvmArgs', 'android-ide.jvmDebugger.traceProtocol', 'android-ide.jvmDebugger.logLevel',
+    'android-ide.gradle.java.home', 'android-ide.jvmDebugger.adapterJvmArgs', 'android-ide.jvmDebugger.traceProtocol', 'android-ide.jvmDebugger.logLevel',
   ].sort());
   const declaredSettings = new Set();
   for (const key of Object.keys(properties).filter(key => key.startsWith('android-debug.'))) assert.equal(declaredSettings.has(key), true, key);
