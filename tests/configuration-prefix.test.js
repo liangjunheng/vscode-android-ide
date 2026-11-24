@@ -1,8 +1,8 @@
 /**
- * 功能点：Gradle激活及配置、命令和视图前缀。
+ * 功能点：原生根目录激活及配置、命令和视图前缀。
  * 受影响对象：清单、extension.activate、设备命令与配置读取。
  * 复现路径：Node>=22，加载真实入口，隔离registerAndroidDebugging和registerJvmDebugger。
- * 测试范围：Gradle识别、编译输入、前缀一致性、本地配置与截图间隔。
+ * 测试范围：六项根目录及七项调试激活、无手写显示控制、编译输入、前缀一致性、本地配置与截图间隔。
  * 执行入口：node --test tests/configuration-prefix.test.js。
  * 预期结果：注册和配置符合清单，不加载调试引擎。
  * 判据：既有激活、配置、命令和视图断言全部满足。
@@ -14,49 +14,42 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { transformSync } = require('esbuild');
 
-// 功能点：Gradle 工作区识别；受影响对象：清单激活事件、refreshGradleProjectContext、设备视图与 Logcat。
-// 复现路径：根目录搜索超时、嵌套 Gradle、空目录、仅有 Manifest；测试范围：与 Gradle for Java 相同的十项激活事件及六种入口。
-// 执行入口：node --test tests/configuration-prefix.test.js；预期结果与判据：根构建入口精确激活，嵌套入口保留，Manifest 不匹配，不增加全局启动事件。
-test('extension activates for Gradle workspaces', () => {
-  const events = require('../package.json').activationEvents;
-  assert.deepEqual(events.filter(event => event.startsWith('workspaceContains:')), [
-    'workspaceContains:**/gradlew',
-    'workspaceContains:**/gradlew.bat',
+// 功能点：根目录及调试按需激活；受影响对象：清单、工具视图及调试配置提供方。
+// 复现路径：根目录含六种入口之一，或未激活时直接解析/选择动态调试配置。
+// 测试范围：六项根目录事件与七项调试事件，不递归、无全局或手写检测。
+// 执行入口：node --test tests/configuration-prefix.test.js；预期结果及判据：十三项原生事件精确一致且无重复。
+test('extension uses native root and debug activation events', () => {
+  assert.deepEqual(require('../package.json').activationEvents, [
+    'workspaceContains:gradlew',
+    'workspaceContains:gradlew.bat',
     'workspaceContains:build.gradle',
-    'workspaceContains:**/build.gradle',
     'workspaceContains:settings.gradle',
-    'workspaceContains:**/settings.gradle',
     'workspaceContains:build.gradle.kts',
-    'workspaceContains:**/build.gradle.kts',
     'workspaceContains:settings.gradle.kts',
-    'workspaceContains:**/settings.gradle.kts',
+    'onDebugResolve:android-tools',
+    'onDebugDynamicConfigurations:android-tools',
+    'onDebugResolve:android-debug',
+    'onDebugDynamicConfigurations:android-debug',
+    'onDebugResolve:lldb',
+    'onDebugResolve:android-jvm',
+    'onDebugDynamicConfigurations:android-jvm',
   ]);
-  assert.equal(events.some(event => event.includes('AndroidManifest.xml')), false);
-  assert.equal(events.includes('*'), false);
-  assert.equal(events.includes('onStartupFinished'), false);
-  assert.ok(events.includes('onDebugResolve:android-debug'));
 });
 
-test('Gradle visibility ignores manifest-only workspaces', async () => {
-  const source = fs.readFileSync(path.join(__dirname, '../src/extension.ts'), 'utf8');
-  const start = source.indexOf('async function refreshGradleProjectContext(');
-  const end = source.indexOf('\n// 注册共享设备区域', start);
-  assert.ok(start >= 0 && end > start);
-  const { minimatch } = require('minimatch');
-  const files = ['build.gradle', 'build.gradle.kts', 'settings.gradle', 'settings.gradle.kts', 'gradlew', 'gradlew.bat'];
-  for (const entries of [[], ['AndroidManifest.xml'], ['app/src/main/AndroidManifest.xml'], ...files.map(file => [file]), ...files.map(file => ['nested/' + file])]) {
-    const contexts = [];
-    const context = vm.createContext({ vscode: {
-      workspace: { findFiles: async (include, exclude, limit) => {
-        assert.equal(limit, 1);
-        return entries.filter(file => minimatch(file, include) && !minimatch(file, exclude)).slice(0, limit);
-      } },
-      commands: { executeCommand: async (...args) => { contexts.push(args); } },
-    } });
-    vm.runInContext(transformSync(source.slice(start, end), { loader: 'ts' }).code, context);
-    await vm.runInContext('refreshGradleProjectContext()', context);
-    assert.deepEqual(contexts, [['setContext', 'android-ide.hasAndroidProject', entries.length > 0 && !entries[0].endsWith('AndroidManifest.xml')]]);
+// 功能点：不再手写显示控制；受影响对象：两个工具视图、容器与 activate。
+// 复现路径：加载清单及真实 activate；测试范围：无视图 when、文件扫描、文件监听和上下文控制。
+// 执行入口：node --test tests/configuration-prefix.test.js；预期结果及判据：仅原生激活事件承担检测，下方夹具不提供文件 API 仍可注册视图。
+test('tool views have no custom project visibility controller', () => {
+  const manifest = require('../package.json');
+  for (const views of Object.values(manifest.contributes.views)) {
+    for (const view of views) assert.equal(view.when, undefined);
   }
+  for (const containers of Object.values(manifest.contributes.viewsContainers)) {
+    for (const container of containers) assert.equal(container.when, undefined);
+  }
+  assert.equal(manifest.contributes.menus.commandPalette, undefined);
+  const source = fs.readFileSync(path.join(__dirname, '../src/extension.ts'), 'utf8');
+  assert.doesNotMatch(source, /registerProjectVisibility|refreshGradleProjectContext|hasAndroidProject|createFileSystemWatcher|workspace\.findFiles/);
 });
 
 // 编译输入与rootDir同属src；Node>=22运行node --test tests/configuration-prefix.test.js，通过本机TypeScript CLI的showConfig JSON断言全部扩展源码仍受strict检查，第三方参考源码不被误收。
@@ -109,23 +102,19 @@ test('machine specific paths are absent from VSCode settings', () => {
 
 // 执行真实 activate 和设备命令注册；无 VS Code/设备依赖，断言清单引用一致且不存在旧前缀别名。
 test('runtime registers only android-ide commands and views', () => {
-  const commands = new Set(), views = new Set();
+  const commands = new Set(), views = new Set(), contexts = [];
   const vscode = {
     workspace: {
-      findFiles: async () => [],
-      onDidCreateFiles: () => ({ dispose() {} }),
-      onDidDeleteFiles: () => ({ dispose() {} }),
-      onDidRenameFiles: () => ({ dispose() {} }),
-      onDidChangeWorkspaceFolders: () => ({ dispose() {} }),
       getConfiguration: section => {
       assert.equal(section, 'android-ide');
       return { get: (key, fallback) => fallback, inspect: () => undefined };
       },
+      onDidChangeWorkspaceFolders: () => ({ dispose() {} }),
       onDidChangeConfiguration: () => ({ dispose() {} }),
     },
     commands: {
       registerCommand: (id, handler) => { assert.equal(typeof handler, 'function'); assert.ok(!commands.has(id)); commands.add(id); return { dispose() {} }; },
-      executeCommand: async () => undefined,
+      executeCommand: async (...args) => { contexts.push(args); },
     },
     window: { registerWebviewViewProvider: id => { views.add(id); return { dispose() {} }; } },
     debug: { registerDebugAdapterDescriptorFactory: () => ({ dispose() {} }) },
@@ -146,6 +135,7 @@ test('runtime registers only android-ide commands and views', () => {
     './extendedControls': {}, './gradleJavaHome': { async ensureGradleJavaHome() {} }, './android-debugger/jvm-debugger/adapter': { registerJvmDebugger() {} },
   });
   extension.activate({ extensionPath: '', subscriptions: [] });
+  assert.deepEqual(contexts, []);
   const p = require('../package.json');
   for (const id of commands) assert.ok(id.startsWith('android-ide.'), id);
   for (const c of p.contributes.commands.filter(c => c.command.startsWith('android-ide.'))) assert.ok(commands.has(c.command), c.command);

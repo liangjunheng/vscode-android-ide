@@ -211,7 +211,7 @@ async function activateBundle(source, extensionPath) {
   await descriptor.implementation.dispose();
   assert.deepEqual(state.debuggers.sort(), ['android-debug', 'android-jvm', 'android-tools']);
   assert.deepEqual(state.providers.sort(), ['android-debug', 'android-debug', 'android-jvm', 'android-jvm', 'android-tools', 'lldb']);
-  assert.deepEqual(state.contexts, [['android-ide.hasAndroidProject', false]]);
+  assert.deepEqual(state.contexts, []);
   assert.deepEqual(state.dynamicNames.sort(), [
     'Android: Native Debug Launch', 'Android: Native Debug Attach',
     'Android: JVM Debug Launch', 'Android: JVM Debug Attach',

@@ -50,16 +50,12 @@
   ],
   "main": "./dist/extension.js",
   "activationEvents": [
-    "workspaceContains:**/gradlew",
-    "workspaceContains:**/gradlew.bat",
+    "workspaceContains:gradlew",
+    "workspaceContains:gradlew.bat",
     "workspaceContains:build.gradle",
-    "workspaceContains:**/build.gradle",
     "workspaceContains:settings.gradle",
-    "workspaceContains:**/settings.gradle",
     "workspaceContains:build.gradle.kts",
-    "workspaceContains:**/build.gradle.kts",
     "workspaceContains:settings.gradle.kts",
-    "workspaceContains:**/settings.gradle.kts",
     "onDebugResolve:android-tools",
     "onDebugDynamicConfigurations:android-tools",
     "onDebugResolve:android-debug",
@@ -86,16 +82,14 @@
         {
           "id": "androidTools",
           "title": "Device Tools",
-          "icon": "media/icons/device-manager.svg",
-          "when": "android-ide.hasAndroidProject"
+          "icon": "media/icons/device-manager.svg"
         }
       ],
       "panel": [
         {
           "id": "androidLogcat",
           "title": "Logcat",
-          "icon": "media/icons/logcat.svg",
-          "when": "android-ide.hasAndroidProject"
+          "icon": "media/icons/logcat.svg"
         }
       ]
     },
@@ -104,16 +98,14 @@
         {
           "type": "webview",
           "id": "android-ide.runningDevice",
-          "name": "Device Tools",
-          "when": "android-ide.hasAndroidProject"
+          "name": "Device Tools"
         }
       ],
       "androidLogcat": [
         {
           "type": "webview",
           "id": "android-ide.logcat",
-          "name": "Logcat",
-          "when": "android-ide.hasAndroidProject"
+          "name": "Logcat"
         }
       ]
     },
@@ -188,12 +180,6 @@
       }
     ],
     "menus": {
-      "commandPalette": [
-        {
-          "command": "android-ide.showLogcat",
-          "when": "android-ide.hasAndroidProject"
-        }
-      ],
       "view/title": [
         {
           "command": "android-ide.createAvd",
