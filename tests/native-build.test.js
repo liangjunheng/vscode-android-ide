@@ -86,7 +86,7 @@ test('manifest exposes the unified Android debug fallback and real extension ent
   assert.equal(p.contributes.views.androidLogcat[0].when, 'android-ide.hasAndroidProject');
   assert.deepEqual(p.contributes.menus.commandPalette, [{ command: 'android-ide.showLogcat', when: 'android-ide.hasAndroidProject' }]);
   assert.deepEqual(p.contributes.debuggers.map(d => d.type), ['android-jvm', 'android-debug', 'android-tools', 'lldb']);
-  assert.deepEqual(p.extensionDependencies, ['redhat.java', 'vscjava.vscode-java-debug', 'vscjava.vscode-gradle', 'vadimcn.vscode-lldb']);
+  assert.deepEqual(p.extensionDependencies, ['vadimcn.vscode-lldb']);
   assert.equal(p.scripts['build:jvm'], 'node scripts/build-jvm-debugger.cjs');
   assert.equal(p.scripts['test:jvm'], 'node scripts/build-jvm-debugger.cjs --test');
   assert.equal(p.scripts.compile, 'npm run build:jvm && node esbuild.js');

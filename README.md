@@ -158,7 +158,7 @@ The scrcpy server is the exception: it is bundled at `resources/scrcpy/scrcpy-se
 
 ### Companion VS Code extensions
 
-When installing from the Marketplace, the extension declares these companion extensions for Java, Gradle, and external debug integration:
+Java/Gradle 扩展是可选的编辑与工程辅助工具，不再作为本扩展的安装或激活依赖；仅 CodeLLDB 保留为必需的 Native 调试后端：
 
 | Extension | Marketplace ID | Purpose |
 |---|---|---|
@@ -167,7 +167,7 @@ When installing from the Marketplace, the extension declares these companion ext
 | Gradle for Java | `vscjava.vscode-gradle` | Gradle project and task integration |
 | CodeLLDB | `vadimcn.vscode-lldb` | Required Native debug backend, declared in `extensionDependencies` |
 
-VS Code installs CodeLLDB with this extension through its runtime dependency declaration; Java/Gradle companions use the extension-pack mechanism. CodeLLDB must remain enabled for this extension to activate. Automatic installation requires access to the configured extension gallery. In offline environments, install the compatible CodeLLDB VSIX and the other companions separately; none replaces Android Platform-Tools, the SDK/NDK, emulator, system images, or JDK.
+VS Code 通过 `extensionDependencies` 安装 CodeLLDB；本扩展不再通过运行依赖或扩展包自动安装上述三项 Java/Gradle 扩展。已有扩展不会被卸载，用户仍可按需安装。CodeLLDB 必须保持启用；离线环境需单独安装兼容的 CodeLLDB VSIX。这些扩展均不替代 Android Platform-Tools、SDK/NDK、模拟器、系统镜像或 JDK。
 
 ## Configuration
 

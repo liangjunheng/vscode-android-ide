@@ -46,9 +46,6 @@
     "virtualWorkspaces": false
   },
   "extensionDependencies": [
-    "redhat.java",
-    "vscjava.vscode-java-debug",
-    "vscjava.vscode-gradle",
     "vadimcn.vscode-lldb"
   ],
   "main": "./dist/extension.js",

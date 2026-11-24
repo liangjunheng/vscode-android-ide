@@ -6,11 +6,13 @@ const path = require('node:path');
 const vsce = require('@vscode/vsce');
 const unzipper = require('unzipper');
 
-const mandatoryDependencies = ['redhat.java', 'vscjava.vscode-java-debug', 'vscjava.vscode-gradle', 'vadimcn.vscode-lldb'];
+const mandatoryDependencies = ['vadimcn.vscode-lldb'];
 
-// 功能：输入当前清单，断言 Java、Gradle 和 Native 调试后端均通过运行依赖强制安装。
-// 回归：Node>=22执行 node --test tests/extension-pack.test.js；npm test 同样发现本文件，下方 VSIX 用例核对打包后的依赖属性。
-test('all companion extensions are mandatory runtime dependencies', () => {
+// 功能点：仅保留 CodeLLDB 强制依赖；受影响对象：清单与 VSIX 的 JSON/XML 元数据。
+// 复现路径：读取清单并打包隔离 VSIX；测试范围：依赖全集、重复、自依赖及无扩展包。
+// 执行入口：node --test tests/extension-pack.test.js；预期结果：三项 Java/Gradle 扩展不强制安装，CodeLLDB 保留。
+// 判据：源码及 VSIX 依赖列表精确等于 CodeLLDB，且不生成 extensionPack。
+test('only CodeLLDB is a mandatory runtime dependency', () => {
   const manifest = require('../package.json');
   assert.equal(manifest.extensionPack, undefined);
   assert.deepEqual(manifest.extensionDependencies, mandatoryDependencies);
