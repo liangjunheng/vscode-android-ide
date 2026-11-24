@@ -1,7 +1,7 @@
 // 功能点：DebugDevice 的设备操作与自有 JDWP 资源生命周期。
 // 受影响对象：devices、clients、launch、stop、clearDebugApp、forward、resume、abis；真实 FrameReader。
 // 复现路径：加载当前 TypeScript 源码，仅替换 execFile、AdbSmartSocket 方法、SDK 路径和 net.Socket 外部边界。
-// 测试范围：正常枚举、精确进程匹配、旧快照、安装及 Launcher、安全输入、握手与回复、取消、EOF、清理聚合、ABI 隔离。
+// 测试范围：正常枚举、精确进程匹配、旧快照、安装及 Launcher、安全输入、握手与回复、取消、EOF、清理聚合、ABI 隔离及已安装/隐藏系统同名包段。
 // 执行入口：node --test tests/android-device.test.js；完整回归使用npm test。
 // 预期结果：断言命令、事件顺序、错误对象、协议字节及资源释放，整个过程不连接真实设备或网络。
 // 判据：所有用例通过且无悬挂读取、错误被吞或其他包 ABI 混入；任一断言失败即失败。
@@ -387,6 +387,16 @@ test('resume完成握手、IDSizes与Resume，取消EOF及提前close均结算�
     error instanceof AggregateError && /握手/.test(error.errors[0].message) && error.errors[1].cause === cleanup);
 });
 
+// 功能：复现更新系统应用的同名包段；输入当前安装与隐藏预装副本；输出仅当前安装 ABI；验证：本文件。
+test('ABI读取当前安装包并排除同名隐藏系统副本', async () => {
+  for (const hiddenFirst of [false, true]) {
+    const installed = 'Packages:\n  Package [com.example.app] (installed):\n    codePath=/data/app/current\n    primaryCpuAbi=arm64-v8a\n    secondaryCpuAbi=null\n';
+    const hidden = 'Hidden system packages:\n  Package [com.example.app] (hidden):\n    codePath=/system/priv-app/Original\n    primaryCpuAbi=x86\n    secondaryCpuAbi=null\n';
+    const output = hiddenFirst ? hidden + installed : installed + hidden;
+    assert.deepEqual(await fixture({ shell: () => output }).device.abis(pkg), ['arm64-v8a']);
+  }
+});
+
 // 功能：验证包段隔离及主次 ABI；输入多个包和全局字段；输出仅目标包 ABI；验证：此测试入口。
 test('ABI只取目标Package段主次字段，不混入其他包或SDK回落', async () => {
   const signal = new AbortController().signal;
@@ -401,14 +411,17 @@ test('ABI只取目标Package段主次字段，不混入其他包或SDK回落', a
   assert.deepEqual(await f.device.abis(pkg, signal), ['arm64-v8a', 'armeabi-v7a']);
   assert.deepEqual(f.calls.map(c => c.command), ['dumpsys package com.example.app']);
   assert.equal(f.calls[0].signal, signal);
-  assert.deepEqual(await fixture({ shell: () => '  Package [com.example.app]:\n    primaryCpuAbi=null\n    secondaryCpuAbi=null\n' }).device.abis(pkg), []);
-  assert.deepEqual(await fixture({ shell: () => '  Package [com.example.app]:\n    primaryCpuAbi=x86\n    secondaryCpuAbi=x86\n' }).device.abis(pkg), ['x86']);
-  assert.deepEqual(await fixture({ shell: () => '  Package [com.example.app]:\n    primaryCpuAbi=arm64-v8a\nOther section:\n  secondaryCpuAbi=x86\n' }).device.abis(pkg), ['arm64-v8a']);
+  assert.deepEqual(await fixture({ shell: () => 'Packages:\n  Package [com.example.app]:\n    primaryCpuAbi=null\n    secondaryCpuAbi=null\n' }).device.abis(pkg), []);
+  assert.deepEqual(await fixture({ shell: () => 'Packages:\n  Package [com.example.app]:\n    primaryCpuAbi=x86\n    secondaryCpuAbi=x86\n' }).device.abis(pkg), ['x86']);
+  assert.deepEqual(await fixture({ shell: () => 'Packages:\n  Package [com.example.app]:\n    primaryCpuAbi=arm64-v8a\nOther section:\n  secondaryCpuAbi=x86\n' }).device.abis(pkg), ['arm64-v8a']);
   for (const output of [
-    'Package [com.example.application]:\n  primaryCpuAbi=x86',
-    'Package [com.example.app]:\n  primaryCpuAbi=x86\nPackage [com.example.app]:\n  secondaryCpuAbi=x86',
-    'Package [com.example.app]:\n  primaryCpuAbi=arm;id',
-    'Package [com.example.app]:\n  primaryCpuAbi=x86\n  primaryCpuAbi=arm64-v8a',
+    'Packages:\n  Package [com.example.application]:\n    primaryCpuAbi=x86',
+    'Packages:\n  Package [com.example.app]:\n    primaryCpuAbi=x86\n  Package [com.example.app]:\n    secondaryCpuAbi=x86',
+    'Packages:\n  Package [com.example.app]:\n    primaryCpuAbi=arm;id',
+    'Packages:\n  Package [com.example.app]:\n    primaryCpuAbi=x86\n    primaryCpuAbi=arm64-v8a',
+    'Hidden system packages:\n  Package [com.example.app]:\n    primaryCpuAbi=x86',
+    'Packages:\n  Package [com.other.app]:\n    primaryCpuAbi=x86\nHidden system packages:\n  Package [com.example.app]:\n    primaryCpuAbi=arm64-v8a',
+    'Package [com.example.app]:\n  primaryCpuAbi=x86',
   ]) { await assert.rejects(fixture({ shell: () => output }).device.abis(pkg)); }
   const injection = fixture();
   await assert.rejects(injection.device.abis(pkg + ';id'));

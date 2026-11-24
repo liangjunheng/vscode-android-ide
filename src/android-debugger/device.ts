@@ -297,14 +297,21 @@ export class DebugDevice {
     };
   }
 
-  // 功能：仅读取目标Package段主次ABI；输入安全包名及信号；输出去重非null ABI；验证：模拟设备ABI隔离用例。
+  // 功能：仅从 Packages 当前安装节读取目标包 ABI，排除同名隐藏系统副本；输入安全包名及信号；输出去重非 null ABI；验证：android-device.test.js 的 ABI 节隔离回归。
   async abis(packageName: string, signal?: AbortSignal): Promise<string[]> {
     checkPackage(packageName);
     const lines = (await this.shell('dumpsys package ' + packageName, signal)).split(/\r?\n/);
-    const sections = lines.flatMap((line, index) => {
+    const sections: { index: number; indent: number }[] = [];
+    let installedIndent: number | undefined;
+    for (const [index, line] of lines.entries()) {
+      if (!line.trim()) continue;
+      const indent = /^[ \t]*/.exec(line)![0].length;
+      if (installedIndent !== undefined && indent <= installedIndent) installedIndent = undefined;
+      if (line.trim() === 'Packages:') { installedIndent = indent; continue; }
+      if (installedIndent === undefined) continue;
       const header = /^([ \t]*)Package \[([^\]]+)\](?: \([^)]*\))?:[ \t]*$/.exec(line);
-      return header?.[2] === packageName ? [{ index, indent: header[1].length }] : [];
-    });
+      if (header?.[2] === packageName) sections.push({ index, indent: header[1].length });
+    }
     if (sections.length !== 1) { throw new Error('无法定位唯一已安装包段: ' + packageName); }
     const { index, indent } = sections[0];
     const values: string[] = [];
