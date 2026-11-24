@@ -12,6 +12,57 @@ const autoModule = { exports: {} };
 vm.runInNewContext(transformSync(fs.readFileSync(path.join(__dirname, '../src/android-debugger/autoConfig.ts'), 'utf8'), { loader: 'ts', format: 'cjs' }).code, { module: autoModule, exports: autoModule.exports });
 const autoApi = autoModule.exports;
 const tasks = 'app:assembleDebug - APK\n:app:installDebug - install\napp:assembleRelease\napp:installRelease\nassemble - aggregate\napp:test - tests\n';
+// 功能：构造明确的 AGP 能力输入，不从名称推断布尔值。
+// 输入：模块、变体名和真实能力的测试设定；输出：生产协议结构；验证：本文件反名称能力用例。
+function variant(modulePath, name, debuggable, installable = true, kind = 'application', buildable = true) { return { modulePath, name, kind, buildable, debuggable, installable }; }
+const appVariants = [variant(':app', 'debug', true), variant(':app', 'release', false)];
+const defaultTaskVariants = [variant(':app', 'debug', true), variant(':app', 'release', false)];
+
+// 功能：仅为测试夹具将显式 AGP 变体与实际标准任务配对，生产控制器不得使用此构造器推导模型。
+// 输入：真实格式任务数组和测试明确指定的 AGP 能力。
+// 输出：存在于输入任务中的独立 assemble/install 元数据，保留 AGP 原名，库调试资格固定为假。
+// 验证：本文件标准任务回归；自定义及无关联任务用例显式提供 variantTasks。
+function taskMetadata(tasks, variants) {
+  return variants.flatMap(model => {
+    const prefix = model.modulePath === ':' ? ':' : model.modulePath + ':';
+    const suffix = model.name[0].toUpperCase() + model.name.slice(1);
+    return [['assemble', 'build'], ['install', 'install']].flatMap(([name, action]) => {
+      const taskPath = prefix + name + suffix;
+      return tasks.includes(taskPath) ? [{ path: taskPath, modulePath: model.modulePath, variant: model.name, action,
+        debuggable: model.kind === 'application' && model.debuggable }] : [];
+    });
+  });
+}
+
+// 功能：为测试缓存显式写入新协议的任务元数据；输入根、任务及 AGP 模型；输出完整缓存项目。
+// 验证：缓存 loading、选择重启及严格坏对象回归；旧协议和坏字段测试不调用此函数。
+function cachedProject(root, tasks, variants) { return { root, tasks, variants, variantTasks: taskMetadata(tasks, variants) }; }
+
+/**
+ * 功能：在真实 Build 控制器测试中替换设置读取，保留真实 JDK 错误标记和通知逻辑。
+ * 输入：测试宿主及提供当前 JDK 路径的函数；不访问宿主系统 Java。
+ * 输出：真实 JDK 错误分类及指定路径的运行时。
+ * 验证：node --test tests/android-build.test.js。
+ */
+function gradleHomeFixture(vscode, readHome) {
+  const module = { exports: {} };
+  const source = fs.readFileSync(path.join(__dirname, '../src/gradleJavaHome.ts'), 'utf8');
+  vm.runInNewContext(transformSync(source, { loader: 'ts', format: 'cjs' }).code, {
+    module, exports: module.exports, console, Error, process,
+    require: id => id === 'vscode' ? vscode : require(id),
+  });
+  return { ...module.exports, currentGradleJavaHome: readHome, requireGradleJavaRuntime() {
+    const home = readHome();
+    return { home, java: path.join(home, 'bin', process.platform === 'win32' ? 'java.exe' : 'java') };
+  } };
+}
+// 功能：加载真实协议校验器供缓存和客户端替身共用；输入生产源码；输出真实导出；验证：本文件及gradle-tooling.test.js。
+function toolingApi() {
+  const module = { exports: {} };
+  vm.runInNewContext(transformSync(fs.readFileSync(path.join(__dirname, '../src/gradleTooling.ts'), 'utf8'), { loader: 'ts', format: 'cjs' }).code,
+    { module, exports: module.exports, process, Buffer, require });
+  return module.exports;
+}
 
 // 功能点：Build 的调试启动取消、清理互斥及 Run 子进程关闭边界。
 // 受影响对象：AndroidBuildController.stop/handle/execute、真实 index/startup、宿主启动与终止监听及 OwnedProcess。
@@ -20,7 +71,10 @@ const tasks = 'app:assembleDebug - APK\n:app:installDebug - install\napp:assembl
 // 执行入口：node --test tests/android-build.test.js；npm test。
 // 预期结果：Stop 立即发布 busy=false/running=false/stopping=true，清理完成后 Stopped 且监听归零；Run 不提前越过 close。
 // 判据：快照、Promise 状态、停止次数和精确对象、监听数及后续命令全部符合断言，不代替真实宿主或设备验证。
-// 创建临时工程及真实 EventEmitter 子进程替身；只替换设备和宿主边界，真实启动取消模块保持可执行。
+// 功能：创建临时工程、独立模型/选择存储及真实 EventEmitter 子进程替身，复用真实启动取消模块。
+// 输入：Node 测试上下文及模拟平台；测试结束自动清理临时目录。
+// 输出：可共享存储重建控制器的夹具，支持选择/连接/PID 门闩、单调时间和完整输出调用记录；JDK 使用真实分类器及错误类型，避免缺依赖遮蔽原错误。
+// 验证：本文件 operation output、选择持久化、加载、能力及操作生命周期全部用例。
 function fixture(t, platform = 'linux') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'device-tools-build-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -30,9 +84,16 @@ function fixture(t, platform = 'linux') {
   fs.mkdirSync(metaDir, { recursive: true });
   const metadata = path.join(metaDir, 'output-metadata.json');
   fs.writeFileSync(metadata, JSON.stringify({ variantName: 'debug', applicationId: 'com.example.app', elements: [{ outputFile: 'app.apk' }] }));
-  const f = { root, metadata, calls: [], messages: [], notifications: [], configs: [], debugCalls: [], debugTerminationListeners: new Set(), hold: false, closeOnKill: true, fail: null, offline: false, launchOutput: '', debugResult: true, choose: true, pickIndex: undefined, roots: [root], tasks };
-  const channel = { text: '', shown: 0, disposed: false, replace(s) { this.text = s; }, show() { this.shown++; }, dispose() { this.disposed = true; } };
-  f.channel = channel;
+  const f = { root, metadata, calls: [], messages: [], notifications: [], configs: [], debugCalls: [], debugTerminationListeners: new Set(), hold: false, closeOnKill: true, fail: null, offline: false, launchOutput: '', debugResult: true, choose: true, pickIndex: undefined, roots: [root], tasks, variants: structuredClone(appVariants) };
+  // 功能：记录通道显示、增量追加与有界替换，不访问已销毁通道。
+  // 输入：控制器原始文本和 preserveFocus 参数。
+  // 输出：当前文本、实际写入量及显示调用，验证同批日志不重传历史。
+  // 验证：operation output、输出合并及原输出长度回归。
+  const createChannel = () => ({ text: '', shown: 0, shows: [], replacements: [], writes: [], disposed: false,
+    append(s) { assert.equal(this.disposed, false); this.writes.push(s); this.text += s; },
+    replace(s) { assert.equal(this.disposed, false); this.writes.push(s); this.text = s; this.replacements.push(s); },
+    show(...args) { this.shown++; this.shows.push(args); }, dispose() { this.disposed = true; } });
+  f.now = 0;
   const cp = { spawn(command, args, options) {
     const child = new EventEmitter();
     child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
@@ -57,18 +118,22 @@ function fixture(t, platform = 'linux') {
       getConfiguration: section => ({ get: (key, fallback) => section === 'launch' ? f.configs : fallback }),
     },
     Uri: { file: fsPath => ({ fsPath }) },
-    window: { createOutputChannel: () => channel, showQuickPick: async items => f.choose ? items[f.pickIndex ?? (f.configs.length ? items.length - 1 : 0)] : undefined, showInformationMessage: async message => { f.notifications.push(message); return undefined; } },
+    window: { createOutputChannel: () => { const channel = createChannel(); f.channel = channel; return channel; }, showQuickPick: async items => f.choose ? items[f.pickIndex ?? (f.configs.length ? items.length - 1 : 0)] : undefined, showInformationMessage: async message => { f.notifications.push(message); return undefined; },
+      showErrorMessage: async message => { f.jdkNotifications.push(message); } },
     commands: { executeCommand: async (...args) => { f.commands ??= []; f.commands.push(args); } },
     debug: {
       onDidStartDebugSession: listener => { (f.debugStartListeners ??= new Set()).add(listener); return { dispose() { f.debugStartListeners.delete(listener); } }; },
       onDidTerminateDebugSession: listener => { f.debugTerminationListeners.add(listener); return { dispose() { f.debugTerminationListeners.delete(listener); } }; },
-      // 功能：模拟宿主会话及独立连接结算；输入映射配置；输出转换后的真实类型事件，终止不等同连接成功。
+      // 功能：模拟宿主会话及独立连接结算，不把 start 事件当连接完成。
+      // 输入：映射配置、可控 connection 门闩和宿主启动回调。
+      // 输出：转换后的真实类型事件及连接注册；终止不等同连接成功。
+      // 验证：operation output 与启动取消、立即终止回归。
       startDebugging: async (...args) => {
         f.debugCalls.push(args);
         if (f.debugResult) {
           const config = args[1];
           const session = { id: 'debug-' + f.debugCalls.length, configuration: { ...config, type: config.type === 'android-debug' ? (config.mode === 'java' ? 'android-jvm' : 'android-tools') : config.type, ...(f.resolvedPackage ? { packageName: f.resolvedPackage } : {}) } };
-          startup.reportDebugConnection(session.configuration, Promise.resolve());
+          startup.reportDebugConnection(session.configuration, f.connection ?? Promise.resolve());
           f.session = session;
           for (const listener of [...f.debugStartListeners]) listener(session);
           if (f.terminateImmediately) for (const listener of [...f.debugTerminationListeners]) listener(session);
@@ -80,6 +145,10 @@ function fixture(t, platform = 'linux') {
     },
   };
   f.vscode = vscode;
+  f.javaHome = path.join(root, 'jdk');
+  f.jdkNotifications = [];
+  f.gradleQueries = [];
+  const gradleHome = gradleHomeFixture(vscode, () => f.javaHome);
   const modelModule = { exports: {} };
   vm.runInNewContext(transformSync(fs.readFileSync(path.join(__dirname, '../src/androidProjectModel.ts'), 'utf8'), { loader: 'ts', format: 'cjs' }).code, { module: modelModule, exports: modelModule.exports, require, AbortController });
   f.realDiscoverSources = modelModule.exports.discoverVariantSources;
@@ -99,25 +168,374 @@ function fixture(t, platform = 'linux') {
   } };
   const module = { exports: {} };
   vm.runInNewContext(transformSync(source, { loader: 'ts', format: 'cjs' }).code, {
-    module, exports: module.exports, Buffer, AbortController, console,
+    module, exports: module.exports, Buffer, AbortController, console, Error,
     process: { platform, env: {}, kill: pid => { assert.equal(pid, -f.held.pid); if (f.closeOnKill) f.held.finish(null, 'SIGTERM'); } },
-    require: id => id === 'vscode' ? vscode : id === 'child_process' ? cp : id === './sdk' ? { adbPath: () => 'sdk adb' } : id === './android-debugger/device' ? { DebugDevice: class { constructor(serial, projectRoot) { this.serial = serial; this.projectRoot = projectRoot; } async launch() { f.calls.push({ command: 'prepared-launch' }); return 777; } } } : id === './android-debugger' ? debugApi : id === './autoConfig' || id === './android-debugger/autoConfig' ? autoApi : id === './androidProjectModel' ? projectModel : id === './gradleTooling' ? { GradleToolingClient: class {
-      async query(root, signal) { if (f.toolingTasks) return f.toolingTasks; return f.parse(await f.controller.run({ controller: { signal } }, 'tooling-api', ['tasks'], root)); }
+    // 功能：隔离时间和设备启动边界，JDK 分类仍使用完整真实模块。
+    // 输入：生产模块导入、夹具单调时间和 PID 门闩。
+    // 输出：可控时钟及启动结果，其他依赖保持原精确注入，不吞真实错误。
+    // 验证：operation output、JDK 原始故障及取消回归。
+    require: id => id === 'node:perf_hooks' ? { performance: { now: () => f.now } } : id === './gradleJavaHome' ? gradleHome : id === 'vscode' ? vscode : id === 'child_process' ? cp : id === './sdk' ? { adbPath: () => 'sdk adb' } : id === './android-debugger/device' ? { DebugDevice: class { constructor(serial, projectRoot) { this.serial = serial; this.projectRoot = projectRoot; }
+      // 功能：在安装后挂起真实启动阶段的测试边界。
+      // 输入：夹具 PID 门闩，默认立即获得 PID。
+      // 输出：记录启动调用并在门闩结算后返回 PID。
+      // 验证：operation output 的 Launch 顺序及原六模式回归。
+      async launch() { f.calls.push({ command: 'prepared-launch' }); f.launchEntered?.(); return f.launchPid ?? 777; } } } : id === './android-debugger' ? debugApi : id === './autoConfig' || id === './android-debugger/autoConfig' ? autoApi : id === './androidProjectModel' ? projectModel : id === './gradleTooling' ? { validateAndroidVariants: toolingApi().validateAndroidVariants, validateVariantTasks: toolingApi().validateVariantTasks, GradleToolingClient: class {
+      // 功能：返回受控任务和独立指定的 AGP 能力；输入根目录和信号；输出同次模型，绝不从名称猜 debuggable。
+      // 验证：本文件缓存、反名称能力及控制器操作用例。
+      async query(root, signal, runtime) {
+        f.gradleQueries.push(runtime);
+        const tasks = f.toolingTasks || f.parse(await f.controller.run({ controller: { signal } }, 'tooling-api', ['tasks'], root));
+        const variants = structuredClone(f.variants);
+        return { tasks, variants, variantTasks: f.variantTasks === undefined ? taskMetadata(tasks, variants) : structuredClone(f.variantTasks) };
+      }
       async dispose() {}
     } } : require(id),
   });
   f.cache = undefined; f.cacheWrites = [];
-  f.storage = { get: () => f.cache, update: async (key, value) => {
-    if (f.cacheFailure) throw f.cacheFailure;
-    f.cacheWrites.push({ key, value }); f.cache = value;
-  } };
+  f.selection = undefined; f.selectionWrites = []; f.storageReads = [];
+  f.storage = {
+    // 功能：按独立键读取持久化数据并记录次数。
+    // 输入：workspaceState 键。
+    // 输出：模型或选择记录，未知键拒绝。
+    // 验证：本文件一次读取、信任边界与重启恢复用例。
+    get(key) {
+      f.storageReads.push(key);
+      if (key === 'android-ide.gradleProjects.v1') return f.cache;
+      if (key === 'android-ide.buildSelection') return f.selection;
+      throw new Error('Unexpected workspace storage key: ' + key);
+    },
+    // 功能：按键独立提交模型或选择，允许选择写入受控挂起及失败。
+    // 输入：workspaceState 键和值及夹具故障/屏障。
+    // 输出：成功写入对应记录并计数。
+    // 验证：本文件缓存原断言及选择写失败、互斥、Stop 等待用例。
+    async update(key, value) {
+      if (key === 'android-ide.buildSelection') {
+        f.selectionEntered?.();
+        await f.selectionGate;
+        if (f.selectionFailure) throw f.selectionFailure;
+        f.selectionWrites.push({ key, value }); f.selection = value;
+        return;
+      }
+      if (key !== 'android-ide.gradleProjects.v1') throw new Error('Unexpected workspace storage key: ' + key);
+      if (f.cacheFailure) throw f.cacheFailure;
+      f.cacheWrites.push({ key, value }); f.cache = value;
+    },
+  };
   vscode.workspace.workspaceFolders = [{ uri: { fsPath: root } }];
   f.controller = new module.exports.AndroidBuildController(m => f.messages.push(m), '', f.storage);
   f.parse = module.exports.parseGradleTasks;
   f.action = (action, value, serial) => f.controller.handle({ type: 'buildPanel', action, value }, serial);
   f.last = () => f.messages.at(-1);
+  // 功能：销毁旧控制器后以同一工作区存储重建，模拟扩展重启而非复用内存选择。
+  // 输入：夹具中已完成的操作；输出：新的控制器及清空的宿主消息。
+  // 验证：本文件有缓存和无缓存重启恢复用例。
+  f.reopen = async () => {
+    const Controller = f.controller.constructor;
+    await f.controller.dispose();
+    f.messages.length = 0;
+    f.controller = new Controller(message => f.messages.push(message), '', f.storage);
+  };
   return f;
 }
+
+// 功能：添加共享相同模块和变体名称的第二个 Gradle 根供项目隔离测试。
+// 输入：临时工程夹具；输出：具有 Wrapper 的第二根并更新发现列表。
+// 验证：本文件跨项目选择、重启、项目删除及存储失败用例。
+function secondProject(f) {
+  const root = path.join(f.root, 'second');
+  fs.mkdirSync(root);
+  for (const name of ['gradlew', 'gradlew.bat']) fs.writeFileSync(path.join(root, name), '');
+  f.roots = [f.root, root];
+  return root;
+}
+
+// 功能点：独立选择记录重启恢复非默认项目和 Release。
+// 受影响对象：initialize、restoreAndRefresh、discover、saveSelection、workspaceState 与宿主快照。
+// 复现路径：查询两个同名变体根，显式选择第二根 Release，销毁控制器并共享存储重建，挂起正式查询。
+// 测试范围：按键隔离、一次读取、缓存 busy 回显、sync、查询和模型持久化屏障、最终恢复。
+// 执行入口：node --test tests/android-build.test.js。
+// 预期结果：加载期正确回显且持续 busy，真实模型保存成功后恢复第二根 Release。
+// 判据：选择键、写入次数、读取次数、项目、目标和状态全部符合断言。
+// 功能：验证重启只依赖共享存储而非旧控制器内存。
+// 输入：双根夹具及受控查询/模型存储屏障。
+// 输出：断言正式查询和模型落盘前均不发布 Ready。
+// 验证：上述 Node 测试入口。
+test('android-build selection restarts on nondefault project Release while cached refresh stays busy', async t => {
+  const f = fixture(t), other = secondProject(f);
+  await f.controller.initialize();
+  assert.equal(f.selectionWrites.length, 0);
+  await f.action('project', other);
+  await f.action('target', ':app:assembleRelease');
+  assert.equal(f.selection.project, other);
+  assert.equal(f.selection.targets.find(item => item.project === other).target, ':app:assembleRelease');
+  assert.equal(f.selectionWrites.length, 2);
+  assert.ok(f.selectionWrites.every(write => write.key === 'android-ide.buildSelection'));
+  assert.equal(f.cacheWrites.length, 1);
+  f.selection = JSON.parse(JSON.stringify(f.selection));
+  await f.reopen(); f.storageReads.length = 0;
+  f.hold = true;
+  const startup = f.controller.initialize();
+  assert.equal(f.controller.initialize(), startup);
+  assert.equal(f.last().project, other);
+  assert.equal(f.last().target, ':app:assembleRelease');
+  assert.equal(f.last().busy, true);
+  assert.equal(f.last().gradleLoading, true);
+  assert.equal(f.last().targetDebuggable, false);
+  await f.action('sync');
+  assert.equal(f.last().busy, true);
+  await new Promise(resolve => setImmediate(resolve));
+  let releaseModel, modelEntered;
+  const modelGate = new Promise(resolve => { releaseModel = resolve; });
+  const entered = new Promise(resolve => { modelEntered = resolve; });
+  const update = f.storage.update;
+  f.storage.update = async (...args) => { modelEntered(); await modelGate; return update(...args); };
+  f.hold = false; f.held.stdout.emit('data', Buffer.from(tasks)); f.held.finish();
+  await entered;
+  assert.equal(f.last().busy, true);
+  assert.equal(f.messages.some(message => message.status === 'Ready'), false);
+  releaseModel(); await startup;
+  assert.equal(f.last().project, other);
+  assert.equal(f.last().target, ':app:assembleRelease');
+  assert.equal(f.last().status, 'Ready');
+  assert.equal(f.last().busy, false);
+  assert.equal(f.storageReads.filter(key => key === 'android-ide.buildSelection').length, 1);
+  assert.equal(f.selectionWrites.length, 2);
+  await f.controller.dispose();
+});
+
+// 功能点：无模型缓存时恢复独立选择。
+// 受影响对象：restoreAndRefresh、discover、chooseDefault 和 workspaceState。
+// 复现路径：显式保存第二根 Release，删除模型缓存，共享选择存储重建后初始化。
+// 测试范围：首次无缓存 loading、正式查询后恢复项目及目标、默认不写记录。
+// 执行入口：node --test tests/android-build.test.js。
+// 预期结果：初始无目标但仍 loading，正式发现后选择第二根 Release。
+// 判据：初始与完成状态、项目、目标及选择写入数符合断言。
+// 功能：验证选择恢复不依赖缓存项目列表。
+// 输入：独立选择已保存但模型缓存不存在的双根夹具。
+// 输出：断言真实模型完成后恢复非默认项目。
+// 验证：上述 Node 测试入口。
+test('android-build selection restores the selected project after discovery without cache', async t => {
+  const f = fixture(t), other = secondProject(f);
+  await f.controller.initialize();
+  await f.action('project', other); await f.action('target', ':app:assembleRelease');
+  await f.reopen(); f.cache = undefined;
+  const writes = f.selectionWrites.length;
+  const startup = f.controller.initialize();
+  assert.equal(f.last().projects.length, 0);
+  assert.equal(f.last().busy, true);
+  await startup;
+  assert.equal(f.last().project, other);
+  assert.equal(f.last().target, ':app:assembleRelease');
+  assert.equal(f.selectionWrites.length, writes);
+  await f.controller.dispose();
+});
+
+// 功能点：相同模块和变体标识按 Gradle 根隔离。
+// 受影响对象：chooseDefault、saveSelection、discover 与选择记录 targets。
+// 复现路径：A 保存 Release，切到未保存 B，再保存 B Debug，反复切换并刷新。
+// 测试范围：未保存项目确定性默认、同名目标不同选择、切换不抹其他根记忆。
+// 执行入口：node --test tests/android-build.test.js。
+// 预期结果：A 始终恢复 Release，B 始终恢复 Debug。
+// 判据：每次切换状态及两根存储目标精确匹配。
+// 功能：验证显式切换从不沿用其他根同名目标。
+// 输入：拥有相同 app Debug/Release 的双根夹具。
+// 输出：断言独立选择和重复刷新结果。
+// 验证：上述 Node 测试入口。
+test('android-build selection isolates identical target IDs between Gradle roots', async t => {
+  const f = fixture(t), other = secondProject(f);
+  await f.controller.initialize();
+  await f.action('target', ':app:assembleRelease');
+  await f.action('project', other);
+  assert.equal(f.last().target, ':app:assembleDebug');
+  await f.action('target', ':app:assembleDebug');
+  await f.action('project', f.root);
+  assert.equal(f.last().target, ':app:assembleRelease');
+  await f.action('project', other);
+  assert.equal(f.last().target, ':app:assembleDebug');
+  await f.action('refresh');
+  assert.equal(f.last().project, other);
+  assert.equal(f.last().target, ':app:assembleDebug');
+  assert.equal(f.selection.targets.length, 2);
+  assert.equal(f.selection.targets.find(item => item.project === f.root).target, ':app:assembleRelease');
+  assert.equal(f.selection.targets.find(item => item.project === other).target, ':app:assembleDebug');
+  await f.controller.dispose();
+});
+
+// 功能点：正式模型重新校验选择且不执行已删除目标。
+// 受影响对象：discover、chooseDefault、execute、模型缓存及其他根选择记忆。
+// 复现路径：B 保存 Release 后重启，正式模型删除 Release，再删除 B 项目并构建 A。
+// 测试范围：旧缓存回显、变体失效、项目失效、确定性默认、其他根记忆保留及任务隔离。
+// 执行入口：node --test tests/android-build.test.js。
+// 预期结果：新模型仅使用有效 Debug，已删除 Release 不能被构建，A 不继承 B 目标。
+// 判据：目标、命令参数、拒绝结果、项目与原选择记录引用满足断言。
+// 功能：验证独立记录不能赋予真实模型不存在的目标执行权。
+// 输入：保存 Release 的双根夹具和后续缩减模型。
+// 输出：断言失效变体/项目均按真实模型选择且不改写记忆。
+// 验证：上述 Node 测试入口。
+test('android-build selection revalidates removed variants and projects before executing tasks', async t => {
+  const f = fixture(t), other = secondProject(f);
+  await f.controller.initialize();
+  await f.action('target', ':app:assembleRelease');
+  await f.action('project', other); await f.action('target', ':app:assembleRelease');
+  const saved = f.selection;
+  await f.reopen();
+  f.tasks = 'app:assembleDebug\napp:installDebug\n';
+  f.variants = [variant(':app', 'debug', true)];
+  const startup = f.controller.initialize();
+  assert.equal(f.last().target, ':app:assembleRelease');
+  assert.equal(f.last().busy, true);
+  await startup;
+  assert.equal(f.last().project, other);
+  assert.equal(f.last().target, ':app:assembleDebug');
+  await assert.rejects(f.action('target', ':app:assembleRelease'), /Invalid target/);
+  await f.action('build');
+  assert.equal(f.calls.at(-1).args[0], ':app:assembleDebug');
+  assert.equal(f.calls.some(call => call.args.includes(':app:assembleRelease')), false);
+  f.roots = [f.root]; await f.action('refresh');
+  assert.equal(f.last().project, f.root);
+  assert.equal(f.last().target, ':app:assembleDebug');
+  assert.equal(f.selection, saved);
+  assert.equal(f.selection.targets.length, 2);
+  await f.controller.dispose();
+});
+
+// 功能点：显式选择写失败保持原选择并向宿主报错。
+// 受影响对象：handle、saveSelection、operation、workspaceState 与宿主状态。
+// 复现路径：A 保存 Release，分别注入 project/target 写失败，恢复存储后再切 B。
+// 测试范围：两个动作失败、无伪 Ready、内存/存储原值不变、后续可重入和旧根记忆。
+// 执行入口：node --test tests/android-build.test.js。
+// 预期结果：失败 Promise 拒绝且状态 Failed，项目和目标保留，后续正常保存。
+// 判据：错误、状态、旧选择引用、成功写入数与切换结果全部匹配。
+// 功能：验证选择写入的提交边界。
+// 输入：双根夹具和选择存储故障。
+// 输出：断言失败不修改可见或持久化选择。
+// 验证：上述 Node 测试入口。
+test('android-build selection storage failures retain previous project and target and reject to host', async t => {
+  const f = fixture(t), other = secondProject(f);
+  await f.controller.initialize(); await f.action('target', ':app:assembleRelease');
+  const saved = f.selection, writes = f.selectionWrites.length;
+  f.selectionFailure = new Error('selection storage failed');
+  for (const [action, value] of [['project', other], ['target', ':app:assembleDebug']]) {
+    const start = f.messages.length;
+    await assert.rejects(f.action(action, value), /selection storage failed/);
+    assert.equal(f.last().project, f.root);
+    assert.equal(f.last().target, ':app:assembleRelease');
+    assert.equal(f.last().status, 'Failed');
+    assert.equal(f.last().busy, false);
+    assert.match(f.last().error, /selection storage failed/);
+    assert.equal(f.messages.slice(start).some(message => message.status === 'Ready'), false);
+    assert.equal(f.selection, saved);
+    assert.equal(f.selectionWrites.length, writes);
+  }
+  f.selectionFailure = undefined;
+  await f.action('project', other);
+  assert.equal(f.last().target, ':app:assembleDebug');
+  await f.action('project', f.root);
+  assert.equal(f.last().target, ':app:assembleRelease');
+  await f.controller.dispose();
+});
+
+// 功能点：选择存储使用现有 operation 互斥且 Stop 等待写入结算。
+// 受影响对象：handle、saveSelection、stop、resolveCurrentDebugProject 与 workspaceState。
+// 复现路径：分别挂起 project/target 保存，尝试其他操作，再 Stop，最后释放存储屏障。
+// 测试范围：所有写入阶段动作互斥、sync 不提前 Ready、Stop 等待、写成功但取消不伪成功、下次刷新恢复。
+// 执行入口：node --test tests/android-build.test.js。
+// 预期结果：写入未结束不能启动新操作，Stop 只在真实写完后结束，选择动作取消向宿主拒绝。
+// 判据：Promise 完成标志、快照、操作拒绝、写入数和刷新后选择均符合断言。
+// 功能：验证项目和目标保存均受同一生命周期约束。
+// 输入：双根夹具、独立可释放的选择存储屏障。
+// 输出：断言不增加锁或延时即可阻止重叠操作并等待 Stop。
+// 验证：上述 Node 测试入口。
+test('android-build selection pending storage excludes new operations and Stop awaits the commit', async t => {
+  for (const action of ['project', 'target']) {
+    const f = fixture(t), other = secondProject(f);
+    await f.controller.initialize();
+    const value = action === 'project' ? other : ':app:assembleRelease';
+    let entered, release;
+    const started = new Promise(resolve => { entered = resolve; });
+    f.selectionEntered = entered;
+    f.selectionGate = new Promise(resolve => { release = resolve; });
+    const firstMessage = f.messages.length;
+    const pending = f.action(action, value);
+    const cancelled = assert.rejects(pending, /cancelled/);
+    await started;
+    assert.equal(f.last().busy, true);
+    assert.equal(f.last().project, f.root);
+    assert.equal(f.last().target, ':app:assembleDebug');
+    assert.equal(f.selectionWrites.length, 0);
+    for (const next of ['refresh', 'project', 'target', 'build', 'runApp']) await assert.rejects(f.action(next, value, 'serial'), /already running/);
+    await assert.rejects(f.controller.resolveCurrentDebugProject('com.example.app', f.root, new AbortController().signal), /already running/);
+    await f.action('sync'); assert.equal(f.last().busy, true);
+    let stopped = false;
+    const stop = f.action('stop').then(() => { stopped = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(stopped, false);
+    assert.equal(f.last().stopping, true);
+    await assert.rejects(f.action('refresh'), /already running/);
+    release(); await stop; await cancelled;
+    assert.equal(f.selectionWrites.length, 1);
+    assert.equal(f.last().status, 'Stopped');
+    assert.equal(f.messages.slice(firstMessage).some(message => message.status === 'Ready'), false);
+    f.selectionGate = undefined; f.selectionEntered = undefined;
+    await f.action('refresh');
+    assert.equal(f.last().project, action === 'project' ? other : f.root);
+    assert.equal(f.last().target, action === 'project' ? ':app:assembleDebug' : ':app:assembleRelease');
+    await f.controller.dispose();
+  }
+});
+
+// 功能点：选择记录严格校验和工作区信任隔离。
+// 受影响对象：validateBuildSelection、restoreAndRefresh、initialize、workspaceState 与宿主失败快照。
+// 复现路径：分别加载坏结构、相对根、重复规范化根、非法目标；再加载工作区外根与未信任工作区。
+// 测试范围：字段类型、缺失/额外字段、重复根、模块/变体语法、外部及相邻目录、未信任零读写。
+// 执行入口：node --test tests/android-build.test.js。
+// 预期结果：坏选择明确失败且不查询，外部选择不回显，未信任工作区不读存储、不查询、不保存。
+// 判据：拒绝、状态、命令数、存储读写数、目标及项目全部匹配。
+// 功能：验证持久化选择不能越过工作区和模型校验。
+// 输入：逐项损坏记录与工作区边界夹具。
+// 输出：断言无非法目标、跨工作区回显或提前查询。
+// 验证：上述 Node 测试入口。
+test('android-build selection rejects malformed records and respects workspace isolation and trust', async t => {
+  const f = fixture(t);
+  const entry = { project: f.root, target: ':app:assembleRelease' };
+  const valid = { project: f.root, targets: [entry] };
+  const malformed = [null, [], {}, { ...valid, extra: true }, { ...valid, project: 'relative' },
+    { ...valid, project: '' }, { ...valid, targets: null }, { ...valid, targets: [null] },
+    { ...valid, targets: [{ target: ':app:assembleRelease' }] }, { ...valid, targets: [{ ...entry, project: 'relative' }] },
+    { ...valid, targets: [entry, { ...entry, project: f.root + path.sep + '.' }] },
+    ...['', 'Release', ':app:', ':app: ', ':app:Bad/Name', ':app::assembleDebug', ':../app:assembleDebug', ':app:assembleDebug\n'].map(target => ({ ...valid, targets: [{ ...entry, target }] })),
+    { ...valid, targets: [{ ...entry, extra: true }] }];
+  for (const selection of malformed) {
+    await f.reopen(); f.selection = selection;
+    const calls = f.calls.length;
+    await assert.rejects(f.controller.initialize(), /Invalid (Android build selection|Android variant)/);
+    assert.equal(f.last().status, 'Failed');
+    assert.equal(f.last().targets.length, 0);
+    assert.equal(f.calls.length, calls);
+    assert.equal(f.cacheWrites.length, 0);
+    assert.equal(f.selectionWrites.length, 0);
+  }
+  await f.reopen();
+  const outside = f.root + '-other';
+  f.selection = { project: outside, targets: [{ project: outside, target: ':app:assembleRelease' }] };
+  f.cache = { projects: [cachedProject(f.root, f.parse(tasks), appVariants), cachedProject(outside, f.parse(tasks), appVariants)] };
+  const startup = f.controller.initialize();
+  assert.equal(f.last().project, f.root);
+  assert.equal(f.last().target, ':app:assembleDebug');
+  assert.equal(f.last().projects.length, 1);
+  assert.equal(f.last().busy, true);
+  await startup;
+  assert.equal(f.last().target, ':app:assembleDebug');
+  await f.controller.dispose();
+  const untrusted = fixture(t);
+  untrusted.selection = valid; untrusted.vscode.workspace.isTrusted = false;
+  await assert.rejects(untrusted.controller.initialize(), /not trusted/);
+  assert.equal(untrusted.storageReads.length, 0);
+  assert.equal(untrusted.calls.length, 0);
+  assert.equal(untrusted.selectionWrites.length, 0);
+  assert.equal(untrusted.cacheWrites.length, 0);
+  await untrusted.controller.dispose();
+});
 
 // npm test：真实任务格式、模块/变体配对、默认值及刷新保留选择都有结果断言。
 test('android-build real task formats and refresh selections', async t => {
@@ -125,12 +543,12 @@ test('android-build real task formats and refresh selections', async t => {
   assert.deepEqual(Array.from(f.parse(tasks)), [':app:assembleDebug', ':app:assembleRelease', ':app:installDebug', ':app:installRelease']);
   await f.action('refresh');
   assert.equal(f.last().projects.length, 1);
-  assert.equal(f.last().target, ':app:Debug');
-  assert.deepEqual(Array.from(f.last().targets, x => x.label), ['app | Debug', 'app | Release']);
-  await f.action('target', ':app:Release');
+  assert.equal(f.last().target, ':app:assembleDebug');
+  assert.deepEqual(Array.from(f.last().targets, x => x.label), ['assembleDebugApp', 'assembleReleaseApp', 'installDebugApp', 'installReleaseApp']);
+  await f.action('target', ':app:assembleRelease');
   const calls = f.calls.length;
   await f.action('refresh');
-  assert.equal(f.last().target, ':app:Release');
+  assert.equal(f.last().target, ':app:assembleRelease');
   assert.equal(f.calls.length, calls + 1);
   await assert.rejects(f.action('project', 'forged'), /Invalid project/);
   await assert.rejects(f.action('target', ':evil:Debug'), /Invalid target/);
@@ -138,10 +556,164 @@ test('android-build real task formats and refresh selections', async t => {
   await f.controller.dispose();
 });
 
+// 功能点：真实任务独立显示及执行；受影响对象：buildTargets、execute、metadata、选择和缓存。
+// 复现路径：同一 debug 关联 assemble/install/sign2install，显式选择签名安装，再构建、安装、Run、Debug Launch 和重启。
+// 测试范围：完整名称不裁剪、同变体多个安装不合并、精确安装路径、Build 关联 assemble、原始 AGP 身份和 loading 回显。
+// 执行入口：node --test --test-name-pattern="independent task" tests/android-build.test.js。
+// 预期结果：三条任务各有唯一 ID，所有安装入口执行所选原路径，源码仍读取 debug，持久化重启不改选标准 install。
+// 判据：目标、命令、metadata、选择及快照断言全部匹配；不替代真机验收。
+// 功能：验证签名安装任务不会被标准安装任务替代；输入显式任务元数据；输出完整执行和重启断言。
+// 验证：上述独立任务入口。
+test('android-build independent task targets preserve sign2install path for install run debug and restart', async t => {
+  const f = fixture(t);
+  const signed = ':app:sign2installDebug';
+  f.tasks += '\n' + signed;
+  f.variantTasks = [...taskMetadata(f.parse(f.tasks), f.variants), { path: signed, modulePath: ':app', variant: 'debug', action: 'install', debuggable: true }];
+  await f.controller.initialize();
+  assert.deepEqual(Array.from(f.last().targets, item => item.id), [':app:assembleDebug', ':app:assembleRelease', ':app:installDebug', ':app:installRelease', signed]);
+  assert.deepEqual(Array.from(f.last().targets, item => item.label), ['assembleDebugApp', 'assembleReleaseApp', 'installDebugApp', 'installReleaseApp', 'sign2installDebugApp']);
+  assert.equal(f.last().targets.filter(item => item.variant === 'debug').length, 3);
+  await f.action('target', ':app:installDebug'); await f.action('build');
+  assert.equal(f.calls.at(-1).args[0], ':app:assembleDebug');
+  await f.action('target', signed);
+  assert.equal(f.last().targetVariant, 'debug');
+  assert.equal(f.last().targetBuildable, true); assert.equal(f.last().targetInstallable, true); assert.equal(f.last().targetDebuggable, true);
+  const before = f.calls.length;
+  await f.action('build'); assert.equal(f.calls.at(-1).args[0], ':app:assembleDebug');
+  await f.action('install', undefined, 'phone'); assert.equal(f.calls.at(-1).args[0], signed);
+  await f.action('runApp', undefined, 'phone'); assert.equal(f.calls.at(-2).args[0], signed); await f.action('stop');
+  await f.action('run', undefined, 'phone'); assert.equal(f.calls.at(-2).args[0], signed); await f.action('stop');
+  await f.action('debugLaunch', undefined, 'phone');
+  assert.equal(f.calls.filter(call => call.args?.[0] === signed).length, 4);
+  assert.equal(f.calls.slice(before).some(call => call.args?.includes(':app:installDebug')), false);
+  await f.action('stop');
+  const debugProject = await f.controller.resolveCurrentDebugProject('com.example.app', f.root, new AbortController().signal);
+  assert.equal(debugProject.androidVariant, 'debug'); assert.equal(f.modelCalls.at(-1).selection.variant, 'debug');
+  assert.equal(f.selection.targets[0].target, signed);
+  assert.ok(f.cache.projects[0].tasks.includes(signed));
+  assert.ok(f.cache.projects[0].variantTasks.some(item => item.path === signed));
+  await f.reopen();
+  const restart = f.controller.initialize();
+  assert.equal(f.last().target, signed); assert.equal(f.last().busy, true);
+  await restart; assert.equal(f.last().target, signed);
+  await f.controller.dispose();
+});
+
+// 功能点：任务标签无分隔符拼接所属模块或根项目。
+// 受影响对象：buildTargets、runModes 显示标签；实际任务身份、执行与持久化不变。
+// 复现路径：加载 app、嵌套模块及根项目任务，读取目标和运行标签。
+// 测试范围：install/sign2install完整名、嵌套模块、根项目名称、无空格或竖线、实际任务id不变。
+// 执行入口：node --test --test-name-pattern="task display labels" tests/android-build.test.js。
+// 预期结果：installDebugApp、sign2installDebugApp、assembleDebugFeatureDeep，根任务拼接项目名。
+// 判据：完整标签、任务id和runModes标签逐字符合预期。
+test('android-build task display labels concatenate the owner after the full task name', async t => {
+  const f = fixture(t);
+  f.variants = [variant(':app', 'debug', true), variant(':feature:deep', 'debug', false, false, 'library'), variant(':', 'debug', true)];
+  f.tasks = ':app:assembleDebug\n:app:installDebug\n:app:sign2installDebug\n:feature:deep:assembleDebug\n:assembleDebug\n:installDebug';
+  f.variantTasks = [...taskMetadata(f.parse(f.tasks), f.variants), { path: ':app:sign2installDebug', modulePath: ':app', variant: 'debug', action: 'install', debuggable: true }];
+  await f.controller.initialize();
+  const labels = new Map(Array.from(f.last().targets, target => [target.id, target.label]));
+  assert.equal(labels.get(':app:installDebug'), 'installDebugApp');
+  assert.equal(labels.get(':app:sign2installDebug'), 'sign2installDebugApp');
+  assert.equal(labels.get(':feature:deep:assembleDebug'), 'assembleDebugFeatureDeep');
+  const projectName = path.basename(f.root);
+  assert.equal(labels.get(':installDebug'), 'installDebug' + projectName[0].toUpperCase() + projectName.slice(1));
+  assert.ok([...labels.values()].every(label => !/[\s|]/.test(label)));
+  await f.action('target', ':app:sign2installDebug');
+  assert.equal(f.last().runModes[0].label, 'sign2installDebugApp');
+  assert.equal(f.selection.targets[0].target, ':app:sign2installDebug');
+  await f.controller.dispose();
+});
+
+// 功能点：无唯一 AGP 关联的任务保留独立能力；受影响对象：buildTargets、Build/Install/Run/Debug 和包名读取。
+// 复现路径：应用模块增加无关联 sign2install 任务，选择并调用各操作；不混入未确认的任意自定义构建任务。
+// 测试范围：无关联安装目标 Build 拒绝、Install 精确执行、Run 包名诊断、所有 Debug 拒绝和旧选择失效。
+// 执行入口：node --test --test-name-pattern="independent task" tests/android-build.test.js。
+// 预期结果：不猜变体和 debuggable，安装不是 Build，旧 variant ID 不被映射成任务 ID。
+// 判据：布尔能力、任务参数、零调试副作用和明确错误断言通过。
+// 功能：验证无关联任务不会获得虚假 AGP 身份；输入真实任务及空 variant；输出能力与执行断言。
+// 验证：上述独立任务入口。
+test('android-build independent task without unique variant builds or installs but never guesses debug metadata', async t => {
+  const f = fixture(t), install = ':app:sign2install';
+  f.tasks += '\n' + install;
+  f.variantTasks = [...taskMetadata(f.parse(f.tasks), f.variants),
+    { path: install, modulePath: ':app', variant: '', action: 'install', debuggable: false }];
+  f.selection = { project: f.root, targets: [{ project: f.root, target: ':app:Debug' }] };
+  await f.controller.initialize(); assert.equal(f.last().target, ':app:assembleDebug');
+  await f.action('target', install);
+  assert.equal(f.last().targetBuildable, false); assert.equal(f.last().targetInstallable, true); assert.equal(f.last().targetDebuggable, false);
+  assert.equal(f.last().targetVariant, ''); assert.equal(f.controller.currentApplicationId(), undefined);
+  const before = f.calls.length;
+  await assert.rejects(f.action('build'), /no associated assemble task/);
+  for (const action of ['debug', 'debugLaunch', 'debugAttach']) await assert.rejects(f.action(action, undefined, 'phone'), /not debuggable according to AGP/);
+  assert.equal(f.calls.length, before); assert.equal(f.debugCalls.length, 0);
+  await f.action('install', undefined, 'phone'); assert.equal(f.calls.at(-1).args[0], install);
+  await assert.rejects(f.action('run', undefined, 'phone'), /no unique AGP variant/);
+  assert.equal(f.calls.at(-1).args[0], install); assert.equal(f.calls.some(call => call.args?.includes('monkey')), false);
+  assert.equal(f.selection.targets[0].target, install);
+  await f.reopen(); await f.controller.initialize(); assert.equal(f.last().target, install);
+  await f.controller.dispose();
+});
+
+// 功能点：AGP 原名和仅安装目标；受影响对象：metadata、discoverDebugProject、buildTargets 和执行能力。
+// 复现路径：声明以大写开头且包含 Install 的 AGP 原名，只提供两个关联安装任务，写对应 metadata 后查询源码和安装。
+// 测试范围：两个 install 目标不合并、签名任务原名、无 assemble 的 Build 禁止、源码及 metadata 原始身份不删词不改大小写。
+// 执行入口：node --test --test-name-pattern="independent task" tests/android-build.test.js。
+// 预期结果：真实安装任务保持可安装及 AGP 调试资格，无真实 assemble 不能 Build，源码收到完全相同的 AGP name。
+// 判据：目标身份、能力、元数据和精确源码输入全部匹配。
+// 功能：验证只有安装任务时仍可选择且不伪造 Build；输入显式仅安装模型；输出任务身份和源码断言。
+// 验证：上述独立任务入口。
+test('android-build independent task keeps original AGP name and both install targets without inventing assemble', async t => {
+  const f = fixture(t), name = 'QAInstallDebug';
+  f.variants = [variant(':app', name, true, true, 'application', false)];
+  f.tasks = ':app:installQAInstallDebug\n:app:sign2installQAInstallDebug';
+  f.variantTasks = f.parse(f.tasks).map(task => ({ path: task, modulePath: ':app', variant: name, action: 'install', debuggable: true }));
+  fs.writeFileSync(f.metadata, JSON.stringify({ variantName: name, applicationId: 'com.example.qa' }));
+  await f.controller.initialize();
+  assert.equal(f.last().targets.length, 2);
+  for (const target of f.last().targets) {
+    await f.action('target', target.id);
+    assert.equal(f.last().targetVariant, name); assert.equal(f.last().targetBuildable, false);
+    assert.equal(f.last().targetInstallable, true); assert.equal(f.last().targetDebuggable, true);
+    const before = f.calls.length;
+    await assert.rejects(f.action('build'), /no associated assemble task/); assert.equal(f.calls.length, before);
+    await f.action('install', undefined, 'phone'); assert.equal(f.calls.at(-1).args[0], target.id);
+    const sources = await f.controller.resolveCurrentDebugProject('com.example.qa', f.root, new AbortController().signal);
+    assert.equal(sources.androidVariant, name); assert.equal(f.modelCalls.at(-1).selection.variant, name);
+  }
+  await f.controller.dispose();
+});
+
+// 功能点：任务缓存严格校验；受影响对象：restoreAndRefresh、validateVariantTasks 和 buildTargets。
+// 复现路径：加载缺整个 variantTasks 的旧模型及逐项坏任务元数据/任务全集不一致缓存。
+// 测试范围：缺字段只失效回显、存在却为 undefined/null/非数组/坏项/重复/假能力/缺真实任务一律失败。
+// 执行入口：node --test --test-name-pattern="independent task" tests/android-build.test.js。
+// 预期结果：旧模型保持 loading 到正式查询，坏对象不查询、不吞错、不保留伪目标。
+// 判据：busy、目标、错误和查询次数符合全部断言。
+// 功能：验证新任务字段不是可选能力兜底；输入旧缓存和坏缓存；输出刷新或明确拒绝断言。
+// 验证：上述独立任务入口。
+test('android-build independent task cache invalidates missing metadata and rejects corrupt metadata', async t => {
+  const old = fixture(t);
+  old.cache = { projects: [{ root: old.root, tasks: old.parse(tasks), variants: appVariants }] };
+  const loading = old.controller.initialize();
+  assert.equal(old.last().targets.length, 0); assert.equal(old.last().busy, true);
+  await loading; assert.equal(old.last().target, ':app:assembleDebug'); await old.controller.dispose();
+  const row = { path: ':app:assembleDebug', modulePath: ':app', variant: 'debug', action: 'build', debuggable: true };
+  for (const malformed of [undefined, null, {}, [null], [row, null], [{ ...row, variant: 'missing' }],
+    [{ ...row, action: 'other' }], [{ ...row, debuggable: false }], [{ ...row, extra: true }], [row, row],
+    [{ ...row, path: ':app:assembleGhost', variant: '' , debuggable: false }]]) {
+    const f = fixture(t);
+    f.cache = { projects: [{ ...cachedProject(f.root, f.parse(tasks), appVariants), variantTasks: malformed }] };
+    await assert.rejects(f.controller.initialize(), /Invalid .*variant task|missing from Gradle tasks/);
+    assert.equal(f.calls.length, 0); assert.equal(f.last().status, 'Failed'); assert.equal(f.last().targets.length, 0);
+    await f.controller.dispose();
+  }
+});
+
 // 工作区缓存立即回显且保持busy，sync和刷新共用正式查询，完成后才保存新结果并Ready。
 test('android-build startup cache stays loading until the authoritative refresh completes', async t => {
   const f = fixture(t);
-  f.cache = { projects: [{ root: f.root, tasks: [':cached:assembleDemoDebug', ':cached:installDemoDebug'] }] };
+  f.cache = { projects: [cachedProject(f.root, [':cached:assembleDemoDebug', ':cached:installDemoDebug'], [variant(':cached', 'demoDebug', true)])] };
   const cached = f.cache;
   f.hold = true;
   const startup = f.controller.initialize();
@@ -150,20 +722,20 @@ test('android-build startup cache stays loading until the authoritative refresh 
   assert.equal(f.controller.currentNativeDebugMetadata(), undefined);
   await assert.rejects(f.controller.resolveCurrentDebugProject('com.example.app', f.root, new AbortController().signal), /already running/);
   assert.equal(f.last().busy, true);
-  assert.equal(f.last().target, ':cached:DemoDebug');
+  assert.equal(f.last().target, ':cached:assembleDemoDebug');
   assert.notEqual(f.last().status, 'Ready');
   assert.equal(f.cacheWrites.length, 0);
   await f.action('sync');
   assert.equal(f.last().busy, true);
-  assert.equal(f.last().target, ':cached:DemoDebug');
+  assert.equal(f.last().target, ':cached:assembleDemoDebug');
   await new Promise(resolve => setImmediate(resolve));
   const concurrent = f.action('refresh');
   assert.equal(f.calls.length, 1);
   await assert.rejects(f.action('build'), /already running/);
-  f.hold = false; f.held.stdout.emit('data', Buffer.from(tasks)); f.held.finish();
+  f.hold = false; f.held.stdout.emit('data', Buffer.from(tasks)); f.variants = [variant(':app', 'debug', true)]; f.held.finish();
   await Promise.all([startup, concurrent]);
   assert.equal(f.last().busy, false);
-  assert.equal(f.last().target, ':app:Debug');
+  assert.equal(f.last().target, ':app:assembleDebug');
   assert.equal(f.last().status, 'Ready');
   assert.equal(f.controller.currentApplicationId(), 'com.example.app');
   const reads = f.cacheWrites.length;
@@ -175,29 +747,54 @@ test('android-build startup cache stays loading until the authoritative refresh 
   assert.ok(f.cache.projects[0].tasks.every(task => /:(assemble|install)/.test(task)));
   f.hold = true;
   const refresh = f.action('refresh');
-  assert.equal(f.last().target, ':app:Debug');
+  assert.equal(f.last().target, ':app:assembleDebug');
   assert.equal(f.last().busy, true);
   await new Promise(resolve => setImmediate(resolve));
-  f.hold = false; f.held.stdout.emit('data', Buffer.from(tasks)); f.held.finish();
+  f.hold = false; f.held.stdout.emit('data', Buffer.from(tasks)); f.variants = [variant(':app', 'debug', true)]; f.held.finish();
   await refresh;
   await f.controller.dispose();
   const restored = [];
   const reopened = new f.controller.constructor(message => restored.push(message), '', f.storage);
   f.hold = true;
   const reload = reopened.initialize();
-  assert.equal(restored.at(-1).target, ':app:Debug');
+  assert.equal(restored.at(-1).target, ':app:assembleDebug');
   assert.equal(restored.at(-1).busy, true);
   await new Promise(resolve => setImmediate(resolve));
-  f.hold = false; f.held.stdout.emit('data', Buffer.from(tasks)); f.held.finish();
+  f.hold = false; f.held.stdout.emit('data', Buffer.from(tasks)); f.variants = [variant(':app', 'debug', true)]; f.held.finish();
   await reload;
   assert.equal(restored.at(-1).busy, false);
   await reopened.dispose();
 });
 
+/** 功能点：缓存能力完整性；受影响对象：restoreAndRefresh及共享严格校验；复现路径：分别加载缺variants旧缓存、存在variants却为null/非数组/undefined/空记录/混合记录/缺能力/坏布尔缓存；测试范围：仅整个字段缺失允许正式刷新，其余损坏明确失败；执行入口：node --test tests/android-build.test.js；预期结果：不猜能力、不吞坏数据，失败不查询Gradle；判据：loading/目标/错误/零查询断言全部通过。 */
+test('android-build AGP debuggable cache never invents missing or malformed capability', async t => {
+  const f = fixture(t);
+  f.cache = { projects: [{ root: f.root, tasks: [':old:assembleDebug', ':old:installDebug'] }] };
+  f.hold = true;
+  const startup = f.controller.initialize();
+  assert.equal(f.last().targets.length, 0);
+  assert.equal(f.last().targetDebuggable, false);
+  assert.equal(f.last().busy, true);
+  await new Promise(resolve => setImmediate(resolve));
+  f.hold = false; f.held.stdout.emit('data', Buffer.from(tasks)); f.variants = [variant(':app', 'debug', true)]; f.held.finish();
+  await startup; await f.controller.dispose();
+  for (const malformed of [null, {}, undefined, [null], [variant(':app', 'debug', true), null],
+    [{ modulePath: ':app', name: 'debug', debuggable: true }],
+    [{ modulePath: ':app', name: 'debug', debuggable: 'true', installable: true }],
+    [variant(':app', 'debug', true), { modulePath: ':app', name: 'release', debuggable: false }]]) {
+    const broken = fixture(t);
+    broken.cache = { projects: [{ root: broken.root, tasks: [':app:assembleDebug'], variants: malformed }] };
+    await assert.rejects(broken.controller.initialize(), /Invalid Android variant/);
+    assert.equal(broken.calls.length, 0);
+    assert.equal(broken.last().status, 'Failed');
+    await broken.controller.dispose();
+  }
+});
+
 // 正式刷新失败不能以缓存伪成功，也不能污染上次成功缓存；恢复后可正常更新。
 test('android-build startup failure ends loading and preserves only the successful cache', async t => {
   const f = fixture(t);
-  f.cache = { projects: [{ root: f.root, tasks: [':app:assembleRelease', ':app:installRelease'] }] };
+  f.cache = { projects: [cachedProject(f.root, [':app:assembleRelease', ':app:installRelease'], [variant(':app', 'release', false)])] };
   const cache = f.cache;
   f.fail = 'Gradle startup failed';
   await assert.rejects(f.controller.initialize(), /Gradle startup failed/);
@@ -216,7 +813,7 @@ test('android-build startup failure ends loading and preserves only the successf
 // 查询取消不得写入缓存，持久化未结束时也不能提前结束loading，缓存存储故障需如实报错。
 test('android-build startup cancellation and cache persistence preserve loading ownership', async t => {
   const f = fixture(t);
-  f.cache = { projects: [{ root: f.root, tasks: [':app:assembleRelease', ':app:installRelease'] }] };
+  f.cache = { projects: [cachedProject(f.root, [':app:assembleRelease', ':app:installRelease'], [variant(':app', 'release', false)])] };
   const cache = f.cache;
   f.hold = true;
   const pending = f.controller.initialize();
@@ -247,7 +844,7 @@ test('android-build startup cancellation and cache persistence preserve loading 
 // 无缓存仍立即加载，工作区外缓存不回显，空工程的成功结果可以清除旧缓存。
 test('android-build initialization isolates workspace cache and persists an empty project result', async t => {
   const f = fixture(t);
-  f.cache = { projects: [{ root: path.join(f.root, '..', 'unrelated'), tasks: [':app:assembleDebug', ':app:installDebug'] }] };
+  f.cache = { projects: [cachedProject(path.join(f.root, '..', 'unrelated'), f.parse(tasks), appVariants)] };
   f.roots = [];
   const startup = f.controller.initialize();
   assert.equal(f.last().busy, true);
@@ -268,7 +865,7 @@ test('android-build initialization without cache loads once and cache read error
   await f.action('sync');
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.calls.length, 1);
-  f.hold = false; f.held.stdout.emit('data', Buffer.from(tasks)); f.held.finish();
+  f.hold = false; f.held.stdout.emit('data', Buffer.from(tasks)); f.variants = [variant(':app', 'debug', true)]; f.held.finish();
   await startup;
   assert.equal(f.last().status, 'Ready');
   assert.equal(f.cacheWrites[0].key, 'android-ide.gradleProjects.v1');
@@ -293,14 +890,14 @@ test('android-build multi-root startup preserves the previous cache when a later
   const nested = path.join(f.root, 'nested'); fs.mkdirSync(nested);
   for (const file of ['gradlew', 'gradlew.bat']) fs.writeFileSync(path.join(nested, file), '');
   f.roots = [f.root, nested];
-  f.cache = { projects: [f.root, nested, f.root + '-other'].map(root => ({ root, tasks: [':app:assembleDebug', ':app:installDebug'] })) };
+  f.cache = { projects: [f.root, nested, f.root + '-other'].map(root => cachedProject(root, [':app:assembleDebug', ':app:installDebug'], [variant(':app', 'debug', true)])) };
   const cached = f.cache;
   f.hold = true;
   const startup = f.controller.initialize();
   const failed = assert.rejects(startup, /second root failed/);
   assert.deepEqual(Array.from(f.last().projects, project => project.id), [f.root, nested]);
   await new Promise(resolve => setImmediate(resolve));
-  f.held.stdout.emit('data', Buffer.from(tasks)); f.held.finish();
+  f.held.stdout.emit('data', Buffer.from(tasks)); f.variants = [variant(':app', 'debug', true)]; f.held.finish();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.calls.length, 2);
   f.held.stderr.emit('data', Buffer.from('second root failed')); f.held.finish(1);
@@ -319,29 +916,30 @@ test('android-build serialized multi-workspace cache is replaced by the authorit
   for (const file of ['gradlew', 'gradlew.bat']) fs.writeFileSync(path.join(other, file), '');
   f.vscode.workspace.workspaceFolders = [{ uri: { fsPath: f.root } }, { uri: { fsPath: other } }];
   f.cache = JSON.parse(JSON.stringify({ projects: [
-    { root: f.root, tasks: [':app:assembleOldDebug', ':app:installOldDebug'] },
-    { root: other, tasks: [':feature:assemblePaidDebug', ':feature:installPaidDebug'] },
+    cachedProject(f.root, [':app:assembleOldDebug', ':app:installOldDebug'], [variant(':app', 'oldDebug', true)]),
+    cachedProject(other, [':feature:assemblePaidDebug', ':feature:installPaidDebug'], [variant(':feature', 'paidDebug', true)]),
   ] }));
+  f.variants = [variant(':feature', 'paidDebug', true)];
   f.roots = [other]; f.hold = true;
   const startup = f.controller.initialize();
   assert.equal(f.last().projects.length, 2);
-  assert.equal(f.last().target, ':app:OldDebug');
+  assert.equal(f.last().target, ':app:assembleOldDebug');
   assert.equal(f.last().busy, true);
   await new Promise(resolve => setImmediate(resolve));
-  f.hold = false; f.held.stdout.emit('data', Buffer.from('feature:assemblePaidDebug\nfeature:installPaidDebug\n')); f.held.finish();
+  f.hold = false; f.held.stdout.emit('data', Buffer.from('feature:assemblePaidDebug\nfeature:installPaidDebug\n')); f.variants = [variant(':feature', 'paidDebug', true)]; f.held.finish();
   await startup;
   assert.deepEqual(Array.from(f.last().projects, project => project.id), [other]);
-  assert.equal(f.last().target, ':feature:PaidDebug');
+  assert.equal(f.last().target, ':feature:assemblePaidDebug');
   assert.equal(f.last().busy, false);
   assert.deepEqual(Array.from(f.cache.projects, project => project.root), [other]);
-  assert.equal(f.last().targets.some(target => target.variant === 'OldDebug'), false);
+  assert.equal(f.last().targets.some(target => target.variant === 'oldDebug'), false);
   await f.controller.dispose();
 });
 
 // 缓存不能绕过工作区信任；未受信任时不查询、不写缓存，错误快照可供晚订阅回放。
 test('android-build cached startup respects workspace trust and does not query Gradle', async t => {
   const f = fixture(t);
-  f.cache = { projects: [{ root: f.root, tasks: [':app:assembleDebug', ':app:installDebug'] }] };
+  f.cache = { projects: [cachedProject(f.root, f.parse(tasks), appVariants)] };
   f.vscode.workspace.isTrusted = false;
   await assert.rejects(f.controller.initialize(), /not trusted/);
   assert.equal(f.calls.length, 0);
@@ -406,11 +1004,13 @@ test('android-build stop during cache commit waits for storage and never publish
 test('android-build discovers flavored variants from models larger than the log limit', async t => {
   const f = fixture(t);
   const variants = ['CnPhoneDebug', 'CnTabletDebug', 'GlobalPhoneDebug', 'GlobalTabletDebug'];
+  f.variants = variants.map(name => variant(':app', name[0].toLowerCase() + name.slice(1), true));
   f.toolingTasks = variants.flatMap(variant => [':app:assemble' + variant, ':app:install' + variant]);
   f.toolingTasks.push(...Array.from({ length: 8000 }, (_, i) => ':module:generateUnrelatedAndroidResourceTask' + i));
   assert.ok(f.toolingTasks.join('\n').length > 256 * 1024);
   await f.action('refresh');
-  assert.deepEqual(Array.from(f.last().targets, target => target.variant), variants);
+  assert.deepEqual(Array.from(f.last().targets, target => target.id), variants.flatMap(name => [':app:assemble' + name, ':app:install' + name]).sort((a, b) => a.localeCompare(b)));
+  assert.deepEqual(Array.from(f.last().targets, target => target.variant), [...f.variants, ...f.variants].map(model => model.name));
   assert.equal(f.calls.length, 0);
   assert.equal(f.last().busy, false);
   await f.controller.dispose();
@@ -419,16 +1019,18 @@ test('android-build discovers flavored variants from models larger than the log 
 // 实际Controller连接打包Tooling服务；显式工程环境断言多风味选择，不启动安装、构建或设备命令。
 test('android-build actual Tooling API discovers the selected project variants', { skip: !process.env.DSH_GRADLE_TEST_ANDROID_ROOT }, async t => {
   const root = process.env.DSH_GRADLE_TEST_ANDROID_ROOT;
+  assert.ok(process.env.JAVA_HOME && path.isAbsolute(process.env.JAVA_HOME), '真实 Gradle 回归需要绝对 JAVA_HOME');
   const toolingModule = { exports: {} };
   vm.runInNewContext(transformSync(fs.readFileSync(path.join(__dirname, '../src/gradleTooling.ts'), 'utf8'), { loader: 'ts', format: 'cjs' }).code, { module: toolingModule, exports: toolingModule.exports, process, Buffer, require });
   const states = [];
   const vscode = {
     workspace: { isTrusted: true, findFiles: async () => [{ fsPath: path.join(root, 'settings.gradle.kts') }] },
-    window: { createOutputChannel: () => ({ replace() {}, dispose() {} }) },
+    window: { createOutputChannel: () => ({ append() {}, replace() {}, dispose() {} }) },
   };
+  const gradleHome = gradleHomeFixture(vscode, () => process.env.JAVA_HOME);
   const module = { exports: {} };
   vm.runInNewContext(transformSync(source, { loader: 'ts', format: 'cjs' }).code, { module, exports: module.exports, Buffer, process, AbortController,
-    require: id => id === 'vscode' ? vscode : id === './gradleTooling' ? toolingModule.exports : id === './android-debugger/device' ? { DebugDevice: class { constructor(serial, projectRoot) { this.serial = serial; this.projectRoot = projectRoot; } async launch() { return 777; } } } : id === './android-debugger' ? { getAndroidDebugConfigurations: () => [] } : id === './autoConfig' || id === './android-debugger/autoConfig' ? autoApi : id === './sdk' || id === './androidProjectModel' ? {} : require(id) });
+    require: id => id === './gradleJavaHome' ? gradleHome : id === 'vscode' ? vscode : id === './gradleTooling' ? toolingModule.exports : id === './android-debugger/device' ? { DebugDevice: class { constructor(serial, projectRoot) { this.serial = serial; this.projectRoot = projectRoot; } async launch() { return 777; } } } : id === './android-debugger' ? { getAndroidDebugConfigurations: () => [] } : id === './autoConfig' || id === './android-debugger/autoConfig' ? autoApi : id === './sdk' || id === './androidProjectModel' ? {} : require(id) });
   const controller = new module.exports.AndroidBuildController(state => states.push(state), path.resolve(__dirname, '..'));
   t.after(() => controller.dispose());
   const times = [];
@@ -436,8 +1038,9 @@ test('android-build actual Tooling API discovers the selected project variants',
     const start = performance.now();
     await controller.handle({ type: 'buildPanel', action: 'refresh' });
     times.push(Math.round(performance.now() - start));
-    const expected = JSON.parse(process.env.DSH_GRADLE_TEST_EXPECTED_VARIANTS || '["Debug"]');
-    assert.deepEqual(Array.from(states.at(-1).targets, target => target.variant), expected);
+    const expected = JSON.parse(process.env.DSH_GRADLE_TEST_EXPECTED_VARIANTS || '["debug"]');
+    assert.deepEqual([...new Set(Array.from(states.at(-1).targets, target => target.variant))].sort(), expected.sort());
+    assert.ok(states.at(-1).targets.every(target => target.id === target.task && target.label.startsWith(target.task.slice(target.task.lastIndexOf(':') + 1)) && !/[\s|]/.test(target.label)));
     assert.equal(states.at(-1).busy, false);
   }
   t.diagnostic(JSON.stringify({ firstMs: times[0], stableMs: times.slice(1), targets: Array.from(states.at(-1).targets, target => target.id) }));
@@ -451,9 +1054,99 @@ test('android-build concurrent refreshes share the active discovery', async t =>
   await new Promise(resolve => setImmediate(resolve));
   const second = f.action('refresh');
   assert.equal(f.calls.length, 1);
-  f.hold = false; f.held.stdout.emit('data', Buffer.from(tasks)); f.held.finish();
+  f.hold = false; f.held.stdout.emit('data', Buffer.from(tasks)); f.variants = [variant(':app', 'debug', true)]; f.held.finish();
   await Promise.all([first, second]);
-  assert.equal(f.last().target, ':app:Debug');
+  assert.equal(f.last().target, ':app:assembleDebug');
+  await f.controller.dispose();
+});
+
+// 功能点：生效的 JDK 改动自动刷新 Gradle 项目，不中断已开始的操作。
+// 受影响对象：onGradleJavaHomeChanged、flushGradleRefresh、GradleToolingClient.query 和面板快照。
+// 复现路径：空闲重复同值事件、挂起旧查询后连续修改路径、取消中修改以及停用后通知。
+// 测试范围：合并、最新路径、真实 close 屏障、Busy/Ready 与取消、不重复前台动作。
+// 执行入口：node --test tests/android-build.test.js。
+// 预期结果：只用最终生效路径刷新，等待前一操作与释放完成；停用后不启动查询。
+// 判据：查询记录、前台命令与完成状态严格匹配，没有并发进程或额外重试。
+test('android-build refreshes an idle model only for a changed JDK', async t => {
+  const f = fixture(t);
+  f.controller.onGradleJavaHomeChanged();
+  assert.deepEqual(f.gradleQueries, []);
+  f.javaHome = path.join(f.root, 'new jdk');
+  f.controller.onGradleJavaHomeChanged();
+  f.controller.onGradleJavaHomeChanged();
+  assert.equal(f.controller.operation?.action, 'refresh');
+  await f.controller.operation.done;
+  assert.deepEqual(f.gradleQueries.map(runtime => runtime.home), [f.javaHome]);
+  assert.equal(f.last().status, 'Ready');
+  await f.controller.dispose();
+  f.javaHome += '-after-dispose';
+  f.controller.onGradleJavaHomeChanged();
+  assert.equal(f.gradleQueries.length, 1);
+});
+
+test('android-build reruns model discovery with the newest JDK after the old query settles', async t => {
+  const f = fixture(t);
+  const original = f.javaHome;
+  f.hold = true;
+  const first = f.action('refresh');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.gradleQueries.map(runtime => runtime.home), [original]);
+  f.javaHome = path.join(f.root, 'intermediate');
+  f.controller.onGradleJavaHomeChanged();
+  f.javaHome = path.join(f.root, 'final');
+  f.controller.onGradleJavaHomeChanged();
+  assert.equal(f.gradleQueries.length, 1);
+  f.hold = false;
+  f.held.stdout.emit('data', Buffer.from(tasks));
+  f.held.finish();
+  await first;
+  assert.equal(f.controller.operation?.action, 'refresh');
+  await f.controller.operation.done;
+  assert.deepEqual(f.gradleQueries.map(runtime => runtime.home), [original, f.javaHome]);
+  assert.equal(f.last().status, 'Ready');
+  await f.controller.dispose();
+});
+
+test('android-build waits for stop cleanup before the requested JDK refresh', async t => {
+  const f = fixture(t);
+  await f.action('refresh');
+  f.hold = true; f.closeOnKill = false;
+  const rejected = assert.rejects(f.action('build'), /cancelled/);
+  const stopped = f.action('stop');
+  f.javaHome = path.join(f.root, 'jdk after stop');
+  f.controller.onGradleJavaHomeChanged();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.gradleQueries.length, 1);
+  f.hold = false;
+  f.held.finish(null, 'SIGTERM');
+  await stopped; await rejected;
+  assert.equal(f.controller.operation?.action, 'refresh');
+  await f.controller.operation.done;
+  assert.equal(f.gradleQueries.length, 2);
+  assert.equal(f.gradleQueries[1].home, f.javaHome);
+  assert.equal(f.last().status, 'Ready');
+  await f.controller.dispose();
+});
+
+test('android-build reports a confirmed Gradle JVM error with edit config and keeps ordinary failures unchanged', async t => {
+  const f = fixture(t);
+  const failure = 'Gradle requires JVM 17 or later to run. Your build is currently configured to use JVM 11.';
+  f.fail = failure;
+  await assert.rejects(f.action('refresh'), /Gradle requires JVM 17/);
+  assert.match(f.last().error, /Gradle Project discovery failed.*Gradle requires JVM 17/s);
+  const failed = f.last();
+  assert.equal(failed.canEditGradleJavaHome, true);
+  await f.action('sync');
+  assert.equal(f.last(), failed);
+  await f.action('refresh');
+  assert.equal(f.last().canEditGradleJavaHome, undefined);
+  f.fail = failure;
+  await assert.rejects(f.action('build'), /Gradle requires JVM 17/);
+  assert.equal(f.last().canEditGradleJavaHome, true);
+  f.fail = 'Task :app:assembleDebug failed: dependency unavailable';
+  await assert.rejects(f.action('build'), /dependency unavailable/);
+  assert.equal(f.last().canEditGradleJavaHome, undefined);
+  assert.deepEqual(f.jdkNotifications, []);
   await f.controller.dispose();
 });
 
@@ -467,14 +1160,14 @@ test('android-build sync replays shared state without repeating discovery or los
   await f.action('sync');
   assert.equal(f.last().busy, true);
   assert.equal(f.calls.length, count);
-  f.hold = false; f.held.stdout.emit('data', Buffer.from(tasks)); f.held.finish();
+  f.hold = false; f.held.stdout.emit('data', Buffer.from(tasks)); f.variants = structuredClone(defaultTaskVariants); f.held.finish();
   await initial;
-  await f.action('target', ':app:Release');
+  await f.action('target', ':app:assembleRelease');
   await f.action('runMode', 'debug-0');
   assert.equal(f.last().gradleLoading, false);
   const selected = f.last();
   await f.action('sync'); assert.equal(f.last(), selected);
-  await f.action('target', ':app:Debug'); await f.action('runMode', 'run');
+  await f.action('target', ':app:assembleDebug'); await f.action('runMode', 'run');
   await f.action('run', undefined, 'phone');
   const running = f.last(); await f.action('sync'); assert.equal(f.last(), running); assert.equal(f.last().running, true);
   await f.action('stop'); const stopped = f.last(); await f.action('sync'); assert.equal(f.last(), stopped); assert.equal(f.last().running, false);
@@ -500,7 +1193,7 @@ test('android-build Gradle discovery failure is diagnosable and recoverable', as
   assert.deepEqual(Array.from(f.last().targets), []);
   await f.action('refresh');
   assert.equal(f.last().projects.length, 1);
-  assert.equal(f.last().target, ':app:Debug');
+  assert.equal(f.last().target, ':app:assembleDebug');
   await f.controller.dispose();
 });
 
@@ -588,6 +1281,183 @@ test('android-build debug toolbar routes all mode and request combinations', asy
   assert.equal(f.last().activeAction, 'run');
   assert.ok(f.calls.at(-1).args.includes('monkey'));
   await f.action('stop'); await f.controller.dispose();
+});
+
+/**
+ * 功能点：带风味 Debug 的工具栏调试能力。
+ * 受影响对象：chooseDefault、execute、debugLaunch/debugAttach 及全部调试模式。
+ * 复现路径：刷新多维风味任务，默认选 Debug，写入对应 APK metadata，依次 Launch/Attach 和切换 Release。
+ * 测试范围：标准及多维变体、名称与能力相反、自定义可调试类型、不可调试类型及六模式回归。
+ * 执行入口：node --test --test-name-pattern="flavored debug toolbar" tests/android-build.test.js；npm test。
+ * 预期结果：AGP明确可调试的变体六模式启动正确会话；AGP明确不可调试的变体拒绝；不依赖变体名称。
+ * 判据：实际配置、任务、会话和零副作用断言全部通过，不替代真机调试验收。
+ */
+test('android-build flavored debug toolbar follows AGP debuggable capability', async t => {
+  const f = fixture(t);
+  f.variants = [variant(':app', 'demoDebug', true), variant(':app', 'cnPhoneDebug', true), variant(':app', 'debugDemoRelease', false)];
+  f.tasks = ['DemoDebug', 'CnPhoneDebug', 'DebugDemoRelease'].flatMap(variant => [':app:assemble' + variant, ':app:install' + variant]).join('\n');
+  await f.action('refresh');
+  assert.equal(f.last().target, ':app:assembleCnPhoneDebug');
+  for (const variant of ['DemoDebug', 'CnPhoneDebug']) {
+    await f.action('target', ':app:assemble' + variant);
+    fs.writeFileSync(f.metadata, JSON.stringify({ variantName: variant[0].toLowerCase() + variant.slice(1), applicationId: 'com.example.app' }));
+    for (const mode of ['dual', 'jvm', 'native']) {
+      await f.action('debugMode', mode);
+      for (const request of ['debugLaunch', 'debugAttach']) {
+        await f.action(request, mode, 'phone');
+        assert.equal(f.debugCalls.at(-1)[1].mode, mode === 'jvm' ? 'java' : mode);
+        assert.equal(f.last().running, true);
+        if (request === 'debugLaunch') assert.ok(f.calls.some(call => call.args?.includes(':app:install' + variant)));
+        await f.action('stop');
+      }
+    }
+  }
+  await f.action('target', ':app:assembleDebugDemoRelease');
+  const before = f.calls.length;
+  for (const action of ['debug', 'debugLaunch', 'debugAttach']) await assert.rejects(f.action(action, undefined, 'phone'), /not debuggable according to AGP/);
+  assert.equal(f.calls.length, before);
+  await f.controller.dispose();
+});
+
+/**
+ * 功能点：真实 AGP debuggable、installable 与变体名称彻底解耦。
+ * 受影响对象：buildTargets、chooseDefault、execute、state、缓存及 Run 调试配置入口。
+ * 复现路径：模型指定 debug=false、release=true、debugCallstack=true；依次选择并执行六模式、缓存加载和正式刷新。
+ * 测试范围：名称相反、自定义类型、假任务排除、能力缓存、同名能力翻转、缺失/非法模型及非法调试拒绝。
+ * 执行入口：node --test --test-name-pattern="AGP debuggable" tests/android-build.test.js；npm test。
+ * 预期结果：所有入口只按真实布尔能力，不可调试目标启动前拒绝；属性刷新后不保留旧判断，重启恢复已选Release及其当前不可调试能力。
+ * 判据：能力、默认选择、实际会话配置、任务及零副作用断言全部通过，不代替设备连接验证。
+ */
+test('android-build AGP debuggable overrides names for every debug entry and refresh', async t => {
+  const f = fixture(t);
+  f.variants = [variant(':app', 'debug', false), variant(':app', 'release', true), variant(':app', 'debugCallstack', true)];
+  f.tasks += '\n:app:assembleDebugCallstack\n:app:installDebugCallstack\n:fake:assembleDebug\n:fake:installDebug';
+  await f.action('refresh');
+  assert.equal(f.last().target, ':app:assembleDebugCallstack');
+  assert.equal(f.last().targets.some(target => target.module === 'fake'), false);
+  for (const name of ['Release', 'DebugCallstack']) {
+    await f.action('target', ':app:assemble' + name);
+    assert.equal(f.last().targetDebuggable, true);
+    fs.writeFileSync(f.metadata, JSON.stringify({ variantName: name[0].toLowerCase() + name.slice(1), applicationId: 'com.example.app' }));
+    for (const mode of ['dual', 'jvm', 'native']) {
+      await f.action('debugMode', mode);
+      for (const request of ['debugLaunch', 'debugAttach']) {
+        await f.action(request, undefined, 'phone');
+        assert.equal(f.last().running, true);
+        assert.equal(f.debugCalls.at(-1)[1].mode, mode === 'jvm' ? 'java' : mode);
+        await f.action('stop');
+      }
+    }
+  }
+  await f.action('target', ':app:assembleDebug');
+  assert.equal(f.last().targetDebuggable, false);
+  const before = f.calls.length;
+  for (const action of ['debug', 'debugLaunch', 'debugAttach']) await assert.rejects(f.action(action, undefined, 'phone'), /not debuggable according to AGP/);
+  await f.action('runMode', 'debug-0');
+  await assert.rejects(f.action('run', undefined, 'phone'), /not debuggable according to AGP/);
+  assert.equal(f.calls.length, before);
+  assert.deepEqual(f.cache.projects[0].variants.map(model => model.debuggable), [false, true, true]);
+  f.variants = [variant(':app', 'debug', true), variant(':app', 'release', false), variant(':app', 'debugCallstack', false)];
+  await f.action('refresh');
+  assert.equal(f.last().target, ':app:assembleDebug');
+  assert.equal(f.last().targetDebuggable, true);
+  await f.action('target', ':app:assembleRelease');
+  assert.equal(f.last().targetDebuggable, false);
+  const restored = [];
+  const reopened = new f.controller.constructor(message => restored.push(message), '', f.storage);
+  f.hold = true;
+  const reload = reopened.initialize();
+  assert.equal(restored.at(-1).target, ':app:assembleRelease');
+  assert.equal(restored.at(-1).targetDebuggable, false);
+  assert.equal(restored.at(-1).busy, true);
+  await new Promise(resolve => setImmediate(resolve));
+  f.hold = false; f.held.stdout.emit('data', Buffer.from(f.tasks)); f.held.finish();
+  await reload;
+  assert.equal(restored.at(-1).target, ':app:assembleRelease');
+  assert.equal(restored.at(-1).targetDebuggable, false);
+  await reopened.dispose(); await f.controller.dispose();
+});
+
+/**
+ * 功能点：AGP 应用变体的调试和安装能力独立。
+ * 受影响对象：buildTargets、state、execute、持久化缓存及所有安装/运行/调试入口。
+ * 复现路径：四种 debuggable/installable 组合均有真实 assemble，只有 installable=true 提供 install；刷新并选择、构建和执行各入口。
+ * 测试范围：无安装任务变体不隐藏、无安装不能 Install/Run/Launch、可调试仍可 Attach、能力缓存与刷新。
+ * 执行入口：node --test --test-name-pattern="installation capability" tests/android-build.test.js；npm test。
+ * 预期结果：能力严格独立，拒绝发生在命令启动前，不影响 Build 和合法 Attach。
+ * 判据：完整目标、布尔字段、任务、副作用和会话断言通过；不等同实际设备安装成功。
+ */
+test('android-build installation capability is independent from debuggable and variant visibility', async t => {
+  const f = fixture(t);
+  f.variants = [variant(':app', 'debug', true, true), variant(':app', 'release', false, false),
+    variant(':app', 'inspect', true, false), variant(':app', 'signed', false, true)];
+  f.tasks = [':app:assembleDebug', ':app:installDebug', ':app:assembleRelease', ':app:assembleInspect', ':app:assembleSigned', ':app:installSigned'].join('\n');
+  await f.action('refresh');
+  assert.deepEqual(Array.from(f.last().targets, item => item.variant), ['debug', 'inspect', 'release', 'signed', 'debug', 'signed']);
+  for (const name of ['Release', 'Inspect']) {
+    await f.action('target', ':app:assemble' + name);
+    assert.equal(f.last().targetInstallable, false);
+    await f.action('build');
+    assert.ok(f.calls.at(-1).args.includes(':app:assemble' + name));
+    const before = f.calls.length;
+    for (const action of ['install', 'runApp', 'run']) await assert.rejects(f.action(action, undefined, 'phone'), /no Gradle install task/);
+    assert.equal(f.calls.length, before);
+  }
+  await f.action('target', ':app:assembleInspect');
+  await assert.rejects(f.action('debugLaunch', undefined, 'phone'), /no Gradle install task/);
+  await f.action('debugAttach', undefined, 'phone');
+  assert.equal(f.last().running, true);
+  await f.action('stop');
+  await f.action('target', ':app:assembleSigned');
+  assert.equal(f.last().targetDebuggable, false);
+  assert.equal(f.last().targetInstallable, true);
+  await f.action('install', undefined, 'phone');
+  assert.ok(f.calls.at(-1).args.includes(':app:installSigned'));
+  assert.equal(f.cache.projects[0].variants.find(item => item.name === 'inspect').installable, false);
+  f.variants = f.variants.map(item => item.name === 'inspect' ? { ...item, installable: true } : item);
+  f.tasks += '\n:app:installInspect';
+  await f.action('refresh'); await f.action('target', ':app:assembleInspect');
+  assert.equal(f.last().targetInstallable, true);
+  await f.controller.dispose();
+});
+
+/**
+ * 功能点：库模块只能构建的变体进入统一列表并限制运行/调试。
+ * 受影响对象：buildTargets、能力快照、execute、项目选择持久化及缓存。
+ * 复现路径：应用和库均声明Debug/Release，库原始debuggable=true但没有install；刷新选择库并逐一触发动作，然后重建控制器。
+ * 测试范围：库显示和精确assemble、无设备构建、全部Run/Debug拒绝、项目记忆、不可构建隐藏、任务能力不一致失败。
+ * 执行入口：node --test --test-name-pattern="library build variants" tests/android-build.test.js；npm test。
+ * 预期结果：库仅Build可用，不因原始debuggable获得应用调试能力，非法动作零设备或Gradle命令。
+ * 判据：目标身份、能力、命令参数、拒绝和重启恢复全部断言通过。
+ */
+test('android-build library build variants remain selectable but cannot run or debug', async t => {
+  const f = fixture(t);
+  f.variants.push(variant(':library', 'debug', true, false, 'library'), variant(':library', 'release', false, false, 'library'));
+  f.tasks += '\nlibrary:assembleDebug\nlibrary:assembleRelease';
+  await f.controller.initialize();
+  await f.action('target', ':library:assembleDebug');
+  assert.equal(f.last().targetBuildable, true);
+  assert.equal(f.last().targetInstallable, false);
+  assert.equal(f.last().targetDebuggable, false);
+  const library = f.last().targets.find(item => item.id === ':library:assembleDebug');
+  assert.equal(library.kind, 'library');
+  await f.action('build');
+  assert.equal(f.calls.at(-1).args[0], ':library:assembleDebug');
+  const before = f.calls.length;
+  for (const action of ['install', 'run', 'runApp']) await assert.rejects(f.action(action, undefined, 'phone'), /no Gradle install task/);
+  for (const action of ['debug', 'debugLaunch', 'debugAttach']) await assert.rejects(f.action(action, undefined, 'phone'), /not debuggable according to AGP/);
+  await f.action('runMode', 'debug-0');
+  await assert.rejects(f.action('run', undefined, 'phone'), /not debuggable according to AGP/);
+  assert.equal(f.calls.length, before);
+  await f.reopen(); await f.controller.initialize();
+  assert.equal(f.last().target, ':library:assembleDebug');
+  assert.equal(f.last().targetDebuggable, false);
+  f.variants.push(variant(':missing', 'debug', true, false, 'library', false));
+  await f.action('refresh');
+  assert.equal(f.last().targets.some(item => item.id === ':missing:assembleDebug'), false);
+  f.variants = f.variants.map(item => item.modulePath === ':missing' ? { ...item, buildable: true } : item);
+  await assert.rejects(f.action('refresh'), /build capability does not match/);
+  await f.controller.dispose();
 });
 
 // 所属会话结束释放自身状态，其他会话终止不变；再次Debug无需Stop且监听全部回收。
@@ -796,7 +1666,7 @@ test('android-build provider selection resolves matching package without install
   assert.equal(f.calls.length, before); assert.equal(f.debugCalls.length, 0); assert.equal(f.controller.operation, undefined); assert.equal(f.controller.launched, undefined);
   const dir = path.join(f.root, 'app', 'build', 'outputs', 'apk', 'release'); fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'output-metadata.json'), JSON.stringify({ variantName: 'release', applicationId: 'com.example.release' }));
-  await f.action('target', ':app:Release');
+  await f.action('target', ':app:assembleRelease');
   const second = await f.controller.resolveCurrentDebugProject('com.example.release', f.root, signal); assert.equal(second.androidVariant, 'release');
   assert.equal(f.modelCalls.length, 2); assert.notEqual(first, second); assert.equal(f.calls.length, before); await f.controller.dispose();
 });
@@ -861,7 +1731,7 @@ test('android-build provider failures require exact selected package workspace a
     await assert.rejects(f.controller.resolveCurrentDebugProject(pkg, root, signal), pattern);
   }
   assert.equal(f.modelCalls.length, 0); assert.equal(f.debugCalls.length, 0);
-  await f.action('target', ':app:Release'); await assert.rejects(f.controller.resolveCurrentDebugProject('com.example.app', f.root, signal), /No APK metadata/); await f.action('target', ':app:Debug');
+  await f.action('target', ':app:assembleRelease'); await assert.rejects(f.controller.resolveCurrentDebugProject('com.example.app', f.root, signal), /No APK metadata/); await f.action('target', ':app:assembleDebug');
   f.vscode.workspace.isTrusted = false; await assert.rejects(f.controller.resolveCurrentDebugProject('com.example.app', f.root, signal), /not trusted/); f.vscode.workspace.isTrusted = true;
   const aborted = new AbortController(); aborted.abort(new Error('scope cancelled before lookup')); await assert.rejects(f.controller.resolveCurrentDebugProject('com.example.app', f.root, aborted.signal), /scope cancelled/);
   let enter, release; const entered = new Promise(resolve => { enter = resolve; }); const gate = new Promise(resolve => { release = resolve; });
@@ -895,12 +1765,13 @@ for (const platform of ['linux', 'win32']) for (const end of ['abort', 'stop', '
 test('android-build source discovery forwards exact selected project module and AGP variant', async t => {
   const f = fixture(t);
   f.tasks += 'feature:deep:assemblePaidDebug\nfeature:deep:installPaidDebug\n';
+  f.variants.push(variant(':feature:deep', 'paidDebug', true));
   const metadata = path.join(f.root, 'feature', 'deep', 'build', 'outputs', 'apk', 'paidDebug'); fs.mkdirSync(metadata, { recursive: true });
   fs.writeFileSync(path.join(metadata, 'output-metadata.json'), JSON.stringify({ variantName: 'paidDebug', applicationId: 'com.example.paid' }));
   const moduleRoot = path.join(f.root, 'remapped-module'), java = path.join(moduleRoot, 'custom-java'), kotlin = path.join(moduleRoot, 'custom-kotlin'), jni = path.join(moduleRoot, 'jni');
   for (const dir of [java, kotlin, jni]) fs.mkdirSync(dir, { recursive: true });
   f.sourceModel = { moduleRoot, applicationId: 'com.example.paid', roots: [{ path: java, kind: 'java' }, { path: kotlin, kind: 'kotlin' }, { path: jni, kind: 'jniLibs' }, { path: path.join(moduleRoot, 'not-generated'), kind: 'java' }] };
-  await f.action('refresh'); await f.action('target', ':feature:deep:PaidDebug');
+  await f.action('refresh'); await f.action('target', ':feature:deep:assemblePaidDebug');
   const before = f.calls.length;
   const project = await f.controller.resolveCurrentDebugProject('com.example.paid', f.root, new AbortController().signal);
   const selection = f.modelCalls[0].selection;
@@ -914,9 +1785,10 @@ test('android-build source discovery forwards exact selected project module and 
 // root module：根 Android 任务不是聚合 assemble；发现请求 modulePath 为单冒号且不捏造 app 目录。
 test('android-build source discovery supports root Android modules without a doubled colon', async t => {
   const f = fixture(t); f.tasks = 'assembleDebug - APK\ninstallDebug - install\nassemble - aggregate\n';
+  f.variants = [variant(':', 'debug', true)];
   const dir = path.join(f.root, 'build', 'outputs', 'apk', 'debug'); fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'output-metadata.json'), JSON.stringify({ variantName: 'debug', applicationId: 'com.example.root' }));
-  await f.action('refresh'); assert.equal(f.last().target, ':Debug');
+  await f.action('refresh'); assert.equal(f.last().target, ':assembleDebug');
   const project = await f.controller.resolveCurrentDebugProject('com.example.root', f.root, new AbortController().signal);
   assert.equal(f.modelCalls[0].selection.modulePath, ':'); assert.equal(project.androidModuleRoot, f.root); assert.equal(f.debugCalls.length, 0);
   await f.controller.dispose();
@@ -972,8 +1844,9 @@ test('android-build real Windows source runner preserves generated init path wit
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'device tools init runner ')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const script = path.join(root, 'generated ! init.gradle'); fs.writeFileSync(script, '// fixture');
   fs.writeFileSync(path.join(root, 'gradlew.bat'), '@echo off\r\necho FIRST=%1\r\necho SECOND=%~2\r\nif not exist "%~2" exit /b 91\r\nif not "%~3"==":app:__dshSourceIndex" exit /b 92\r\n');
-  const module = { exports: {} }, channel = { replace() {}, show() {}, dispose() {} };
-  vm.runInNewContext(transformSync(source, { loader: 'ts', format: 'cjs' }).code, { module, exports: module.exports, process, Buffer, AbortController, require: id => id === 'vscode' ? { workspace: { isTrusted: true }, window: { createOutputChannel: () => channel } } : id === './android-debugger/device' ? { DebugDevice: class { constructor(serial, projectRoot) { this.serial = serial; this.projectRoot = projectRoot; } async launch() { return 777; } } } : id === './android-debugger' ? { getAndroidDebugConfigurations: () => [] } : id === './autoConfig' || id === './android-debugger/autoConfig' ? autoApi : id === './gradleTooling' ? { GradleToolingClient: class { async dispose() {} } } : id === './sdk' || id === './androidProjectModel' ? {} : require(id) });
+  const module = { exports: {} }, channel = { append() {}, replace() {}, show() {}, dispose() {} };
+  const gradleHome = gradleHomeFixture({}, () => path.join(root, 'jdk'));
+  vm.runInNewContext(transformSync(source, { loader: 'ts', format: 'cjs' }).code, { module, exports: module.exports, process, Buffer, AbortController, appVariants, require: id => id === './gradleJavaHome' ? gradleHome : id === 'vscode' ? { workspace: { isTrusted: true }, window: { createOutputChannel: () => channel } } : id === './android-debugger/device' ? { DebugDevice: class { constructor(serial, projectRoot) { this.serial = serial; this.projectRoot = projectRoot; } async launch() { return 777; } } } : id === './android-debugger' ? { getAndroidDebugConfigurations: () => [] } : id === './autoConfig' || id === './android-debugger/autoConfig' ? autoApi : id === './gradleTooling' ? { GradleToolingClient: class { async dispose() {} } } : id === './sdk' || id === './androidProjectModel' ? {} : require(id) });
   const controller = new module.exports.AndroidBuildController(() => {});
   const text = await controller.run({ controller: new AbortController() }, path.join(root, 'gradlew.bat'), ['--init-script', script, ':app:__dshSourceIndex'], root, process.env, script);
   assert.ok(text.includes('FIRST=--init-script')); assert.ok(text.includes('SECOND=' + script), JSON.stringify({ text, script })); await controller.dispose();
@@ -1160,8 +2033,11 @@ test('android-build real Windows Run stop kills only its owned child', { skip: p
   try {
     const wrapper = path.join(root, 'gradlew.bat');
     fs.writeFileSync(wrapper, '@exit /b 97\r\n');
-    // 通道仅记录宿主输出生命周期；输入真实日志，输出保留文本和销毁状态；验证：清理阶段 dispose 断言。
-    channel = { text: '', disposed: false, replace(text) { this.text = text; }, show() { assert.fail('Run 停止不应打开输出面板'); }, dispose() { this.disposed = true; } };
+    // 功能：记录真实 Run 启动自动显示，Stop 不重复显示，保留原进程隔离断言。
+    // 输入：真实日志、preserveFocus 参数和销毁请求。
+    // 输出：文本、精确显示序列及销毁状态。
+    // 验证：本用例 Run 后及两次 Stop 后的显示断言和最终清理。
+    channel = { text: '', shows: [], disposed: false, append(text) { this.text += text; }, replace(text) { this.text = text; }, show(...args) { this.shows.push(args); }, dispose() { this.disposed = true; } };
     // 工作区仅暴露此临时 wrapper；输入发现请求，输出唯一工程；验证：refresh 的项目和目标断言。
     const vscode = {
       workspace: { isTrusted: true, workspaceFolders: [{ uri: { fsPath: root } }], findFiles: async () => [{ fsPath: wrapper }] },
@@ -1171,16 +2047,17 @@ test('android-build real Windows Run stop kills only its owned child', { skip: p
     const debugApi = loadTs('android-debugger/index.ts', { vscode, './startup': startup, './autoConfig': autoApi });
     const projectModel = loadTs('androidProjectModel.ts', {});
     let queried = 0;
-    const tooling = { GradleToolingClient: class {
+    const tooling = { validateAndroidVariants: toolingApi().validateAndroidVariants, validateVariantTasks: toolingApi().validateVariantTasks, GradleToolingClient: class {
       /** 功能：提供初始化任务边界；输入唯一工程和未取消信号；输出真实格式任务字符串数组；验证：refresh 仅查询一次且选择 Debug。 */
       async query(projectRoot, signal) {
         assert.equal(projectRoot, root); assert.equal(signal.aborted, false); queried++;
-        return [':app:assembleDebug', ':app:installDebug'];
+        return cachedProject(root, [':app:assembleDebug', ':app:installDebug'], [variant(':app', 'debug', true)]);
       }
       /** 功能：记录 Tooling 释放；输入 controller 销毁请求；输出已释放标志；验证：finally 的资源断言。 */
       async dispose() { toolingDisposed = true; }
     } };
     const api = loadTs('androidBuild.ts', {
+      './gradleJavaHome': gradleHomeFixture(vscode, () => path.join(root, 'jdk')),
       vscode, child_process: { spawn }, './sdk': { adbPath: () => 'sdk-adb' },
       './android-debugger': debugApi, './android-debugger/autoConfig': autoApi,
       './androidProjectModel': projectModel, './gradleTooling': tooling,
@@ -1192,13 +2069,14 @@ test('android-build real Windows Run stop kills only its owned child', { skip: p
     }, '');
     await deadline(controller.handle({ type: 'buildPanel', action: 'refresh' }), 'refresh');
     assert.equal(queried, 1); assert.equal(states.at(-1).projects.length, 1);
-    assert.equal(states.at(-1).project, root); assert.equal(states.at(-1).target, ':app:Debug');
+    assert.equal(states.at(-1).project, root); assert.equal(states.at(-1).target, ':app:assembleDebug');
     assert.equal(states.at(-1).status, 'Ready'); assert.equal(calls.length, 0);
 
     const foreign = track(realCp.spawn(process.execPath, ['-e', helper], { cwd: root, shell: false, windowsHide: true, detached: false }), 'foreign');
     const starting = controller.handle({ type: 'buildPanel', action: 'run' }, 'local-run-stop');
     const startingResult = outcome(starting);
     assert.ok(owned, '正常 Run 入口必须登记首个真实 child');
+    assert.deepEqual(channel.shows, [[true]], 'Run 自动打开输出并保留编辑器焦点');
     const ready = await deadline(Promise.all([owned.ready, foreign.ready]), 'owned/foreign READY');
     for (const result of ready) assert.equal(result.ready, true, String(result.error));
     assert.ok(owned.child.pid); assert.ok(foreign.child.pid); assert.notEqual(owned.child.pid, foreign.child.pid);
@@ -1225,6 +2103,7 @@ test('android-build real Windows Run stop kills only its owned child', { skip: p
     assert.equal(kills.length, 1); assert.deepEqual(kills[0].args, ['/pid', String(owned.child.pid), '/t', '/f']);
     assert.equal(children.find(record => record.label === 'taskkill').close.code, 0);
     assert.equal(calls.length, 2);
+    assert.deepEqual(channel.shows, [[true]], '重复 Stop 不重新打开输出');
     assert.equal(calls.some(call => call.args.includes(':app:installDebug') || call.args.includes('monkey')), false);
     assert.equal(foreign.close, undefined); assert.equal(foreign.child.exitCode, null); assert.equal(foreign.child.signalCode, null);
     assert.equal(process.kill(foreign.child.pid, 0), true, '前台 foreign helper 必须仍存活');
@@ -1249,13 +2128,14 @@ test('android-build real Windows Run stop kills only its owned child', { skip: p
   }
 });
 
-// npm test：Windows wrapper 在带空格 cwd 执行，adb 保留绝对命令名且不经过 cmd。
+// 功能：验证 Windows Wrapper 与 ADB 的命令边界；输入带空格工程及共享JDK；输出Wrapper通过受控JAVA_HOME传递JDK而ADB不经cmd；验证：本用例及npm test。
 test('android-build Windows wrapper and adb have distinct safe command paths', async t => {
   const f = fixture(t, 'win32'); await f.action('refresh');
   assert.equal(f.calls[0].command, 'tooling-api');
   await f.action('build');
   assert.equal(f.calls.at(-1).command, 'cmd.exe');
-  assert.equal(f.calls.at(-1).args.at(-1), 'gradlew.bat :app:assembleDebug --console=plain');
+  assert.equal(f.calls.at(-1).args.at(-1), 'gradlew.bat :app:assembleDebug --console=plain "-Dorg.gradle.java.home=%JAVA_HOME%"');
+  assert.equal(f.calls.at(-1).options.env.JAVA_HOME, path.join(f.root, 'jdk'));
   assert.equal(f.calls.at(-1).options.cwd, f.root);
   assert.equal(f.calls.at(-1).options.shell, false);
   await f.action('install', undefined, '192.168.1.1:5555');
@@ -1264,9 +2144,346 @@ test('android-build Windows wrapper and adb have distinct safe command paths', a
   await f.controller.dispose();
 });
 
+// 功能点：执行类操作自动显示真实输出、阶段和单调总耗时。
+// 受影响对象：handle、execute、stop、OutputChannel、run/runGradle、DebugDevice.launch 和真实 index/startup 连接门闩。
+// 复现路径：刷新受控工程后分别挂起构建 close、设备检查、安装、Run 启动、Launch PID、宿主接受和独立 connection；使用注入时钟推进。
+// 测试范围：全部执行动作、六模式连接、成功/拒绝/取消单次结算、Stop 成败、禁用能力零命令、历史保留、无关动作及信任/并发不弹出。
+// 执行入口：node --test --test-name-pattern="operation output" tests/android-build.test.js；原有输出长度及全部取消用例继续由本文件完整入口执行。
+// 预期结果：仅执行类动作调用 show(true)，真实边界前无伪成功；耗时截止构建完成、Run 启动或真实连接，不包含会话存活期。
+// 判据：显示参数、阶段顺序、精确毫秒数、Promise pending、原错误、单次耗时及资源屏障断言全部满足；不替代实际宿主/真机验收。
+// 功能：集中验证单一操作输出契约，复用真实控制器和调试连接注册模块。
+// 输入：Node 测试上下文及具有独立时钟、连接和子进程门闩的夹具。
+// 输出：逐项断言日志和显示副作用，不通过睡眠、轮询或吞错推进流程。
+// 验证：上述 operation output 定向入口。
+test('android-build operation output', async t => {
+  // 功能：验证无关动作和入口拒绝不自动显示输出。
+  // 输入：合法模型、选择动作及受控信任和并发状态。
+  // 输出：精确显示调用序列，显式 output 仍显示。
+  // 验证：operation output 的显示范围子用例。
+  await t.test('scope excludes selection refresh sync and rejected entry', async t => {
+    const f = fixture(t);
+    await f.action('sync'); await f.action('refresh');
+    await f.action('project', f.root); await f.action('target', ':app:assembleDebug');
+    await f.action('runMode', 'run'); await f.action('debugMode', 'jvm');
+    assert.deepEqual(f.channel.shows, []);
+    f.vscode.workspace.isTrusted = false;
+    await assert.rejects(f.action('build'), /not trusted/);
+    assert.deepEqual(f.channel.shows, []);
+    f.vscode.workspace.isTrusted = true; await f.action('refresh');
+    f.hold = true;
+    const build = f.action('build');
+    assert.deepEqual(f.channel.shows, [[true]]);
+    await assert.rejects(f.action('run', undefined, 'phone'), /already running/);
+    assert.deepEqual(f.channel.shows, [[true]]);
+    f.held.finish(); await build;
+    await f.action('output');
+    assert.deepEqual(f.channel.shows, [[true], [true]]);
+    assert.equal(f.channel.text.includes('[总耗时] action=refresh'), false);
+    assert.equal(f.channel.text.includes('[总耗时] action=target'), false);
+    f.hold = false; await f.controller.dispose();
+  });
+
+  // 功能：验证无设备构建、真实 stdout/stderr 和 close 结算。
+  // 输入：挂起的 assemble 子进程、旧日志和确定单调时间。
+  // 输出：close 前 pending，之后单次精确总耗时，不清除历史。
+  // 验证：operation output 的构建子用例及原有长度回归。
+  await t.test('build records actual output and finishes only after close', async t => {
+    const f = fixture(t); await f.action('refresh');
+    f.controller.log('保留此前日志\n');
+    await Promise.resolve();
+    f.now = 100; f.hold = true;
+    const start = f.channel.text.length;
+    const build = f.action('build', undefined, 'ignored-phone');
+    await Promise.resolve();
+    assert.deepEqual(f.channel.shows, [[true]]);
+    assert.ok(f.channel.text.includes('action=build project=' + f.root + ' target=:app:assembleDebug device=不需要'));
+    assert.match(f.channel.text, /执行 assemble：:app:assembleDebug/);
+    f.held.stdout.emit('data', Buffer.from('真实构建标准输出\n'));
+    f.held.stderr.emit('data', Buffer.from('真实构建错误输出\n'));
+    await Promise.resolve();
+    assert.match(f.channel.text, /真实构建标准输出\n真实构建错误输出/);
+    assert.equal(await pendingState(build), 'pending');
+    assert.doesNotMatch(f.channel.text.slice(start), /assemble 完成|Build succeeded|\[总耗时\]/);
+    f.now = 148.25; f.held.finish(); await build;
+    const text = f.channel.text.slice(start);
+    assert.ok(f.channel.text.includes('保留此前日志\n'));
+    assert.match(text, /assemble 完成\n\[结果\] Build succeeded\n\[总耗时\] action=build 48\.3 ms；成功/);
+    assert.equal((text.match(/\[总耗时\]/g) || []).length, 1);
+    assert.equal(f.calls.filter(call => call.args.includes('get-state')).length, 0);
+    assert.equal(f.channel.replacements.length, 0);
+    assert.equal(f.channel.writes.join(''), f.channel.text);
+    f.hold = false; await f.controller.dispose();
+  });
+
+  // 功能：验证 Install、Run 和 RunApp 按真实设备、安装和启动边界记录。
+  // 输入：每个阶段独立 close 的子进程和注入时钟。
+  // 输出：阶段严格排序，Run 只在 monkey 成功后结算，Install 不启动应用。
+  // 验证：operation output 的安装及运行子用例。
+  await t.test('install run and runApp await each actual command', async t => {
+    for (const action of ['install', 'run', 'runApp']) {
+      const f = fixture(t); await f.action('refresh');
+      f.now = 100; f.hold = true;
+      const start = f.channel.text.length;
+      const pending = f.action(action, undefined, 'usb-1');
+      await Promise.resolve();
+      assert.deepEqual(f.channel.shows, [[true]]);
+      assert.ok(f.channel.text.includes('action=' + action + ' project=' + f.root + ' target=:app:assembleDebug device=usb-1'));
+      assert.match(f.channel.text.slice(start), /检查设备：usb-1/);
+      assert.doesNotMatch(f.channel.text.slice(start), /设备在线|执行 install|\[总耗时\]/);
+      f.now = 110; f.held.stdout.emit('data', Buffer.from('device')); f.held.finish();
+      assert.equal(await pendingState(pending), 'pending');
+      let text = f.channel.text.slice(start);
+      assert.match(text, /设备在线：usb-1\n\[阶段\] 执行 install（含所需构建）：:app:installDebug/);
+      assert.doesNotMatch(text, /install 完成|启动 package|\[总耗时\]/);
+      f.now = 130; f.held.finish();
+      if (action !== 'install') {
+        assert.equal(await pendingState(pending), 'pending');
+        text = f.channel.text.slice(start);
+        assert.match(text, /install 完成\n\[阶段\] 启动 package：com\.example\.app/);
+        assert.ok(f.held === f.calls.at(-1).child);
+        assert.ok(f.calls.at(-1).args.includes('monkey'));
+        assert.doesNotMatch(text, /\[结果\] Running|\[总耗时\]/);
+        f.now = 160; f.held.finish();
+      }
+      await pending;
+      text = f.channel.text.slice(start);
+      assert.match(text, new RegExp('\\[总耗时\\] action=' + action + ' ' + (action === 'install' ? '30' : '60') + '\\.0 ms；成功'));
+      assert.equal((text.match(/\[总耗时\]/g) || []).length, 1);
+      if (action === 'install') assert.doesNotMatch(text, /启动 package|monkey/);
+      f.hold = false; await f.controller.dispose();
+    }
+  });
+
+  // 功能：验证六模式仅在独立连接结算后记录 attached 和总耗时。
+  // 输入：真实 startup 注册、已发出的宿主 start 事件、独立 PID 和 connection 门闩。
+  // 输出：Launch 安装后等待 PID，六种组合均不提前完成，长会话不修改启动耗时。
+  // 验证：operation output 的六模式子用例。
+  await t.test('six debug modes await PID and real connection rather than host start', async t => {
+    for (const mode of ['native', 'jvm', 'dual']) for (const action of ['debugLaunch', 'debugAttach']) {
+      const f = fixture(t); await f.action('refresh'); await f.action('debugMode', mode);
+      const connection = Promise.withResolvers(), hostStarted = Promise.withResolvers(), launching = Promise.withResolvers(), pid = Promise.withResolvers();
+      f.connection = connection.promise;
+      f.onDebugStart = () => hostStarted.resolve();
+      f.launchEntered = () => launching.resolve(); f.launchPid = pid.promise;
+      f.now = 200;
+      const start = f.channel.text.length, before = f.calls.length;
+      const pending = f.action(action, undefined, 'phone');
+      assert.deepEqual(f.channel.shows, [[true]]);
+      if (action === 'debugLaunch') {
+        await launching.promise;
+        let text = f.channel.text.slice(start);
+        assert.match(text, /install 完成\n\[阶段\] 启动 package：com\.example\.app；等待进程 PID/);
+        assert.doesNotMatch(text, /已获得进程 PID|请求启动调试宿主|attached|\[总耗时\]/);
+        assert.equal(f.debugCalls.length, 0);
+        f.now = 300; pid.resolve(4242);
+      }
+      await hostStarted.promise;
+      assert.equal(await pendingState(pending), 'pending');
+      const text = f.channel.text.slice(start);
+      assert.match(text, /请求调试配置/);
+      assert.match(text, /请求启动调试宿主；等待真实 connection/);
+      assert.doesNotMatch(text, /attached|\[结果\] Debug started|\[总耗时\]/);
+      assert.equal(f.last().running, false); assert.equal(f.last().busy, true);
+      if (action === 'debugLaunch') {
+        assert.match(text, /已获得进程 PID：4242/);
+        assert.ok(text.indexOf('install 完成') < text.indexOf('等待进程 PID'));
+        assert.ok(text.indexOf('已获得进程 PID') < text.indexOf('请求启动调试宿主'));
+      } else {
+        assert.equal(f.calls.length, before + 1);
+        assert.doesNotMatch(text, /执行 install|等待进程 PID|已获得进程 PID/);
+      }
+      f.now = 950; connection.resolve(); await pending;
+      const completed = f.channel.text.slice(start);
+      assert.ok(completed.includes('[阶段] attached；session id=' + f.session.id));
+      assert.match(completed, new RegExp('\\[总耗时\\] action=' + action + ' 750\\.0 ms；成功'));
+      assert.equal((completed.match(/\[总耗时\]/g) || []).length, 1);
+      assert.equal(f.last().running, true);
+      const session = f.session;
+      f.now = 10000;
+      for (const listener of [...f.debugTerminationListeners]) listener(session);
+      assert.equal(f.channel.text.slice(start), completed);
+      await f.controller.dispose();
+    }
+  });
+
+  // 功能：验证真实失败诊断与能力禁止动作不被分类器缺失掩盖。
+  // 输入：原始编译错误、库能力模型及非法动作。
+  // 输出：保留原错误，零禁用命令，每次失败仅一个总耗时。
+  // 验证：operation output 的拒绝子用例及既有 JDK 分类测试。
+  await t.test('failure and forbidden capabilities retain diagnostics and settle once', async t => {
+    const f = fixture(t); await f.action('refresh');
+    f.now = 10; f.hold = true;
+    let start = f.channel.text.length;
+    const build = f.action('build');
+    const rejected = assert.rejects(build, /original compiler failure/);
+    f.held.stderr.emit('data', Buffer.from('original compiler failure')); f.now = 35; f.held.finish(1);
+    await rejected;
+    let text = f.channel.text.slice(start);
+    assert.match(text, /\[结果\] 失败：Error: Command failed \(1\): original compiler failure/);
+    assert.match(text, /\[总耗时\] action=build 25\.0 ms；失败/);
+    assert.equal((text.match(/\[总耗时\]/g) || []).length, 1);
+    f.hold = false;
+    f.variants.push(variant(':library', 'debug', true, false, 'library'));
+    f.tasks += '\nlibrary:assembleDebug'; await f.action('refresh'); await f.action('target', ':library:assembleDebug');
+    const before = f.calls.length, shows = f.channel.shown;
+    for (const action of ['install', 'run', 'runApp', 'debug', 'debugLaunch', 'debugAttach']) {
+      start = f.channel.text.length;
+      await assert.rejects(f.action(action, undefined, 'phone'), /no Gradle install task|not debuggable according to AGP/);
+      text = f.channel.text.slice(start);
+      assert.match(text, /\[结果\] 失败：Error: The selected Android variant/);
+      assert.equal((text.match(/\[总耗时\]/g) || []).length, 1);
+      assert.doesNotMatch(text, /attached|\[结果\] (Running|Debug started)/);
+    }
+    assert.equal(f.calls.length, before); assert.equal(f.channel.shown, shows + 6);
+    await f.controller.dispose();
+  });
+
+  // 功能：验证宿主拒绝、真实连接拒绝及配置取消的输出结算。
+  // 输入：独立拒绝边界和注入时间，原错误必须透传。
+  // 输出：失败或取消均无 attached，单次总耗时，不伪连接成功。
+  // 验证：operation output 的调试拒绝与配置取消子用例。
+  await t.test('debug host connection rejection and picker cancellation settle once', async t => {
+    for (const scenario of ['host', 'connection', 'picker']) {
+      const f = fixture(t); await f.action('refresh');
+      const connection = Promise.withResolvers(), entered = Promise.withResolvers();
+      f.now = 50;
+      if (scenario === 'host') f.debugResult = false;
+      if (scenario === 'connection') { f.connection = connection.promise; f.onDebugStart = () => entered.resolve(); }
+      if (scenario === 'picker') f.choose = false;
+      const start = f.channel.text.length;
+      const pending = f.action('debug', undefined, 'phone');
+      if (scenario === 'picker') await pending;
+      else {
+        const rejected = assert.rejects(pending, scenario === 'host' ? /Android debug session did not start/ : /actual connection rejected/);
+        if (scenario === 'connection') {
+          await entered.promise;
+          assert.equal(await pendingState(pending), 'pending');
+          assert.doesNotMatch(f.channel.text.slice(start), /attached|\[总耗时\]/);
+          f.now = 80; connection.reject(new Error('actual connection rejected'));
+        }
+        await rejected;
+      }
+      const text = f.channel.text.slice(start);
+      assert.doesNotMatch(text, /attached|\[结果\] Debug started/);
+      assert.equal((text.match(/\[总耗时\]/g) || []).length, 1);
+      if (scenario === 'picker') assert.match(text, /action=debug 0\.0 ms；已取消/);
+      if (scenario === 'connection') assert.match(text, /action=debug 30\.0 ms；失败/);
+      assert.deepEqual(f.channel.shows, [[true]]);
+      await f.controller.dispose();
+    }
+  });
+
+  // 功能：验证取消启动先结算前台耗时，Stop 保留宿主清理归属并独立结算。
+  // 输入：已发 start 但宿主未返回且 connection 未完成的调试，以及重复 Stop。
+  // 输出：取消只结算一次并明确资源未必释放，清理完成前不输出 Stop 完成。
+  // 验证：operation output 的启动取消子用例及原有完整取消回归。
+  await t.test('cancelled debug reports pending cleanup and Stop finishes only after host cleanup', async t => {
+    const f = fixture(t); await f.action('refresh');
+    const host = Promise.withResolvers(), entered = Promise.withResolvers(), connection = Promise.withResolvers();
+    f.connection = connection.promise;
+    f.onDebugStart = () => { entered.resolve(); return host.promise; };
+    f.now = 100;
+    const start = f.channel.text.length;
+    const pending = f.action('debugAttach', undefined, 'phone');
+    const rejected = assert.rejects(pending, /cancelled/);
+    await entered.promise;
+    f.now = 125;
+    const stopping = f.action('stop'), duplicate = f.action('stop');
+    await rejected;
+    assert.equal(await pendingState(stopping), 'pending');
+    let text = f.channel.text.slice(start);
+    assert.match(text, /action=debugAttach 25\.0 ms；已取消；资源清理可能仍在进行/);
+    assert.doesNotMatch(text, /attached|\[结果\] Stop 完成|\[总耗时\] action=stop/);
+    assert.equal((text.match(/\[总耗时\] action=debugAttach/g) || []).length, 1);
+    f.now = 200; host.resolve(); connection.resolve(); await Promise.all([stopping, duplicate]);
+    text = f.channel.text.slice(start);
+    assert.match(text, /\[结果\] Stop 完成；所属资源已释放/);
+    assert.match(text, /\[总耗时\] action=stop 75\.0 ms；完成/);
+    assert.equal((text.match(/\[总耗时\] action=stop/g) || []).length, 1);
+    assert.deepEqual(f.channel.shows, [[true]]);
+    await f.controller.dispose();
+  });
+
+  // 功能：验证子进程取消等真实 close，Stop 失败仍输出原错误和自身耗时。
+  // 输入：构建 close 门闩及运行应用 force-stop 故障。
+  // 输出：取消和 Stop 各单次结算，失败明确资源可能活跃，不伪全部停止。
+  // 验证：operation output 的 close 与停止失败子用例。
+  await t.test('cancel waits for child close and Stop failure retains its diagnostic', async t => {
+    const f = fixture(t); await f.action('refresh');
+    f.now = 10; f.hold = true; f.closeOnKill = false;
+    let start = f.channel.text.length;
+    const pending = f.action('build'), rejected = assert.rejects(pending, /cancelled/);
+    f.now = 20;
+    const stopping = f.action('stop');
+    assert.equal(await pendingState(pending), 'pending');
+    assert.equal(await pendingState(stopping), 'pending');
+    assert.doesNotMatch(f.channel.text.slice(start), /\[总耗时\]/);
+    f.now = 50; f.held.finish(null, 'SIGTERM'); await stopping; await rejected;
+    let text = f.channel.text.slice(start);
+    assert.match(text, /action=build 40\.0 ms；已取消/);
+    assert.match(text, /action=stop 30\.0 ms；完成/);
+    assert.equal((text.match(/\[总耗时\] action=build/g) || []).length, 1);
+    assert.equal((text.match(/\[总耗时\] action=stop/g) || []).length, 1);
+    f.hold = false; await f.action('run', undefined, 'phone');
+    f.now = 100; f.hold = true;
+    start = f.channel.text.length;
+    const failed = f.action('stop');
+    const stopRejected = assert.rejects(failed, /actual force-stop failure/);
+    assert.equal(await pendingState(failed), 'pending');
+    f.held.stderr.emit('data', Buffer.from('actual force-stop failure')); f.now = 140; f.held.finish(1);
+    await stopRejected;
+    text = f.channel.text.slice(start);
+    assert.match(text, /Stop 失败；资源可能仍在运行：Error: Command failed \(1\): actual force-stop failure/);
+    assert.match(text, /action=stop 40\.0 ms；失败/);
+    assert.equal((text.match(/\[总耗时\]/g) || []).length, 1);
+    assert.equal(f.last().stopping, true);
+    f.hold = false; await f.controller.dispose();
+  });
+});
+
+// 功能点：日志增量与批次合并；受影响对象：log/flushOutput、OutputChannel及销毁。
+// 复现路径：模拟连续 stdout/stderr、小片段跨微任务及溢出，核对保留文本和实际发送量。
+// 测试范围：同批合并、增量追加、256KB截断、销毁前排空和销毁后零写入。
+// 执行入口：node --test --test-name-pattern="output" tests/android-build.test.js。
+// 预期结果：文本、顺序、末尾保留及Stop日志不丢失；判据：同批写入一次，上限内只发送增量，溢出批次仅重写有界尾部。
+test('android-build output batches chunks and appends only new text until truncation', async t => {
+  const f = fixture(t), chunk = 'x'.repeat(128);
+  for (let index = 0; index < 2048; index++) f.controller.log(chunk);
+  assert.equal(f.channel.writes.length, 0);
+  await Promise.resolve();
+  assert.equal(f.channel.writes.length, 1);
+  assert.equal(f.channel.writes[0].length, 256 * 1024);
+  assert.equal(f.channel.text, chunk.repeat(2048));
+  assert.equal(f.channel.replacements.length, 0);
+  f.controller.log('尾部\n');
+  f.controller.log('错误\n');
+  await Promise.resolve();
+  assert.equal(f.channel.writes.length, 2);
+  assert.equal(f.channel.replacements.length, 1);
+  assert.equal(f.channel.text, (chunk.repeat(2048) + '尾部\n错误\n').slice(-256 * 1024));
+  await f.controller.dispose();
+  const writes = f.channel.writes.length;
+  f.controller.log('销毁后不得发送');
+  await Promise.resolve();
+  assert.equal(f.channel.writes.length, writes);
+});
+
+test('android-build output appends across batches without resending previous text', async t => {
+  const f = fixture(t);
+  f.controller.log('stdout\n');
+  await Promise.resolve();
+  f.controller.log('stderr\n');
+  await Promise.resolve();
+  assert.deepEqual(f.channel.writes, ['stdout\n', 'stderr\n']);
+  assert.equal(f.channel.text, 'stdout\nstderr\n');
+  assert.equal(f.channel.replacements.length, 0);
+  await f.controller.dispose();
+});
+
 // npm test：输出有界且 output 动作显示真实通道，dispose 取消活动进程后才释放。
 test('android-build output bound and disposal order', async t => {
   const f = fixture(t); f.controller.log('a'.repeat(300000));
+  await Promise.resolve();
   assert.equal(f.channel.text.length, 256 * 1024);
   await f.action('output'); assert.equal(f.channel.shown, 1);
   await f.action('refresh'); f.hold = true;
@@ -1280,26 +2497,41 @@ test('android-build real Windows wrapper executes in a path with spaces', { skip
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'device tools real wrapper '));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.writeFileSync(path.join(root, 'gradlew.bat'), '@echo off\r\nif "%1"=="tasks" (\r\necho app:assembleDebug - APK\r\necho app:installDebug - Install\r\n) else (\r\necho EXECUTED %*\r\n)\r\n');
-  const channel = { text: '', replace(s) { this.text = s; }, show() {}, dispose() {} };
+  const channel = { text: '', append(s) { this.text += s; }, replace(s) { this.text = s; }, show() {}, dispose() {} };
   const vscode = { workspace: { isTrusted: true, findFiles: async () => [{ fsPath: path.join(root, 'gradlew.bat') }] }, window: { createOutputChannel: () => channel } };
+  const gradleHome = gradleHomeFixture(vscode, () => path.join(root, 'jdk'));
   const module = { exports: {} };
-  vm.runInNewContext(transformSync(source, { loader: 'ts', format: 'cjs' }).code, { module, exports: module.exports, process, Buffer, AbortController, require: id => id === 'vscode' ? vscode : id === './sdk' ? {} : id === './android-debugger/device' ? { DebugDevice: class { constructor(serial, projectRoot) { this.serial = serial; this.projectRoot = projectRoot; } async launch() { return 777; } } } : id === './android-debugger' ? { getAndroidDebugConfigurations: () => [] } : id === './autoConfig' || id === './android-debugger/autoConfig' ? autoApi : id === './androidProjectModel' ? {} : id === './gradleTooling' ? { GradleToolingClient: class { async query() { return [':app:assembleDebug', ':app:installDebug']; } async dispose() {} } } : require(id) });
+  vm.runInNewContext(transformSync(source, { loader: 'ts', format: 'cjs' }).code, { module, exports: module.exports, process, Buffer, AbortController, appVariants, require: id => id === './gradleJavaHome' ? gradleHome : id === 'vscode' ? vscode : id === './sdk' ? {} : id === './android-debugger/device' ? { DebugDevice: class { constructor(serial, projectRoot) { this.serial = serial; this.projectRoot = projectRoot; } async launch() { return 777; } } } : id === './android-debugger' ? { getAndroidDebugConfigurations: () => [] } : id === './autoConfig' || id === './android-debugger/autoConfig' ? autoApi : id === './androidProjectModel' ? {} : id === './gradleTooling' ? { validateAndroidVariants: toolingApi().validateAndroidVariants, validateVariantTasks: toolingApi().validateVariantTasks, GradleToolingClient: class { async query() { return cachedProject(root, [':app:assembleDebug', ':app:installDebug'], [variant(':app', 'debug', true)]); } async dispose() {} } } : require(id) });
   const states = [], controller = new module.exports.AndroidBuildController(m => states.push(m));
   await controller.handle({ type: 'buildPanel', action: 'refresh' });
-  assert.equal(states.at(-1).target, ':app:Debug');
+  assert.equal(states.at(-1).target, ':app:assembleDebug');
   await controller.handle({ type: 'buildPanel', action: 'build' });
   assert.match(channel.text, /EXECUTED :app:assembleDebug --console=plain/);
   assert.equal(states.at(-1).status, 'Build succeeded');
   await controller.dispose();
 });
 
-// Node>=22 VM+临时APK metadata：多根/多模块/多变体均复用真实选择入口；断言唯一ID、切换生效且只读查询零命令/状态修改。
+// 功能点：当前应用 ID 随项目独立选择变化且保持只读。
+// 受影响对象：currentApplicationId、saveSelection、chooseDefault、APK metadata 与工作区边界。
+// 复现路径：多根、多模块、多变体写入不同包名，切换目标和项目后读取当前 ID。
+// 测试范围：首次默认、模块/变体切换、未保存项目默认、返回项目恢复、工作区隔离和零查询副作用。
+// 执行入口：node --test tests/android-build.test.js。
+// 预期结果：每次只读到所选项目及目标的包名，切换不串用其他根目标。
+// 判据：ID、命令数、消息数及状态引用符合所有断言。
+// 功能：验证应用 ID 读取遵守项目选择持久化边界。
+// 输入：双根及多模块不同包名 metadata。
+// 输出：断言切换结果和只读副作用为零。
+// 验证：上述 Node 测试入口。
 test('android-build current application ID isolates projects modules variants and follows selection changes', async t => {
   const f = fixture(t);
   f.tasks += 'feature:assembleDebug\nfeature:installDebug\n';
+  f.variants.push(variant(':feature', 'debug', true));
   const other = path.join(f.root, 'other-project');
   fs.mkdirSync(other); for (const name of ['gradlew', 'gradlew.bat']) fs.writeFileSync(path.join(other, name), '');
-  // 为给定项目/模块/变体写真实metadata；本测试以不同ID断言跨作用域不串包。
+  // 功能：为指定项目、模块和变体写入唯一包名 metadata。
+  // 输入：绝对根、模块、变体及应用 ID。
+  // 输出：生成所选变体输出供真实读取函数解析。
+  // 验证：当前应用 ID 跨项目隔离用例。
   const metadata = (root, module, variant, applicationId) => {
     const dir = path.join(root, module, 'build', 'outputs', 'apk', variant); fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'output-metadata.json'), JSON.stringify({ variantName: variant, applicationId }));
@@ -1309,7 +2541,10 @@ test('android-build current application ID isolates projects modules variants an
   metadata(other, 'app', 'debug', 'com.other.debug');
   metadata(other, 'feature', 'debug', 'com.other.feature');
   f.roots = [f.root, other]; await f.action('refresh');
-  // 查询前后命令数与状态引用保持不变，证明所选ID读取无构建和发布副作用。
+  // 功能：断言当前包名且确认读取不触发构建或状态发布。
+  // 输入：预期包名及当前选择。
+  // 输出：校验命令数、消息数、状态引用及 ID。
+  // 验证：当前应用 ID 跨项目隔离用例。
   const assertId = expected => {
     const calls = f.calls.length, messages = f.messages.length, state = f.last();
     assert.equal(f.controller.currentApplicationId(), expected);
@@ -1318,11 +2553,12 @@ test('android-build current application ID isolates projects modules variants an
   assertId('com.example.app');
   assert.equal(f.controller.currentApplicationId(f.root), 'com.example.app');
   assert.equal(f.controller.currentApplicationId(path.join(f.root, 'unrelated-workspace')), undefined);
-  await f.action('target', ':app:Release'); assertId('com.example.release');
-  await f.action('target', ':feature:Debug'); assertId('com.example.feature');
-  await f.action('project', other); assertId('com.other.feature');
-  await f.action('target', ':app:Debug'); assertId('com.other.debug');
-  await f.action('project', f.root); assertId('com.example.app');
+  await f.action('target', ':app:assembleRelease'); assertId('com.example.release');
+  await f.action('target', ':feature:assembleDebug'); assertId('com.example.feature');
+  await f.action('project', other); assertId('com.other.debug');
+  await f.action('target', ':feature:assembleDebug'); assertId('com.other.feature');
+  await f.action('target', ':app:assembleDebug'); assertId('com.other.debug');
+  await f.action('project', f.root); assertId('com.example.feature');
   await f.controller.dispose();
 });
 
@@ -1346,22 +2582,22 @@ test('android-build selected Native metadata reads ABI split constraints without
 test('android-build current application ID distinguishes unavailable selection from invalid metadata', async t => {
   const f = fixture(t);
   assert.equal(f.controller.currentApplicationId(), undefined);
-  await f.action('refresh'); await f.action('target', ':app:Release');
+  await f.action('refresh'); await f.action('target', ':app:assembleRelease');
   assert.equal(f.controller.currentApplicationId(), undefined);
-  await f.action('target', ':app:Debug');
+  await f.action('target', ':app:assembleDebug');
   fs.writeFileSync(f.metadata, '{broken'); assert.throws(() => f.controller.currentApplicationId(), /JSON|Unexpected|property/i);
   fs.writeFileSync(f.metadata, JSON.stringify({ variantName: 'debug', applicationId: '../evil' }));
   assert.throws(() => f.controller.currentApplicationId(), /Invalid applicationId/);
   fs.unlinkSync(f.metadata); assert.equal(f.controller.currentApplicationId(), undefined);
   f.vscode.workspace.isTrusted = false; assert.throws(() => f.controller.currentApplicationId(), /not trusted/);
-  f.vscode.workspace.isTrusted = true; f.tasks = ''; await f.action('refresh');
+  f.vscode.workspace.isTrusted = true; f.tasks = ''; f.variants = []; await f.action('refresh');
   assert.equal(f.controller.currentApplicationId(), undefined);
   await f.controller.dispose(); assert.throws(() => f.controller.currentApplicationId(), /disposed/);
 });
 
 // Node>=22真实Build与Explorer经provider联动：所选Release缺metadata才选择候选，坏JSON/非法ID不得扫描/picker，且无额外构建命令。
 test('Build-to-Explorer fallback occurs only for missing selected metadata and never for corrupt metadata', async t => {
-  const f = fixture(t); await f.action('refresh'); await f.action('target', ':app:Release');
+  const f = fixture(t); await f.action('refresh'); await f.action('target', ':app:assembleRelease');
   assert.equal(f.controller.currentApplicationId(), undefined);
   let scans = 0, picks = 0; const posts = [], lists = [], commands = f.calls.length;
   f.vscode.workspace.findFiles = async () => { scans++; return [{ path: '/fallback/build.gradle' }]; };

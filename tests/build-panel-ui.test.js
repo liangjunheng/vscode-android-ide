@@ -16,22 +16,140 @@ const { transformSync } = require('esbuild');
 const js = fs.readFileSync(path.join(__dirname, '../media/build-panel.js'), 'utf8');
 const css = fs.readFileSync(path.join(__dirname, '../media/build-panel.css'), 'utf8');
 
-// 执行面板完整脚本并记录真实 DOM 状态与宿主消息；npm test 回归涵盖按钮、状态、选择及空列表。
+// 功能：执行完整面板脚本，提供搜索所需的最小 DOM 树与事件冒泡，不模拟浏览器原生选项提交。
+// 输入：初始镜像配置和是否为 Logcat；仅选择框预置 button/selectedcontent，搜索由生产脚本注入。
+// 输出：可检索节点、活动焦点、真实父子关系、宿主消息及快照入口；保留现有 value 契约。
+// 验证：本文件构建栏、variants search 与 variant capabilities；原生 picker、克隆和选项提交由浏览器同名单功能入口覆盖。
 function fixture(initialVisible = true, logcat = false) {
   const nodes = {}, sent = [];
   let receive;
-  const get = id => nodes[id] ||= (() => {
-    const button = { children: [], querySelector: () => null };
-    return { value: '', children: [], textContent: '', disabled: false, hidden: false, title: '', classList: { toggle() {} }, setAttribute(k, v) { this[k] = v; }, querySelector: selector => selector === 'button' ? button : null, replaceChildren(...items) { this.children = items; }, appendChild(o) { this.children.push(o); } };
-  })();
-  vm.runInNewContext(js + ';initBuildPanel(send);', { document: { body: { dataset: { mirrorVisible: String(initialVisible) }, classList: { toggle() {} } }, getElementById: id => logcat && ['build-mirror', 'build-explorer', 'build-processes', 'build-logcat', 'device-explorer', 'build-project', 'build-target', 'build-project-loading', 'build-target-loading', 'build-status', 'build-root-count', 'build-progress', 'build-build', 'build-install', 'build-refresh', 'build-output', 'build-debug-mode', 'build-debug-launch', 'build-debug-attach'].includes(id) ? null : get(id), createElement: () => ({}) }, send: m => sent.push(m), addEventListener: (type, fn) => { receive = fn; } });
-  return { get, sent, receive: data => receive({ data }) };
+  const document = { activeElement: null };
+  // 功能：创建支持真实后代文本聚合和后代选择器的最小元素树节点。
+  // 输入：生产脚本请求的标签名，前置条件是不模拟原生浏览器选择提交。
+  // 输出：支持插入、移除、查询、冒泡和焦点的节点，不补充能力。
+  // 验证：variants search 与 variant capabilities 的文本、节点身份、尾图标和事件隔离。
+  function element(tagName) {
+    const listeners = new Map();
+    return {
+      tagName: tagName.toUpperCase(), value: '', children: [], parentNode: null, _text: '', className: '', disabled: false, hidden: false, title: '', open: false,
+      // 功能：按真实 DOM 聚合后代文本，写入时移除原子树，不把无文本图标计入标签。
+      // 输入：textContent 字符串或读取请求，子节点由生产脚本创建。
+      // 输出：后代文本串联值，或替换原有子树后的文本。
+      // 验证：variant capabilities 的标签、安全文本及图标无文本断言。
+      get textContent() { return this._text + this.children.map(child => child.textContent).join(''); },
+      set textContent(value) { for (const child of [...this.children]) child.remove(); this._text = String(value); },
+      classList: { toggle() {} },
+      get nextSibling() { return this.parentNode?.children[this.parentNode.children.indexOf(this) + 1] || null; },
+      get options() { return this.children.flatMap(child => child.tagName === 'OPTION' ? [child] : child.tagName === 'OPTGROUP' ? child.options : []); },
+      setAttribute(key, value) { this[key] = String(value); },
+      // 功能：查询实际元素树的首个匹配后代，不生成或补充任何能力节点。
+      // 输入：生产脚本和测试使用的标签、class 或 data 存在选择器。
+      // 输出：首个匹配节点，未找到返回 null；未知选择器直接失败。
+      // 验证：variants search 与 variant capabilities 的结构、顺序及能力断言。
+      querySelector(selector) {
+        assert.match(selector, /^(?:[a-z]+|\.[\w-]+|\[data-[\w-]+\])$/);
+        for (const child of this.children) {
+          const matches = selector.startsWith('.') ? child.className.split(/\s+/).includes(selector.slice(1))
+            : selector.startsWith('[') ? child[selector.slice(1, -1)] !== undefined : child.tagName.toLowerCase() === selector;
+          if (matches) return child;
+          const nested = child.querySelector(selector);
+          if (nested) return nested;
+        }
+        return null;
+      },
+      insertBefore(child, reference) {
+        if (child === reference) return child;
+        if (reference !== null && !this.children.includes(reference)) throw new Error('参考节点不属于父节点');
+        const moving = child.parentNode !== null;
+        child.remove();
+        this.children.splice(reference === null ? this.children.length : this.children.indexOf(reference), 0, child);
+        child.parentNode = this;
+        if (moving && child.tagName === 'SELECT') child.open = false;
+        return child;
+      },
+      appendChild(child) { return this.insertBefore(child, null); },
+      replaceChildren(...items) { for (const child of [...this.children]) child.remove(); for (const child of items) this.appendChild(child); },
+      remove() { if (this.parentNode) this.parentNode.children.splice(this.parentNode.children.indexOf(this), 1); this.parentNode = null; },
+      addEventListener(type, listener) { if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(listener); },
+      dispatchEvent(event) {
+        event.target ||= this;
+        event.preventDefault ||= function () { this.defaultPrevented = true; };
+        event.stopPropagation ||= function () { this.cancelBubble = true; };
+        for (let node = this; node; node = event.bubbles && !event.cancelBubble ? node.parentNode : null) {
+          event.currentTarget = node;
+          for (const listener of node._listeners.get(event.type) || []) listener.call(node, event);
+          node['on' + event.type]?.(event);
+        }
+        return !event.defaultPrevented;
+      },
+      _listeners: listeners,
+      focus() { document.activeElement = this; },
+      matches(selector) { assert.equal(selector, ':open'); return this.open; },
+    };
+  }
+  document.body = element('body');
+  document.body.dataset = { mirrorVisible: String(initialVisible) };
+  const selects = new Set(['build-project', 'build-target', 'build-run-mode', 'build-debug-mode']);
+  // 功能：获取固定控件或查找生产脚本创建的动态搜索与筛选节点。
+  // 输入：控件 id，前置条件是动态节点必须由生产脚本创建。
+  // 输出：同一节点或动态节点缺失时的 null，固定 select 仅预置原生按钮树。
+  // 验证：既有面板回显、variants search 与 variant capabilities 的节点身份和缺失节点断言。
+  const get = id => {
+    const find = node => node.id === id ? node : node.children.map(find).find(Boolean);
+    const existing = find(document.body);
+    if (existing) return existing;
+    if (id.startsWith('build-target-search') || id.startsWith('build-target-filter-')) return null;
+    if (!nodes[id]) {
+      const node = nodes[id] = element(selects.has(id) ? 'select' : 'div');
+      node.id = id;
+      if (selects.has(id)) { const button = element('button'); button.appendChild(element('selectedcontent')); node.appendChild(button); }
+      document.body.appendChild(node);
+    }
+    return nodes[id];
+  };
+  document.getElementById = id => logcat && ['build-mirror', 'build-explorer', 'build-processes', 'build-logcat', 'device-explorer', 'build-project', 'build-target', 'build-project-loading', 'build-target-loading', 'build-status', 'build-edit-config', 'build-root-count', 'build-progress', 'build-build', 'build-install', 'build-refresh', 'build-output', 'build-debug-mode', 'build-debug-launch', 'build-debug-attach'].includes(id) ? null : get(id);
+  document.createElement = element;
+  vm.runInNewContext(js + ';initBuildPanel(send);', { document, send: m => sent.push(m), addEventListener: (type, fn) => { receive = fn; } });
+  return { get, sent, document, receive: data => receive({ data }) };
 }
+
+// 功能点：仅在 Device Tools 的 JDK 错误状态行提供 edit config。
+// 受影响对象：initBuildPanel、构建快照、build-edit-config 和面板桥接。
+// 复现路径：依次发送普通错误、JDK 错误、设备错误和成功快照并执行控件点击。
+// 测试范围：固定命令、错误以纯文本呈现、状态清理、Logcat 视图没有控件。
+// 执行入口：node --test tests/build-panel-ui.test.js。
+// 预期结果：只有带 JDK 标记的失败可打开设置，正常或普通失败隐藏入口。
+// 判据：错误原文、隐藏状态、消息次数及 Logcat 隔离符合断言。
+test('Device Tools edit config follows the JDK error status, not arbitrary failure text', () => {
+  const f = fixture(), button = f.get('build-edit-config');
+  const snapshot = { type: 'buildState', targets: [], projects: [], status: 'Failed' };
+  assert.equal(button.hidden, true);
+  const before = f.sent.length;
+  f.receive({ ...snapshot, error: 'Ordinary build failure' });
+  button.onclick();
+  assert.equal(f.sent.length, before);
+  const diagnostic = 'Bad JDK directory: <b>[click](command:some.command)</b>';
+  f.receive({ ...snapshot, error: diagnostic, canEditGradleJavaHome: true });
+  assert.equal(button.hidden, false);
+  assert.equal(f.get('build-status').textContent, diagnostic);
+  button.onclick();
+  assert.equal(f.sent.length, before + 1);
+  assert.equal(f.sent.at(-1).type, 'editGradleConfig');
+  assert.deepEqual(Object.keys(f.sent.at(-1)), ['type']);
+  f.receive({ type: 'error', text: 'Device disconnected' });
+  assert.equal(button.hidden, true);
+  f.receive({ ...snapshot, error: diagnostic, canEditGradleJavaHome: true });
+  f.receive({ ...snapshot, status: 'Ready' });
+  assert.equal(button.hidden, true);
+  const logcat = fixture(true, true);
+  logcat.receive({ ...snapshot, error: diagnostic, canEditGradleJavaHome: true });
+  assert.equal(logcat.document.getElementById('build-edit-config'), null);
+});
 
 // 功能点：验证 Device Tools 的 variants 内 Run、调试模式选择、Launch 和 Attach 控件。
 // 受影响对象：build-panel.js 状态渲染、模式选择消息、Run/Debug 动作消息和构建栏状态控件。
 // 复现路径：创建包含 Debug 变体的 fixture，接收 buildState，选择 Native，点击 Run/Launch/Attach，再切换 busy、running、错误和空目标。
-// 测试范围：覆盖默认 Dual、模式切换、三类启动动作、设备缺失、停止状态和既有 Build/Install/Logcat 回归。
+// 测试范围：覆盖默认 Dual、模式切换、三类启动动作、设备缺失、停止状态、变体 Build 单次消息和既有 Build/Install/Logcat 回归。
 // 执行入口：node --test tests/build-panel-ui.test.js --test-name-pattern="build panel UI renders"。
 // 预期结果：模式和动作消息携带正确值，控件禁用状态跟随宿主快照，旧构建动作不回归。
 // 判据：测试退出码为 0 且全部断言通过为成功；任一消息、状态或结构断言失败为失败。
@@ -47,14 +165,14 @@ test('build panel UI renders safe options and routes all commands', () => {
   assert.equal(get('build-logcat').disabled, false);
   get('build-logcat').onclick();
   assert.equal(f.sent.at(-1).type, 'logcat');
-  const state = { type: 'buildState', projects: [{ id: 'root', label: '<Project>' }], project: 'root', targets: [{ id: ':app:Debug', label: 'app | debug' }], target: ':app:Debug', targetVariant: 'Debug', debugMode: 'dual', busy: false, deviceLoading: false, status: 'Ready' };
+  const state = { type: 'buildState', projects: [{ id: 'root', label: '<Project>' }], project: 'root', targets: [{ id: ':app:Debug', label: 'app | debug', kind: 'application', buildable: true, debuggable: true, installable: true }], target: ':app:Debug', targetVariant: 'Debug', targetBuildable: true, targetDebuggable: true, targetInstallable: true, debugMode: 'dual', busy: false, deviceLoading: false, status: 'Ready' };
   f.receive({ ...state, deviceLoading: true });
   assert.equal(get('build-project-loading').hidden, true);
   assert.equal(get('build-target-loading').hidden, true);
   assert.equal(get('build-device-loading').hidden, false);
   f.receive(state);
   assert.equal(get('build-device-loading').hidden, true);
-  assert.equal(get('build-project').children[1].textContent, '<Project>');
+  assert.equal(get('build-project').options[0].textContent, '<Project>');
   assert.equal(get('build-target').value, ':app:Debug');
   assert.equal(get('build-build').disabled, false);
   assert.equal(get('build-install').disabled, true);
@@ -80,10 +198,10 @@ test('build panel UI renders safe options and routes all commands', () => {
   assert.equal(get('build-mirror')['aria-pressed'], 'true');
   get('build-project').onchange();
   assert.equal(f.sent.at(-1).value, 'root');
-  get('build-target').onchange();
+  get('build-target').onchange({ target: get('build-target') });
   assert.equal(f.sent.at(-1).action, 'target');
   assert.equal(get('build-debug-mode').value, 'dual');
-  assert.equal(get('build-debug-mode').querySelector('selectedcontent')?.textContent || 'Dual', 'Dual');
+  assert.equal(get('build-debug-mode').querySelector('selectedcontent').textContent, 'Dual');
   assert.match(css, /\.build-debug-controls\{[^}]*min-width:160px;[^}]*width:160px;[^}]*flex:0 0 160px/);
   assert.match(css, /\.build-debug-mode\{[^}]*width:90px!important;[^}]*min-width:90px!important;[^}]*flex:0 0 90px!important/);
   assert.equal(get('build-debug-launch-icon').className, 'codicon codicon-debug');
@@ -95,8 +213,10 @@ test('build panel UI renders safe options and routes all commands', () => {
   assert.equal(f.sent.at(-1).value, 'native');
   f.receive({ ...state, debugMode: 'native' });
   assert.equal(get('build-debug-mode').value, 'native');
-  assert.equal(get('build-debug-mode').querySelector('selectedcontent')?.textContent || 'Native', 'Native');
-  for (const action of ['run', 'build', 'install', 'refresh', 'output']) { get('build-' + action).onclick(); assert.equal(f.sent.at(-1).action, action); }
+  assert.equal(get('build-debug-mode').querySelector('selectedcontent').textContent, 'Native');
+  for (const action of ['run', 'build', 'install', 'refresh', 'output']) { const before = f.sent.length; get('build-' + action).onclick(); assert.equal(f.sent.length, before + 1); assert.equal(f.sent.at(-1).action, action); }
+  const beforeBuild = f.sent.length; get('build-target-build').onclick();
+  assert.equal(f.sent.length, beforeBuild + 1); assert.equal(f.sent.at(-1).action, 'build');
   get('build-debug-launch').onclick(); assert.equal(f.sent.at(-1).action, 'debugLaunch'); assert.equal(f.sent.at(-1).value, 'native');
   get('build-debug-attach').onclick(); assert.equal(f.sent.at(-1).action, 'debugAttach'); assert.equal(f.sent.at(-1).value, 'native');
   f.receive({ ...state, activeAction: 'debugLaunch', busy: true, running: true });
@@ -141,19 +261,408 @@ test('build panel UI renders safe options and routes all commands', () => {
   assert.equal(get('build-logcat').disabled, false);
   get('build-logcat').onclick(); assert.equal(f.sent.at(-1).type, 'logcat');
   f.receive({ type: 'buildState', targets: [], projects: [], busy: false });
-  assert.equal(get('build-target').children[1].textContent, 'No Android variants');
+  assert.equal(get('build-target').options[0].textContent, 'No Android variants');
   assert.equal(get('build-run').disabled, true);
-  f.receive({ ...state, target: ':app:Release', targetVariant: 'release' });
+  f.receive({ ...state, target: ':app:Release', targetVariant: 'release', targetDebuggable: false });
   assert.equal(get('build-debug-mode').disabled, true);
   assert.equal(get('build-debug-launch').disabled, true);
   assert.equal(get('build-debug-attach').disabled, true);
+});
+
+/**
+ * 功能点：变体搜索仅过滤原生选项，不提交选择，并遵守项目快照和焦点生命周期。
+ * 受影响对象：initBuildPanel、动态搜索 div/input、独立空提示、select.options、target 消息和键盘监听器。
+ * 复现路径：Node>=22 创建 Device Tools 夹具，投递多语种变体，通知 picker 开合，输入查询、操作键盘并连续更新宿主快照。
+ * 测试范围：label/id、大小写、trim、中文、特殊字符、空词、无结果、隐藏当前项、change/Enter/组合输入隔离、上下键、Escape、同项目刷新、项目变化及禁用空态。
+ * 执行入口：node --test --test-name-pattern="variants search" tests/build-panel-ui.test.js。
+ * 预期结果：完整选项只改变 hidden；搜索节点、选值和输入焦点保持；关闭清查询，Escape 原位重插并归还焦点；真实 select change 仅发一条 target。
+ * 判据：每项结构、值、节点身份、焦点、事件默认行为和消息断言均通过；夹具不替代原生浏览器 picker 验收。
+ */
+test('variants search filters without selecting and preserves snapshot lifecycle', () => {
+  const f = fixture(), target = f.get('build-target'), input = f.get('build-target-search'), empty = f.get('build-target-search-empty');
+  const state = { type: 'buildState', project: 'root', projects: [{ id: 'root', label: '工程' }, { id: 'other', label: '另一工程' }],
+    targets: [{ id: ':app:CnPhoneDebug', label: '应用 | 中文 Debug', kind: 'application', buildable: true, debuggable: true, installable: true }, { id: ':lib:DemoRelease', label: 'Library | release', kind: 'library', buildable: true, debuggable: false, installable: false }, { id: ':special:[x]+.*', label: '特殊 <&> [x]+.*', kind: 'application', buildable: false, debuggable: false, installable: false }],
+    target: ':app:CnPhoneDebug', targetBuildable: true, targetDebuggable: true, targetInstallable: true, busy: false };
+  f.receive(state);
+  assert.equal(input.tagName, 'INPUT');
+  assert.equal(input.parentNode.tagName, 'DIV');
+  assert.equal(input.parentNode, target.querySelector('[data-variant-search]'));
+  assert.equal(input.parentNode.parentNode, target);
+  assert.equal(empty.parentNode, target);
+  assert.notEqual(empty.parentNode, input.parentNode);
+  assert.equal(target.querySelector('button').nextSibling, input.parentNode);
+  assert.equal(input.parentNode.nextSibling, empty);
+  const options = [...target.options], baseline = f.sent.length;
+  // 功能：模拟原生 CSS 开合通知，不调用生产闭包。
+  // 输入：是否打开及动画来源，前置条件是搜索已初始化。
+  // 输出：派发动画事件并更新夹具的原生展开标志。
+  // 验证：本用例动画来源隔离、焦点和清查询；浏览器 variants search 测试真实开合。
+  const notify = (open, source = target) => {
+    target.open = open;
+    target.dispatchEvent({ type: 'animationstart', animationName: open ? 'variant-search-open' : 'variant-search-closed', target: source });
+  };
+  // 功能：设置单测文本并派发冒泡 input，不派发选择事件。
+  // 输入：查询字符串，前置条件是生产搜索监听已绑定。
+  // 输出：由生产过滤器控制 hidden 的可见选项 id。
+  // 验证：本入口全部文字匹配、空词和无结果表。
+  const query = text => { input.value = text; input.dispatchEvent({ type: 'input', bubbles: true }); return target.options.filter(option => !option.hidden).map(option => option.value); };
+  // 功能：派发搜索键盘事件并保留默认行为证据。
+  // 输入：按键和组合态，前置条件是搜索节点来自生产脚本。
+  // 输出：带默认行为和冒泡标记的事件。
+  // 验证：本入口上下键、Enter、Escape 及组合输入隔离断言。
+  const key = (name, isComposing = false) => { const event = { type: 'keydown', key: name, isComposing, bubbles: true }; input.dispatchEvent(event); return event; };
+  notify(true);
+  assert.equal(f.document.activeElement, input);
+  for (const [text, ids] of [
+    ['  dEbUg  ', [state.targets[0].id]], ['  :LIB:demorelease ', [state.targets[1].id]], ['中文', [state.targets[0].id]],
+    ['[x]+.*', [state.targets[2].id]], ['<&>', [state.targets[2].id]], ['not present', []], ['', state.targets.map(item => item.id)], [' \t ', state.targets.map(item => item.id)],
+  ]) {
+    assert.deepEqual(query(text), ids, text);
+    assert.deepEqual(target.options, options, '过滤保留所有原选项及顺序');
+    assert.equal(target.value, state.target, '隐藏当前项也不改变选择');
+    assert.equal(empty.hidden, text.trim() === '' || ids.length > 0);
+    assert.equal(f.sent.length, baseline, '搜索不得发送任何宿主消息');
+  }
+  query('release');
+  assert.equal(key('ArrowDown').defaultPrevented, true);
+  assert.equal(f.document.activeElement, options[1]);
+  query(''); input.focus();
+  assert.equal(key('ArrowUp').defaultPrevented, true);
+  assert.equal(f.document.activeElement, options.at(-1));
+  options[0].disabled = true;
+  input.focus(); key('ArrowDown'); assert.equal(f.document.activeElement, options[1]);
+  options[0].disabled = false;
+  input.focus(); query('missing'); key('ArrowDown'); key('ArrowUp');
+  assert.equal(f.document.activeElement, input);
+  assert.equal(key('Enter').defaultPrevented, true);
+  assert.equal(target.open, true);
+  const composed = key('Enter', true);
+  assert.equal(composed.defaultPrevented, undefined);
+  for (const type of ['change', 'click']) {
+    const event = { type, bubbles: true };
+    input.dispatchEvent(event);
+    assert.equal(event.cancelBubble, true);
+    assert.equal(event.defaultPrevented, undefined);
+  }
+  target.onchange({ target: input });
+  assert.equal(f.sent.length, baseline);
+  const parent = target.parentNode, next = target.nextSibling, siblings = [...parent.children];
+  assert.equal(key('Escape').defaultPrevented, true);
+  assert.equal(target.open, false);
+  assert.equal(target.parentNode, parent);
+  assert.equal(target.nextSibling, next);
+  assert.deepEqual(parent.children, siblings);
+  assert.equal(f.document.activeElement, target);
+  assert.equal(input.value, '');
+  assert.equal(empty.hidden, true);
+  assert.equal(target.value, state.target);
+  assert.equal(f.sent.length, baseline);
+  notify(true); query('release');
+  const refreshed = { ...state, targets: [...state.targets, { id: ':new:Release', label: '新增 release', kind: 'application', buildable: true, debuggable: false, installable: true }] };
+  f.receive(refreshed);
+  assert.equal(f.get('build-target-search'), input);
+  assert.equal(f.document.activeElement, input);
+  assert.equal(target.open, true);
+  assert.equal(input.value, 'release');
+  assert.deepEqual(target.options.filter(option => !option.hidden).map(option => option.value), [':lib:DemoRelease', ':new:Release']);
+  assert.ok(options.every(option => option.parentNode === null), '快照只移除旧 option');
+  const reduced = { ...refreshed, targets: refreshed.targets.filter(item => item.id !== ':special:[x]+.*') };
+  f.receive(reduced);
+  assert.deepEqual(target.options.map(option => option.value), reduced.targets.map(item => item.id));
+  assert.equal(f.get('build-target-search'), input);
+  assert.equal(f.document.activeElement, input);
+  assert.equal(input.value, 'release');
+  assert.deepEqual(target.options.filter(option => !option.hidden).map(option => option.value), [':lib:DemoRelease', ':new:Release']);
+  notify(true, input);
+  assert.equal(input.value, 'release', '后代动画不得重置搜索');
+  notify(false);
+  assert.equal(input.value, '');
+  notify(true); query('Debug');
+  const currentOption = target.options.find(option => !option.hidden);
+  currentOption.focus();
+  const escape = { type: 'keydown', key: 'Escape', bubbles: true };
+  currentOption.dispatchEvent(escape);
+  assert.equal(escape.defaultPrevented, true);
+  assert.equal(target.open, false);
+  assert.equal(f.document.activeElement, target);
+  for (const change of [{ project: 'other' }, { busy: true }, { stopping: true }, { targets: [], target: '' }]) {
+    f.receive(state); notify(true); query('missing');
+    f.receive({ ...state, ...change });
+    assert.equal(target.open, false);
+    assert.equal(input.value, '');
+    assert.equal(empty.hidden, true);
+    assert.equal(f.get('build-target-search'), input);
+    assert.ok(target.options.every(option => !option.hidden));
+    assert.equal(target.disabled, !!(change.busy || change.stopping || change.targets));
+  }
+  f.receive(state); notify(true); query('release');
+  f.get('build-project').value = 'other';
+  f.get('build-project').onchange();
+  assert.equal(target.open, false);
+  assert.equal(input.value, '');
+  assert.equal(f.sent.length, baseline + 1);
+  assert.deepEqual({ ...f.sent.at(-1) }, { type: 'buildPanel', action: 'project', value: 'other' });
+  target.value = ':lib:DemoRelease';
+  target.dispatchEvent({ type: 'change', bubbles: true });
+  assert.equal(f.sent.length, baseline + 2);
+  assert.deepEqual({ ...f.sent.at(-1) }, { type: 'buildPanel', action: 'target', value: ':lib:DemoRelease' });
+});
+
+/**
+ * 功能点：变体以完整任务名加 Owner 首字母大写后缀展示和搜索，不移除 install/sign2install 或特殊文字。
+ * 受影响对象：initBuildPanel、原生 option 的 value/label/title/aria-label、变体搜索与 target 消息。
+ * 复现路径：Node>=22 创建夹具，投递完整长任务名加 App 后缀、中文特殊任务名加 Special 后缀的标签，输入 install/sign2install 后提交原始 id。
+ * 测试范围：所有标签和可访问文本保留完整任务名与后缀、典型标签不含空格或竖线、HTML 字符仅作为文本、两类关键词对应记录、搜索零消息和 change 单次原始 id。
+ * 执行入口：node --test --test-name-pattern="variant full names" tests/build-panel-ui.test.js。
+ * 预期结果：完整任务名及 Owner 后缀原样显示，不强制任务名首字母大写；搜索只过滤，真实选择消息保持原始 id。
+ * 判据：逐字文本、可见 id、节点数量及完整消息数组均匹配；多行和外框几何由浏览器同名入口覆盖。
+ */
+// 功能：验证生产脚本完整保留任务名与 Owner 后缀，并按完整标签/原始 id 搜索。
+// 输入：含 install/sign2install、中文特殊字符及无空格或竖线后缀标签的显式能力快照。
+// 输出：完整文本、过滤结果和精确单条 target 消息断言。
+// 验证：上述 variant full names 单元入口及浏览器同名入口。
+test('variant full names', () => {
+  const f = fixture(), target = f.get('build-target'), input = f.get('build-target-search');
+  const targets = [
+    { id: ':app:installCnPhoneInternationalEnterpriseCustomerAcceptanceContinuousIntegrationRelease', label: 'installCnPhoneInternationalEnterpriseCustomerAcceptanceContinuousIntegrationReleaseApp', kind: 'application', buildable: true, installable: true, debuggable: true },
+    { id: ':app:sign2installCnPhoneInternationalEnterpriseCustomerAcceptanceContinuousIntegrationRelease', label: 'sign2installCnPhoneInternationalEnterpriseCustomerAcceptanceContinuousIntegrationReleaseApp', kind: 'application', buildable: true, installable: true, debuggable: false },
+    { id: ':special:中文<&>[x]+.*', label: '特殊中文<&>[x]+.*DebugSpecial', kind: 'library', buildable: true, installable: false, debuggable: false },
+  ];
+  f.receive({ type: 'buildState', project: 'root', projects: [{ id: 'root', label: '工程' }], targets,
+    target: targets[2].id, targetBuildable: true, targetInstallable: false, targetDebuggable: false, busy: false });
+  for (const [index, option] of target.options.entries()) {
+    const expected = targets[index], label = option.querySelector('.variant-option-label');
+    assert.equal(option.value, expected.id);
+    assert.equal(label.textContent, expected.label);
+    assert.doesNotMatch(label.textContent, /[\s|]/, '完整任务名与 Owner 后缀之间不得含空格或竖线');
+    assert.ok(label.textContent.endsWith(index < 2 ? 'App' : 'Special'), 'Owner 首字母大写后缀必须完整保留');
+    assert.equal(label.children.length, 0, '特殊字符不能解析为 HTML');
+    assert.equal(option.textContent, expected.label);
+    assert.ok(option.title.startsWith(expected.label), option.title);
+    assert.equal(option['aria-label'], option.title);
+    assert.ok(option['aria-label'].startsWith(expected.label), option['aria-label']);
+  }
+  const baseline = f.sent.length, original = [...target.options];
+  for (const [text, indices] of [['install', [0, 1]], ['sign2install', [1]], ['  SIGN2INSTALL  ', [1]], ['中文', [2]], ['<&>', [2]], ['[x]+.*', [2]]]) {
+    input.value = text; input.dispatchEvent({ type: 'input', bubbles: true });
+    assert.deepEqual(target.options.filter(option => !option.hidden).map(option => option.value), indices.map(index => targets[index].id), text);
+    assert.deepEqual(target.options, original);
+    assert.equal(target.value, targets[2].id);
+    assert.equal(f.sent.length, baseline, '关键词输入不得发送选择消息');
+  }
+  target.value = targets[1].id;
+  target.dispatchEvent({ type: 'change', bubbles: true });
+  assert.deepEqual(f.sent.slice(baseline).map(message => ({ ...message })), [{ type: 'buildPanel', action: 'target', value: targets[1].id }]);
+});
+
+/**
+ * 功能点：变体能力决定尾图标、交集筛选及独立 Build，不按名称猜测。
+ * 受影响对象：initBuildPanel、变体元数据、能力按钮、原生 option、双 Build、Run/Install/调试控件及共享 CSS。
+ * 复现路径：Node>=22 执行真实脚本，投递四种调试/安装组合、库原始能力冲突和缺失字段，输入关键词、切换按钮并更新快照。
+ * 测试范围：严格 true、尾图标顺序、无前置槽、无文本图标、能力 AND 文本、完整 keydown/keyup、重复键、Tab/Escape、零消息、生命周期和无设备 Build。
+ * 执行入口：node --test --test-name-pattern="variant capabilities" tests/build-panel-ui.test.js。
+ * 预期结果：仅支持能力显示图标，库禁调试安装，筛选不提交选择；双 Build 同步且单次发送 build，不借用 Run 停止。
+ * 判据：结构、能力组合、事件与精确消息全部匹配；原生克隆、命中区和鼠标行为由浏览器同名单功能入口覆盖。
+ */
+test('variant capabilities', () => {
+  const f = fixture(), target = f.get('build-target'), input = f.get('build-target-search');
+  const targets = [
+    { id: ':app:BothRelease', label: '应用 | Both Release', kind: 'application', buildable: true, debuggable: true, installable: true },
+    { id: ':app:DebugOnly', label: '应用 | Debug only', kind: 'application', buildable: true, debuggable: true, installable: false },
+    { id: ':app:InstallOnly', label: '应用 | Install only', kind: 'application', buildable: true, debuggable: false, installable: true },
+    { id: ':app:NeitherDebug', label: '应用 | Neither Debug', kind: 'application', buildable: true, debuggable: false, installable: false },
+    { id: ':lib:RawDebug', label: '库 | Raw Debug', kind: 'library', buildable: true, debuggable: true, installable: true },
+    { id: ':app:None', label: '应用 | None', kind: 'application', buildable: false, debuggable: false, installable: false },
+    { id: ':app:MissingDebug', label: '应用 | Missing Debug', kind: 'application' },
+    { id: ':app:Truthy', label: '应用 | 非布尔', kind: 'application', buildable: 'true', debuggable: 1, installable: 'true' },
+    { id: ':app:NoBuild', label: '应用 | No Build', kind: 'application', buildable: false, debuggable: true, installable: true },
+  ];
+  const state = { type: 'buildState', project: 'root', projects: [{ id: 'root', label: '工程' }], targets,
+    target: targets[0].id, targetBuildable: true, targetDebuggable: true, targetInstallable: true, busy: false };
+  f.receive(state);
+  const keys = ['debuggable', 'installable', 'buildable'];
+  const buttons = keys.map(key => f.get('build-target-filter-' + key));
+  const expectedIcons = [
+    ['debug', 'cloud-download', 'tools'], ['debug', 'tools'], ['cloud-download', 'tools'], ['tools'], ['tools'], [], [], [], ['debug', 'cloud-download'],
+  ];
+  assert.deepEqual(buttons.map(button => button['aria-pressed']), ['false', 'false', 'false']);
+  assert.deepEqual(buttons[0].parentNode.children, buttons);
+  assert.deepEqual(buttons.map(button => button.children[0].className), ['codicon codicon-debug', 'codicon codicon-cloud-download', 'codicon codicon-tools']);
+  for (const [index, option] of target.options.entries()) {
+    const label = option.querySelector('.variant-option-label'), badges = option.querySelector('.variant-option-capabilities');
+    assert.equal(option['role'], 'option');
+    assert.deepEqual(option.children, [label, badges], '标签在左，能力容器在尾部');
+    assert.equal(label.textContent, targets[index].label);
+    assert.equal(option.textContent, targets[index].label, '图标不得增加文本或破坏原有断言');
+    assert.equal(option.hidden, false, '默认不过滤，包括无能力与库');
+    assert.deepEqual(badges.children.map(icon => icon.className), expectedIcons[index].map(icon => 'codicon codicon-' + icon));
+    for (const icon of badges.children) { assert.equal(icon['aria-hidden'], 'true'); assert.equal(icon.textContent, ''); }
+    assert.equal(option['aria-label'], option.title);
+  }
+  const dropdowns = fs.readFileSync(path.join(__dirname, '../media/dropdowns.css'), 'utf8');
+  const suppressed = [...dropdowns.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{[^{}]*display:none;content:none[^{}]*\}/g)];
+  assert.equal(suppressed.length, 1);
+  assert.deepEqual(suppressed[0][1].trim().split(',').map(selector => selector.trim()), ['body select#build-target option::before', 'body select#build-target option::checkmark']);
+  assert.match(css, /#build-target selectedcontent \.variant-option-capabilities\{display:none\}/);
+  assert.match(css, /#build-target \.variant-option-capabilities\{[^}]*margin-inline-start:auto/);
+  const baseline = f.sent.length, original = [...target.options];
+  // 功能：派发真实绑定所需的最小事件，不模拟浏览器默认激活。
+  // 输入：实际节点、事件类型及键盘属性，前置条件是生产监听已安装。
+  // 输出：带 preventDefault/stopPropagation 结果的事件。
+  // 验证：本入口 click、Space/Enter 按下释放、重复键、Tab/Escape 隔离断言。
+  const dispatch = (node, type, fields = {}) => { const event = { type, bubbles: true, ...fields }; node.dispatchEvent(event); return event; };
+  // 功能：读取未隐藏选项的原始顺序，不从夹具推导能力。
+  // 输入：生产脚本更新后的 target.options。
+  // 输出：可见 id 列表。
+  // 验证：本入口全部能力交集及关键词期望表。
+  const visible = () => target.options.filter(option => !option.hidden).map(option => option.value);
+  for (const [mask, indices] of [[0,[0,1,2,3,4,5,6,7,8]],[1,[0,1,8]],[3,[0,8]],[2,[0,2,8]],[6,[0,2]],[7,[0]],[5,[0,1]],[4,[0,1,2,3,4]],[0,[0,1,2,3,4,5,6,7,8]]]) {
+    for (let index = 0; index < keys.length; index++) {
+      const enabled = !!(mask & (1 << index));
+      if ((buttons[index]['aria-pressed'] === 'true') !== enabled) {
+        const event = dispatch(buttons[index], 'click');
+        assert.equal(event.defaultPrevented, true); assert.equal(event.cancelBubble, true);
+      }
+    }
+    assert.deepEqual(visible(), indices.map(index => targets[index].id));
+    assert.deepEqual(target.options, original); assert.equal(target.value, state.target); assert.equal(f.sent.length, baseline);
+  }
+  dispatch(buttons[0], 'click');
+  input.value = ' ONLY '; dispatch(input, 'input');
+  assert.deepEqual(visible(), [targets[1].id]);
+  dispatch(buttons[1], 'click'); assert.deepEqual(visible(), []);
+  assert.equal(f.get('build-target-search-empty').hidden, false);
+  input.value = ''; dispatch(input, 'input'); assert.deepEqual(visible(), [targets[0].id, targets[8].id]);
+  dispatch(buttons[0], 'click'); dispatch(buttons[1], 'click');
+  target.open = true;
+  for (const name of [' ', 'Enter']) {
+    const button = buttons[0]; button.focus();
+    for (const type of ['keydown', 'keyup']) {
+      const event = dispatch(button, type, { key: name });
+      assert.equal(event.defaultPrevented, true); assert.equal(event.cancelBubble, true);
+      assert.equal(button['aria-pressed'], 'true', 'keyup 不得二次切换');
+    }
+    dispatch(button, 'keydown', { key: name, repeat: true });
+    assert.equal(button['aria-pressed'], 'true'); assert.equal(target.open, true); assert.equal(target.value, state.target);
+    dispatch(button, 'click');
+  }
+  assert.equal(dispatch(buttons[0], 'keydown', { key: 'Enter', isComposing: true }).defaultPrevented, undefined);
+  assert.equal(buttons[0]['aria-pressed'], 'false');
+  for (const type of ['keydown', 'keyup']) {
+    const tab = dispatch(buttons[0], type, { key: 'Tab' });
+    assert.equal(tab.defaultPrevented, undefined); assert.equal(tab.cancelBubble, true);
+  }
+  dispatch(buttons[0], 'click'); input.value = 'only'; dispatch(input, 'input');
+  f.receive({ ...state, targets: [...targets, { id: ':new:Only', label: '新增 only', kind: 'application', buildable: true, debuggable: true, installable: false }] });
+  assert.equal(f.get('build-target-search'), input); assert.equal(f.get('build-target-filter-debuggable'), buttons[0]);
+  assert.equal(buttons[0]['aria-pressed'], 'true'); assert.equal(input.value, 'only');
+  assert.deepEqual(visible(), [targets[1].id, ':new:Only']);
+  assert.equal(dispatch(buttons[0], 'keydown', { key: 'Escape' }).defaultPrevented, true);
+  assert.equal(target.open, false); assert.equal(f.document.activeElement, target);
+  assert.equal(input.value, ''); assert.ok(buttons.every(button => button['aria-pressed'] === 'false'));
+  for (const change of [{ project: 'other' }, { project: undefined, projects: [], targets: [], target: '' }, { busy: true }, { stopping: true }, { targets: [], target: '' }]) {
+    f.receive(state); target.open = true; dispatch(buttons[0], 'click'); input.value = 'missing'; dispatch(input, 'input');
+    f.receive({ ...state, ...change });
+    assert.equal(target.open, false); assert.equal(input.value, '');
+    assert.ok(buttons.every(button => button['aria-pressed'] === 'false'));
+    assert.equal(f.get('build-target-search-empty').hidden, true);
+  }
+  f.receive(state); target.open = true; dispatch(buttons[2], 'click');
+  input.value = 'buildable'; dispatch(input, 'input');
+  assert.deepEqual(visible(), [], '关键词只匹配 label/id，不匹配能力提示或图标');
+  f.get('build-project').value = 'other'; f.get('build-project').onchange();
+  assert.equal(target.open, false); assert.equal(input.value, ''); assert.ok(buttons.every(button => button['aria-pressed'] === 'false'));
+  assert.equal(f.sent.length, baseline + 1);
+  assert.deepEqual({ ...f.sent.at(-1) }, { type: 'buildPanel', action: 'project', value: 'other' });
+  assert.equal(f.sent.slice(baseline).some(message => message.action === 'target'), false, '筛选、键盘、快照关闭均不发送 target');
+  f.receive({ type: 'devices', serial: 'phone' });
+  for (const [index, expected] of [[0,[false,false,false,false,false,false]],[1,[false,false,true,true,false,true]], [2,[false,true,true,false,true,false]], [3,[false,true,true,true,true,true]], [4,[false,true,true,true,true,true]], [5,[true,true,true,true,true,true]], [6,[true,true,true,true,true,true]],[8,[true,false,false,false,false,false]]]) {
+    const item = targets[index], library = item.kind === 'library';
+    f.receive({ ...state, target: item.id, targetBuildable: item.buildable, targetDebuggable: library ? false : item.debuggable, targetInstallable: library ? false : item.installable });
+    assert.deepEqual(['build-build','build-debug-mode','build-debug-launch','build-run','build-debug-attach','build-install'].map(id => f.get(id).disabled), expected, item.id);
+    assert.equal(f.get('build-target-build').disabled, f.get('build-build').disabled);
+  }
+  f.receive({ type: 'devices', serial: '' });
+  const libraryState = { ...state, target: targets[4].id, targetBuildable: true, targetDebuggable: false, targetInstallable: false };
+  f.receive(libraryState);
+  for (const id of ['build-build', 'build-target-build']) {
+    const before = f.sent.length; f.get(id).onclick();
+    assert.equal(f.sent.length, before + 1); assert.deepEqual({ ...f.sent.at(-1) }, { type: 'buildPanel', action: 'build', value: undefined });
+  }
+  for (const change of [{ busy: true, activeAction: 'build' }, { stopping: true }, { targetBuildable: false }, { targetBuildable: undefined }]) {
+    f.receive({ ...libraryState, ...change });
+    assert.equal(f.get('build-build').disabled, true); assert.equal(f.get('build-target-build').disabled, true);
+    const before = f.sent.length; f.get('build-target-build').onclick(); f.get('build-run').onclick();
+    assert.equal(f.sent.length, before, '禁用 Build/Run 不发送 build、run 或 stop');
+  }
+});
+
+/**
+ * 功能点：按 AGP debuggable 控制变体调试控件状态。
+ * 受影响对象：build-panel.js render、variants、Debug Mode、Launch/Attach、Run。
+ * 复现路径：投递真实格式的多维变体快照，切换名称与 debuggable 真值、设备和 busy/running/stopping。
+ * 测试范围：六模式入口、名称与能力相反、自定义名称、能力缺失、空态及忙碌互斥。
+ * 执行入口：node --test tests/build-panel-ui.test.js；npm test。
+ * 预期结果：调试按 targetDebuggable 解禁，安装按 targetInstallable 解禁；两项能力独立，忙碌时保留停止入口。
+ * 判据：每个实际控件 disabled 与选项断言匹配预期；真实鼠标交互由 logcat-browser 同功能覆盖。
+ */
+test('variant controls follow AGP debuggable capability instead of names', () => {
+  const f = fixture();
+  const state = { type: 'buildState', projects: [{ id: 'root', label: 'Project' }], project: 'root',
+    targets: [{ id: ':app:CnPhoneDebug', label: 'app | CnPhoneDebug', kind: 'application', buildable: true, debuggable: true, installable: true }, { id: ':app:CnPhoneRelease', label: 'app | CnPhoneRelease', kind: 'application', buildable: true, debuggable: false, installable: false }],
+    target: ':app:CnPhoneDebug', targetVariant: 'CnPhoneDebug', targetBuildable: true, targetDebuggable: true, targetInstallable: true, debugMode: 'dual', busy: false };
+  f.receive({ type: 'devices', serial: 'phone' });
+  for (const variant of ['Debug', 'DemoDebug', 'CnPhoneDebug']) {
+    f.receive({ ...state, targetVariant: variant });
+    for (const id of ['build-debug-mode', 'build-debug-launch', 'build-debug-attach', 'build-run', 'build-install', 'build-build']) assert.equal(f.get(id).disabled, false, variant + id);
+  }
+  f.receive({ ...state, target: ':app:CnPhoneRelease', targetVariant: 'CnPhoneRelease', targetDebuggable: false, targetInstallable: false });
+  assert.deepEqual(f.get('build-target').options.map(option => ({ id: option.value, label: option.textContent })), state.targets.map(({ id, label }) => ({ id, label })));
+  assert.equal(f.get('build-target').disabled, false);
+  assert.equal(f.get('build-build').disabled, false);
+  assert.equal(f.get('build-run').disabled, true);
+  assert.equal(f.get('build-install').disabled, true);
+  f.receive({ ...state, targetInstallable: false });
+  assert.equal(f.get('build-debug-mode').disabled, false);
+  assert.equal(f.get('build-debug-attach').disabled, false);
+  assert.equal(f.get('build-debug-launch').disabled, true);
+  assert.equal(f.get('build-run').disabled, true);
+  assert.equal(f.get('build-install').disabled, true);
+  f.receive({ ...state, targetDebuggable: false, targetInstallable: true });
+  assert.equal(f.get('build-run').disabled, false);
+  assert.equal(f.get('build-install').disabled, false);
+  for (const id of ['build-debug-mode', 'build-debug-launch', 'build-debug-attach']) assert.equal(f.get(id).disabled, true, id);
+  for (const phase of [{ busy: true }, { running: true }, { stopping: true }]) {
+    f.receive({ ...state, ...phase, activeAction: 'debugLaunch' });
+    assert.equal(f.get('build-debug-mode').disabled, true);
+    assert.equal(f.get('build-debug-launch').disabled, false);
+    assert.equal(f.get('build-debug-attach').disabled, true);
+  }
+  f.receive({ ...state, targetVariant: 'DebugDemoRelease', targetDebuggable: false });
+  assert.equal(f.get('build-debug-mode').disabled, true);
+  f.receive({ ...state, runMode: 'debug-0', runModes: [{ id: 'run', label: 'Application', action: 'run' }, { id: 'debug-0', label: 'Debug', action: 'debug' }], targetDebuggable: false });
+  assert.equal(f.get('build-run').disabled, true);
+  f.receive({ ...state, runMode: 'run', targetDebuggable: false });
+  assert.equal(f.get('build-run').disabled, false);
+  for (const name of ['Release', 'DebugCallstack', 'Production']) {
+    f.receive({ ...state, targetVariant: name, targetDebuggable: true });
+    assert.equal(f.get('build-debug-mode').disabled, false, name);
+    assert.equal(f.get('build-debug-attach').disabled, false, name);
+  }
+  f.receive({ ...state, targetVariant: 'Debug', targetDebuggable: false });
+  assert.equal(f.get('build-debug-mode').disabled, true);
+  f.receive({ ...state, targetDebuggable: undefined });
+  assert.equal(f.get('build-debug-mode').disabled, true);
+  f.receive(state); f.receive({ type: 'devices', serial: '' });
+  assert.equal(f.get('build-debug-mode').disabled, false);
+  assert.equal(f.get('build-debug-attach').disabled, true);
 });
 
 /** 功能点：停止中的按钮状态；受影响对象：共享构建栏；复现路径：Starting转为资源清理快照；测试范围：无设备、重复停止及禁止新启动；执行入口：本文件及真实浏览器回归；预期结果：停止按钮始终可用且只发送stop；判据：按钮和消息断言全部通过。 */
 test('stopping state keeps only stop available without restoring running status', () => {
   for (const logcat of [false, true]) {
     const f = fixture(true, logcat);
-    f.receive({ type: 'buildState', activeAction: logcat ? undefined : 'debugLaunch', busy: false, running: false, stopping: true, projects: [], targets: [], targetVariant: 'Debug', status: 'Stopping; resources are being released' });
+    f.receive({ type: 'buildState', activeAction: logcat ? undefined : 'debugLaunch', busy: false, running: false, stopping: true, projects: [], targets: [], targetVariant: 'Debug', targetDebuggable: true, status: 'Stopping; resources are being released' });
     assert.equal(f.get('build-run').disabled, !logcat);
     assert.equal(f.get('build-run')['aria-label'], logcat ? 'Stop task or app' : 'Run app');
     assert.equal(f.get('build-run-icon').className, logcat ? 'codicon codicon-debug-pause' : 'codicon codicon-play');
@@ -171,33 +680,50 @@ test('stopping state keeps only stop available without restoring running status'
   }
 });
 
-// 缓存内容回显不代表真实查询完成；busy快照持续转圈并锁定操作，只有正式结果才解除loading。
+/**
+ * 功能点：缓存变体回显不提前解除正式查询的加载态。
+ * 受影响对象：构建面板项目/变体、加载图标、双 Build 和 Install。
+ * 复现路径：创建面板，连续投递带明确能力的 busy 缓存，再投递正式完成与失败空态。
+ * 测试范围：重复缓存、加载与禁用保持、正式目标替换、查询失败。
+ * 执行入口：node --test --test-name-pattern="cached variants" tests/build-panel-ui.test.js。
+ * 预期结果：只有正式结果解除 loading，明确 buildable 才启用构建。
+ * 判据：目标值、loading、双 Build 禁用和错误文本断言全部通过。
+ */
 test('build panel displays cached variants without ending the real refresh loading state', () => {
   const f = fixture();
   const cached = { type: 'buildState', projects: [{ id: 'root', label: 'Cached project' }], project: 'root',
-    targets: [{ id: ':app:DemoDebug', label: 'app | DemoDebug' }], target: ':app:DemoDebug', busy: true, status: 'Discovering Gradle tasks' };
+    targets: [{ id: ':app:DemoDebug', label: 'app | DemoDebug', kind: 'application', buildable: true, debuggable: true, installable: true }], target: ':app:DemoDebug', targetBuildable: true, targetDebuggable: true, targetInstallable: true, busy: true, status: 'Discovering Gradle tasks' };
   for (let i = 0; i < 2; i++) {
     f.receive(cached);
-    assert.equal(f.get('build-project').children[1].textContent, 'Cached project');
+    assert.equal(f.get('build-project').options[0].textContent, 'Cached project');
     assert.equal(f.get('build-target').value, ':app:DemoDebug');
     for (const id of ['build-project-loading', 'build-target-loading']) assert.equal(f.get(id).hidden, false);
-    for (const id of ['build-project', 'build-target', 'build-build', 'build-install']) assert.equal(f.get(id).disabled, true);
+    for (const id of ['build-project', 'build-target', 'build-build', 'build-target-build', 'build-install']) assert.equal(f.get(id).disabled, true);
     assert.equal(f.get('build-status').textContent, 'Discovering Gradle tasks');
   }
-  f.receive({ ...cached, busy: false, targets: [{ id: ':app:PaidDebug', label: 'app | PaidDebug' }], target: ':app:PaidDebug', status: 'Ready' });
+  f.receive({ ...cached, busy: false, targets: [{ id: ':app:PaidDebug', label: 'app | PaidDebug', kind: 'application', buildable: true, debuggable: true, installable: true }], target: ':app:PaidDebug', status: 'Ready' });
   assert.equal(f.get('build-target').value, ':app:PaidDebug');
   for (const id of ['build-project-loading', 'build-target-loading']) assert.equal(f.get(id).hidden, true);
   assert.equal(f.get('build-build').disabled, false);
+  assert.equal(f.get('build-target-build').disabled, false);
   f.receive({ ...cached, busy: false, targets: [], target: '', status: 'Failed', error: 'Gradle refresh failed' });
   assert.equal(f.get('build-target-loading').hidden, true);
   assert.equal(f.get('build-status').textContent, 'Gradle refresh failed');
 });
 
-// npm test：Logcat 仅有模式和启停，删除控件必须不存在；严格断言共享状态回显、禁用、失败恢复和动作消息。
+/**
+ * 功能点：Logcat 只保留共享运行模式与启停，不产生 Device Tools 控件依赖。
+ * 受影响对象：共享 build-panel.js、Logcat 运行组及 Device Tools 专用节点。
+ * 复现路径：使用 Logcat 夹具，投递显式目标能力，依次模拟设备、忙碌、运行、错误及空态。
+ * 测试范围：单次同步、模式回显、能力禁用、运行停止消息、失败恢复及缺失节点。
+ * 执行入口：node --test --test-name-pattern="Logcat build panel shares" tests/build-panel-ui.test.js。
+ * 预期结果：Logcat 无搜索和能力按钮，运行组按宿主状态正确启停。
+ * 判据：消息、图标和 disabled 全部符合预期，专属控件没有动作绑定。
+ */
 test('Logcat build panel shares controls without Device Tools-only nodes', () => {
   const f = fixture(true, true), get = f.get;
   assert.deepEqual(f.sent.map(m => m.action), ['sync']);
-  const state = { type: 'buildState', projects: [{ id: 'root', label: '<Root>' }], project: 'root', targets: [{ id: ':app:Debug', label: 'app | Debug' }], target: ':app:Debug', runMode: 'debug-0', runModes: [{ id: 'run', label: 'app | Debug', action: 'run' }, { id: 'debug-0', label: 'Native', action: 'debug' }], busy: false, running: false, status: 'Ready' };
+  const state = { type: 'buildState', projects: [{ id: 'root', label: '<Root>' }], project: 'root', targets: [{ id: ':app:Debug', label: 'app | Debug', kind: 'application', buildable: true, debuggable: true, installable: true }], target: ':app:Debug', targetBuildable: true, targetDebuggable: true, targetInstallable: true, runMode: 'debug-0', runModes: [{ id: 'run', label: 'app | Debug', action: 'run' }, { id: 'debug-0', label: 'Native', action: 'debug' }], busy: false, running: false, status: 'Ready' };
   f.receive(state);
   assert.equal(get('build-run-mode').value, 'debug-0');
   assert.equal(get('build-run').disabled, true);
@@ -211,6 +737,12 @@ test('Logcat build panel shares controls without Device Tools-only nodes', () =>
     assert.equal(get('build-run-icon').className, 'codicon codicon-debug-pause');
     get('build-run').onclick(); assert.equal(f.sent.at(-1).action, 'stop');
   }
+  f.receive({ ...state, targetDebuggable: false });
+  assert.equal(get('build-run').disabled, true);
+  f.receive({ ...state, runMode: 'run', targetDebuggable: false });
+  assert.equal(get('build-run').disabled, false);
+  f.receive({ ...state, targetDebuggable: false, activeAction: 'run', running: true });
+  assert.equal(get('build-run').disabled, false);
   f.receive({ ...state, status: 'Stopped', error: 'Gradle failed' });
   assert.equal(get('build-run-mode')?.disabled ?? false, false);
   assert.equal(get('build-run-icon').className, 'codicon codicon-debug-alt');
@@ -244,7 +776,15 @@ test('Logcat build bridge forwards current serial and exposes failures', async (
   }
 });
 
-// npm test：真实模板断言构建栏仅七项且以Logcat结尾；保留设备视图、配对及构建宿主接线。
+/**
+ * 功能点：生产构建栏模板和宿主桥接保持唯一动作与布局顺序。
+ * 受影响对象：RunningDeviceView、构建栏模板、图标、宿主快照及设备序列号传递。
+ * 复现路径：转译生产视图，在隔离 VS Code API 下注册页面，发送安装和配对消息并发布快照。
+ * 测试范围：桥接参数、项目/设备加载顺序、Build 位于 Run 左侧且唯一、三调试模式、五按钮操作栏和图标素材。
+ * 执行入口：node --test --test-name-pattern="bridge routes selected serial" tests/build-panel-ui.test.js。
+ * 预期结果：模板只出现一个变体 Build，旧五按钮和设备视图组不变，桥接保持当前设备。
+ * 判据：真实模板的结构、资源、CSS 和桥接消息全部匹配。
+ */
 test('build panel bridge routes selected serial and publishes snapshots', async () => {
   const module = { exports: {} }, calls = [];
   const vscode = { Uri: { file: p => p, joinPath: (...p) => p.join('/') }, commands: { executeCommand: (...args) => { calls.push(args); } } };
@@ -261,6 +801,9 @@ test('build panel bridge routes selected serial and publishes snapshots', async 
   assert.deepEqual(calls.at(-1), ['install', 'phone']);
   await receive({ type: 'pairDevice' });
   assert.equal(calls.at(-1)[0], 'android-ide.pairDevice');
+  await receive({ type: 'editGradleConfig', command: 'ignored' });
+  assert.deepEqual(calls.at(-1), ['android-ide.gradleSetting']);
+  assert.match(webview.html, /id="build-logcat"[^\n]*\n<div class="build-status">.*id="build-status"[^>]*>[^<]*<\/span><button id="build-edit-config"[^>]*hidden>edit config<\/button>/);
   view.publishBuildState({ type: 'buildState', status: 'Ready' });
   assert.equal(calls.at(-1).status, 'Ready');
   for (const id of ['build-project', 'build-target', 'build-run', 'build-install', 'build-status', 'build-project-loading', 'build-target-loading', 'build-device-loading']) assert.ok(webview.html.includes('id="' + id + '"'));
@@ -285,6 +828,9 @@ test('build panel bridge routes selected serial and publishes snapshots', async 
   assert.ok(css.includes('repeat(5,minmax(16px,26px))'));
   assert.ok(targetRow.includes('id="build-target"'));
   assert.ok(targetRow.includes('id="build-run"'));
+  assert.equal(targetRow.split('id="build-target-build"').length, 2);
+  assert.ok(targetRow.indexOf('id="build-target"') < targetRow.indexOf('id="build-target-build"'));
+  assert.ok(targetRow.indexOf('id="build-target-build"') < targetRow.indexOf('id="build-run"'));
   assert.ok(targetRow.includes('id="build-debug-mode"'));
   assert.ok(targetRow.includes('value="dual">Dual (Jvm + Native)'));
   assert.ok(targetRow.includes('value="jvm">Jvm Only'));
@@ -310,10 +856,11 @@ test('build panel bridge routes selected serial and publishes snapshots', async 
 // 执行真实activate/deactivate；保留构建双向接线，核对注册参数、延迟包读取与异步释放。
 test('build panel integration owns controller and connects both directions', async () => {
   const calls = [], commandNames = [], module = { exports: {} }, subscriptions = [];
+  class FixtureJdkError extends Error {}
   let running, build, logcat, finishDisposal;
   class Running { constructor(ext, action) { running = this; this.action = action; } publishBuildState(m) { calls.push(m); } }
   // 模拟当前Gradle包信息，供调试注册按工作区延迟读取；本用例断言调用时序。
-  class Build { constructor(post, ext, cache) { build = this; this.post = post; this.cache = cache; } async initialize() { calls.push(['initialize']); } async handle(m, serial) { calls.push([m.action, serial]); } currentApplicationId() { return this.applicationId; } currentNativeDebugMetadata(workspaceRoot) { calls.push(['selected-package', workspaceRoot]); if (this.metadataError) throw this.metadataError; return this.applicationId ? { packageName: this.applicationId } : undefined; } dispose() {} }
+  class Build { constructor(post, ext, cache) { build = this; this.post = post; this.cache = cache; } async initialize() { calls.push(['initialize']); } async handle(m, serial) { calls.push([m.action, serial]); if (this.actionError) throw this.actionError; } currentApplicationId() { return this.applicationId; } currentNativeDebugMetadata(workspaceRoot) { calls.push(['selected-package', workspaceRoot]); if (this.metadataError) throw this.metadataError; return this.applicationId ? { packageName: this.applicationId } : undefined; } dispose() {} }
   const jvmRegistrations = [], debuggingContexts = [], packageResolvers = [];
   const extensionContext = { extensionPath: 'extension-root', subscriptions, workspaceState: { get() {}, async update() {} } };
   // 返回可控释放结果；停用必须调用返回对象并等待其完成，不启动调试引擎。
@@ -321,7 +868,7 @@ test('build panel integration owns controller and connects both directions', asy
   const vscode = { workspace: { getConfiguration: () => ({ get: (key, fallback) => fallback, inspect: () => undefined }), onDidChangeConfiguration: () => ({ dispose() {} }) }, commands: { registerCommand(name) { commandNames.push(name); } }, window: { registerWebviewViewProvider() {} } };
   Object.assign(vscode.workspace, { findFiles: async () => [], onDidCreateFiles: () => ({ dispose() {} }), onDidDeleteFiles: () => ({ dispose() {} }), onDidRenameFiles: () => ({ dispose() {} }), onDidChangeWorkspaceFolders: () => ({ dispose() {} }) });
   vscode.commands.executeCommand = async () => {};
-  const deps = { './deviceExplorer': { DeviceExplorerController: class { async setContext() {} async handle() {} async dispose() {} } }, vscode, './androidBuild': { AndroidBuildController: Build }, './runningDevices': { RunningDeviceView: Running }, './deviceManager': { registerDeviceManager() {} }, './logcat': { LogcatView: class { constructor(ext, selection, action) { logcat = this; this.action = action; } publishBuildState(message) { this.message = message; } } }, './extendedControls': {}, './android-debugger/debugging': { registerAndroidDebugging: (context, selectedPackage) => { debuggingContexts.push(context); packageResolvers.push(selectedPackage); return debugging; } }, './android-debugger/jvm-debugger/adapter': { registerJvmDebugger: context => { jvmRegistrations.push(context); } }, './gradleJavaHome': { ensureGradleJavaHome: async () => {} } };
+  const deps = { './deviceExplorer': { DeviceExplorerController: class { async setContext() {} async handle() {} async dispose() {} } }, vscode, './androidBuild': { AndroidBuildController: Build }, './runningDevices': { RunningDeviceView: Running }, './deviceManager': { registerDeviceManager() {} }, './logcat': { LogcatView: class { constructor(ext, selection, action) { logcat = this; this.action = action; } publishBuildState(message) { this.message = message; } } }, './extendedControls': {}, './android-debugger/debugging': { registerAndroidDebugging: (context, selectedPackage) => { debuggingContexts.push(context); packageResolvers.push(selectedPackage); return debugging; } }, './android-debugger/jvm-debugger/adapter': { registerJvmDebugger: context => { jvmRegistrations.push(context); } }, './gradleJavaHome': { ensureGradleJavaHome: async () => {}, GradleJdkError: FixtureJdkError } };
   const source = fs.readFileSync(path.join(__dirname, '../src/extension.ts'), 'utf8');
   vm.runInNewContext(transformSync(source, { loader: 'ts', format: 'cjs' }).code, { module, exports: module.exports, require: id => id === './runtimeContext' ? require('./runtime-context-loader.cjs')() : deps[id] });
   module.exports.activate(extensionContext);
@@ -361,6 +908,13 @@ test('build panel integration owns controller and connects both directions', asy
       assert.equal(logcat.message, calls.at(-1));
     }
   }
+  // 已记录的 JDK 失败不再走通用错误回包，否则会盖掉状态行按钮；普通错误仍向视图拒绝。
+  build.actionError = new FixtureJdkError('Invalid JDK');
+  await running.action({ type: 'buildPanel', action: 'refresh' });
+  await logcat.action({ type: 'buildPanel', action: 'refresh' });
+  const ordinary = new Error('Ordinary build failure');
+  build.actionError = ordinary;
+  await assert.rejects(running.action({ type: 'buildPanel', action: 'refresh' }), error => error === ordinary);
   let deactivated = false;
   const closing = module.exports.deactivate().then(() => { deactivated = true; });
   assert.deepEqual(calls.at(-1), ['dispose-debugging', debugging]);

@@ -39,7 +39,8 @@ body #build-project option,body #build-target option{background:var(--popup-bg);
   body select:is(select,#dev,#build-project,#build-target,#build-run-mode,#build-debug-mode) option:disabled::before{color:inherit}
   select#dev{--dropdown-icon:"\eadb"}
   select#build-project{--dropdown-icon:"\eb30"}
-  select#build-target{--dropdown-icon:"\eb29"}
+  /* 仅变体去掉前置图标与原生勾选槽，选中背景和原生option语义保留；验证：tests/build-panel-ui.test.js、tests/logcat-browser.test.js。 */
+  body select#build-target option::before,body select#build-target option::checkmark{display:none;content:none}
   select.process-sort{--dropdown-icon:"\eb16"}
   body .device-select #dev{height:28px;display:inline-flex}
   /* 标签是可收缩的原生selectedcontent，加载图标和箭头各自独占布局项；dropdown浏览器回归断言文本边界与箭头槽无重叠。 */

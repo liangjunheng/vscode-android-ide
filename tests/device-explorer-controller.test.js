@@ -12,13 +12,13 @@ const debuggerSource = fs.readFileSync(path.join(__dirname, '../src/android-debu
 
 /** 功能点：Device Explorer控制器的消息作用域与资源归属，含调试启动交接回归。
  * 受影响对象：DeviceExplorerController、ProcessesController、startAndroidDebugging、startup登记及宿主会话监听。
- * 复现路径：Node>=22，加载真实控制器、临时文件目录与内存设备边界，进入Files/Processes并发送消息；调试边界独立登记start与termination。
- * 测试范围：既有文件/进程/取消回归及三模式Attach、拒绝、配置选择期间失效和宿主监听清理。
+ * 复现路径：Node>=22，加载真实控制器、同一真实startup、临时文件目录与内存设备边界，进入Files/Processes并发送消息；独立报告start、连接Promise与termination，显式结算连接。
+ * 测试范围：既有文件/进程/取消回归及三模式Attach、连接前等待/连接后完成、拒绝、配置选择期间失效和宿主监听清理。
  * 执行入口：node --test tests/device-explorer-controller.test.js；完整入口npm test。
  * 预期结果：消息仅作用于拥有的资源，调试会话携带唯一ID，stop只终止精确对象，全部监听在关闭时释放。
  * 判据：快照、字节、错误、调用顺序与监听集合全部符合各用例断言，不使用真实设备。
  */
-// 功能：加载真实控制器与可记录后端；输入文件/进程/选择边界；输出临时目录、宿主集合监听及可等待关闭入口，供本文件用例使用。
+// 功能：加载真实控制器与可记录后端；输入文件/进程/选择边界及可控连接Promise；输出临时目录、共享startup、宿主集合监听及可等待关闭入口；验证：本文件文件/进程及连接交接用例。
 async function fixture(options = {}) {
   const temp = await fsp.mkdtemp(path.join(os.tmpdir(), 'device-explorer-controller-test-'));
   const posts = [], calls = [], updates = [], debugStarts = new Set(), debugEnds = new Set();
@@ -48,12 +48,14 @@ async function fixture(options = {}) {
       onDidStartDebugSession(listener) { debugStarts.add(listener); return { dispose: () => debugStarts.delete(listener) }; },
       // 功能：登记termination监听；输入真实入口监听器；输出精确注销操作，供取消清理边界使用。
       onDidTerminateDebugSession(listener) { debugEnds.add(listener); return { dispose: () => debugEnds.delete(listener) }; },
-      // 功能：接受或拒绝启动；输入宿主配置；输出唯一ID及集合start事件，不省略会话身份。
+      // 功能：接受或拒绝启动并独立报告连接；输入宿主配置与可选连接门闩；输出唯一ID、真实startup连接报告和集合start事件；验证：三模式Attach及连接交接用例。
       async startDebugging(...args) {
         calls.push(['debug', ...args]);
         if (options.debugResult ?? true) {
           const session = { id: 'explorer-session-' + ++debugSequence, configuration: args[1] };
+          startup.reportDebugConnection(session.configuration, options.debugConnection === undefined ? Promise.resolve() : options.debugConnection);
           for (const listener of [...debugStarts]) listener(session);
+          options.onDebugStart?.(session);
         }
         return options.debugResult ?? true;
       },
@@ -73,7 +75,7 @@ async function fixture(options = {}) {
   const Controller = module.exports.DeviceExplorerController;
   const resolveDebugProject = Object.hasOwn(options, 'resolveDebugProject') ? options.resolveDebugProject : async (packageName, workspaceRoot, signal) => { calls.push(['debugProject', packageName, workspaceRoot, signal]); return { androidProjectRoot: temp, androidModuleRoot: path.join(temp, 'app'), androidVariant: 'debug', androidSourceRoots: [path.join(temp, 'generated-sources')], ...(options.nativeModules !== undefined ? { androidNativeModules: options.nativeModules } : {}) }; };
   const controller = new Controller(message => { posts.push(message); options.onPost?.(message, controller); }, Object.hasOwn(options, 'currentApplicationId') ? options.currentApplicationId : () => 'com.example.app', resolveDebugProject);
-  return { controller, posts, calls, processState, config, temp, vscode, get stopCount() { return stopCount; }, async close() { await controller.dispose(); await fsp.rm(temp, { recursive: true, force: true }); assert.equal(debugStarts.size, 0, 'start监听泄漏'); assert.equal(debugEnds.size, 0, 'termination监听泄漏'); } };
+  return { controller, posts, calls, processState, config, temp, vscode, startup, debugStarts, debugEnds, get stopCount() { return stopCount; }, async close() { await controller.dispose(); await fsp.rm(temp, { recursive: true, force: true }); assert.equal(debugStarts.size, 0, 'start监听泄漏'); assert.equal(debugEnds.size, 0, 'termination监听泄漏'); } };
 }
 
 // 验证设备隐藏、同串号复用和串号切换都会关闭旧作用域并发布正确状态。
@@ -216,14 +218,29 @@ test('process actions require owned rows and distinguish kill from force stop', 
   } finally { await f.close(); }
 });
 
-/** Processes只展示Native/Java/Dual Attach，所有模式均直接转发设备身份且零AGP模型。 */
+// 功能：观察一次事件循环检查点的结算状态；输入受独立连接门闩控制的Promise；输出pending或实际结果；验证：下方三模式连接交接断言，不通过超时结算连接。
+async function pendingState(promise) {
+  return Promise.race([promise.then(() => 'fulfilled', () => 'rejected'), new Promise(resolve => setImmediate(() => resolve('pending')))]);
+}
+
+/** 功能：验证Processes三模式Attach交接；输入真实进程行和独立连接门闩；输出连接前等待、连接后完成、精确设备身份、零AGP查询及零监听残留；验证：node --test tests/device-explorer-controller.test.js。 */
 test('Android process attaches all three modes without project models or installation', async () => {
   for (const mode of ['native', 'java', 'dual']) {
-    const f = await fixture({ quickPick: items => items.find(item => item.config?.mode === mode), resolveDebugProject: async () => { throw new Error('Debug must not query Gradle'); } });
+    const connection = Promise.withResolvers(), entered = Promise.withResolvers();
+    const f = await fixture({ debugConnection: connection.promise, onDebugStart: session => entered.resolve(session), quickPick: items => items.find(item => item.config?.mode === mode), resolveDebugProject: async () => { throw new Error('Debug must not query Gradle'); } });
     try {
       await f.controller.setContext('phone', true, 'processes'); await Promise.all([...f.controller.scope.tasks]);
       f.processState.onUpdate([{ pid: 42, name: 'app', packageName: 'com.example.app', abi: 'arm64-v8a' }]);
-      await f.controller.handle({ type: 'explorer', action: 'debug', pid: 42 });
+      const attaching = f.controller.handle({ type: 'explorer', action: 'debug', pid: 42 });
+      const session = await entered.promise;
+      assert.equal(await pendingState(attaching), 'pending');
+      assert.equal(f.calls.some(call => call[0] === 'command' && call[1] === 'workbench.view.debug'), false);
+      assert.equal(f.debugStarts.size, 1); assert.equal(f.debugEnds.size, 1);
+      assert.ok(f.startup.debugStartupSignal(session.configuration));
+      connection.resolve(); await attaching;
+      assert.equal(f.debugStarts.size, 0); assert.equal(f.debugEnds.size, 0);
+      assert.equal(f.startup.debugStartupSignal(session.configuration), undefined);
+      assert.equal(f.calls.filter(call => call[0] === 'command' && call[1] === 'workbench.view.debug').length, 1);
       const config = f.calls.find(call => call[0] === 'debug')[2];
       assert.equal(config.type, 'android-debug'); assert.equal(config.mode, mode);
       assert.equal(config.request, 'attach'); assert.equal(config.pid, 42); assert.equal(config.processId, 42);
@@ -234,7 +251,7 @@ test('Android process attaches all three modes without project models or install
       assert.equal(f.calls.some(call => call[0] === 'debugProject'), false);
       assert.deepEqual(f.calls.find(call => call[0] === 'picker')[1].map(item => item.config.request), ['attach', 'attach', 'attach']);
       assert.equal(f.posts.some(message => message.error), false);
-    } finally { await f.close(); }
+    } finally { connection.resolve(); await f.close(); }
   }
 });
 

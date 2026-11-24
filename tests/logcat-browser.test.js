@@ -73,6 +73,28 @@ async function fixture() {
   return { html, icons, css, scripts };
 }
 
+// 功能：在浏览器启动前生成Device Tools构建栏资源；输入生产runningDevices模板、CSS及图标文件；输出无Logcat脚本、仅一次build panel初始化的完整页面；验证：run mode用例的单次sync、选择消息及页面零异常断言。
+async function deviceToolsFixture() {
+  const source = await fs.readFile(path.join(root, 'src/runningDevices.ts'), 'utf8');
+  const icons = {};
+  for (const name of await fs.readdir(path.join(root, 'media/icons'))) {
+    if (name.endsWith('.svg')) icons[name.slice(0, -4)] = await fs.readFile(path.join(root, 'media/icons', name), 'utf8');
+  }
+  const start = source.indexOf('<div id="tabs"'), end = source.indexOf('<section id="device-explorer"');
+  assert.ok(start >= 0 && end > start, '找到生产Device Tools构建栏模板');
+  const markup = source.slice(start, end).replace(/\$\{icons\['([^']+)'\]\}/g, (_, key) => { assert.ok(Object.hasOwn(icons, key), key); return icons[key]; });
+  assert.ok(!markup.includes('${'), '生产模板图标全部解析');
+  const iconsCSS = (await fs.readFile(path.join(root, 'media/codicons/codicon.css'), 'utf8')).replace(/url\([^)]*\)/g,
+    'url(data:font/ttf;base64,' + (await fs.readFile(path.join(root, 'media/codicons/codicon.ttf'))).toString('base64') + ')');
+  const css = iconsCSS + source.slice(source.indexOf('<style>') + 7, source.indexOf('</style>'))
+    + await fs.readFile(path.join(root, 'media/build-panel.css'), 'utf8') + await fs.readFile(path.join(root, 'media/dropdowns.css'), 'utf8');
+  const panel = await fs.readFile(path.join(root, 'media/build-panel.js'), 'utf8');
+  return {
+    html: '<!DOCTYPE html><html><head><meta charset="utf-8"></head><body>' + markup + '<section id="device-explorer" hidden></section></body></html>',
+    css, scripts: [panel + ';initBuildPanel(message=>window.__hostMessages.push(message));'],
+  };
+}
+
 // 仅杀掉本测试启动的独立 Edge 进程树；退出后移除临时 profile，不触碰用户浏览器。
 async function dispose(child, profile) {
   try {
@@ -87,8 +109,8 @@ async function dispose(child, profile) {
   } finally { await fs.rm(profile, { recursive: true, force: true }); }
 }
 
-// 从 stderr DevTools listening 事件建立 CDP，不用固定端口或睡眠轮询；注册清理后才启动浏览器。
-async function browser(t, data, signal) {
+// 功能：从stderr事件创建独立CDP页面并加载指定资源一次；输入测试上下文、预先生成的模板/样式/脚本和截止信号；输出页面交互API，不执行任何Logcat握手；验证：本文件Logcat回归与run mode真实浏览器入口。
+async function browserBase(t, data, signal) {
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'logcat-edge-profile-'));
   let child, cdp;
   // 浏览器先按协议关闭并等待自有进程退出，再断开CDP和移除profile；dropdown/Logcat真实浏览器回归同时覆盖清理，避免taskkill与自然退出竞争。
@@ -139,7 +161,6 @@ async function browser(t, data, signal) {
     window.navigator.clipboard={writeText:async value=>{window.__copiedError=value}};window.acquireVsCodeApi=()=>({getState:()=>state,setState:value=>{state=structuredClone(value)},postMessage:message=>window.__hostMessages.push(message)});
   })()`);
   for (const script of data.scripts) await evaluate(script);
-  assert.equal(await evaluate('window.__hostMessages[0].type'), 'ready');
   // 两个动画帧边界分别提交生产 render 和读取布局，禁止 setTimeout 睡眠轮询。
   async function frames() { await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))'); }
   // 用公开 window.postMessage 投递真实后端协议，等待消息分发和布局完成。
@@ -154,10 +175,13 @@ async function browser(t, data, signal) {
   async function viewport(width, deviceScaleFactor = 1, height = 720) { await call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor, mobile: false }); await frames(); }
   // 只点击公开 DOM 控件，输出为提交后的真实页面状态。
   async function click(id) { await evaluate(`document.getElementById(${JSON.stringify(id)}).click()`); await frames(); }
-  // 用真实 CDP 键盘事件触发 Ctrl+F 和 Escape，并等待布局。
+  // 功能：发送原生 CDP 按下与释放，文本键保留 Space 默认输入。
+  // 输入：按键及修饰位，前置条件是目标元素已获得原生焦点。
+  // 输出：完整 keydown/keyup 默认行为和完成后的布局。
+  // 验证：Logcat、variants search 和 variant capabilities 的 Space/Enter 单次激活、Tab/Escape 与选项提交。
   async function key(key, modifiers = 0) {
-    const code = { Escape:27, Enter:13, Backspace:8, Delete:46, Tab:9, ArrowLeft:37, ArrowRight:39, ArrowUp:38, ArrowDown:40 }[key] || key.toUpperCase().charCodeAt(0);
-    await call('Input.dispatchKeyEvent', { type: 'keyDown', key, modifiers, windowsVirtualKeyCode: code, ...(key === 'Enter' ? {text:'\r'} : {}) });
+    const code = { Escape:27, Enter:13, ' ':32, Backspace:8, Delete:46, Tab:9, ArrowLeft:37, ArrowRight:39, ArrowUp:38, ArrowDown:40 }[key] || key.toUpperCase().charCodeAt(0);
+    await call('Input.dispatchKeyEvent', { type: 'keyDown', key, modifiers, windowsVirtualKeyCode: code, ...(key === 'Enter' ? {text:'\r'} : key === ' ' ? {text:' '} : {}) });
     await call('Input.dispatchKeyEvent', { type: 'keyUp', key, modifiers, windowsVirtualKeyCode: code }); await frames();
   }
   // 发送原生鼠标事件验证真实拖选/双击，输入类型、CSS坐标和点击次数，输出协议完成。
@@ -186,10 +210,87 @@ async function browser(t, data, signal) {
   // 截取同一CSS坐标区域的原生PNG，供相同日志内容逐像素比较，不缩放生产页面。
   async function region(clip) { return (await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:false,clip:{...clip,scale:1}})).data; }
   await viewport(1440);
-  await post({type:'init',icons:data.icons,mine:['com.browser.fixture'],maxBytes:1048576});
-  await post({type:'devices',list:[{serial:'browser-fixture',model:'Browser fixture',state:'device'}],serial:'browser-fixture'});
-  await post({type:'reset'});
   return {evaluate,frames,post,viewport,click,key,mouse,wheel,type,ime,format,search,screenshot,region};
+}
+
+/**
+ * 功能点：Device Tools 在 Logcat 按钮下方错误信息之后显示蓝色 edit config。
+ * 受影响对象：真实构建模板、状态行、initBuildPanel 和宿主消息。
+ * 复现路径：启用 Edge 运行真实模板，在 240px 面板宽度下投递长 JDK 错误并点击；再投递普通错误及成功。
+ * 测试范围：主题蓝色、同一行与顺序、长文字省略、原生鼠标/键盘、隐藏前后布局及消息数量。
+ * 执行入口：LOGCAT_BROWSER=1 node --test --test-name-pattern="Device Tools edit config status row" tests/logcat-browser.test.js。
+ * 预期结果：入口紧随错误且与 Logcat 按钮位于不同的正确行；普通错误不提供入口。
+ * 判据：实际几何、CSS、命中消息及截图一致，页面无异常。
+ */
+test('Device Tools edit config status row keeps the blue action after the Gradle error', { skip: !enabled, timeout: 60000 }, async t => {
+  const page = await browserBase(t, await deviceToolsFixture(), AbortSignal.timeout(45000));
+  await page.viewport(240);
+  await page.evaluate(`document.body.style.setProperty('--vscode-textLink-foreground','#3a94bc'); document.body.style.setProperty('--vscode-errorForeground','#f48771')`);
+  const snapshot = { type: 'buildState', projects: [], targets: [], status: 'Failed' };
+  const height = await page.evaluate(`document.getElementById('build-status').parentElement.getBoundingClientRect().height`);
+  const error = 'Gradle could not use the configured JDK: ' + 'very-long-path/'.repeat(20);
+  await page.post({ ...snapshot, error, canEditGradleJavaHome: true });
+  const geometry = await page.evaluate(`(() => {
+    const message=document.getElementById('build-status'), edit=document.getElementById('build-edit-config'),
+      logcat=document.getElementById('build-logcat'), m=message.getBoundingClientRect(), b=edit.getBoundingClientRect(), l=logcat.getBoundingClientRect();
+    return { text:edit.textContent, color:getComputedStyle(edit).color, after:message.nextElementSibling===edit && b.left>=m.right,
+      below:b.top>=l.bottom, sameRow:Math.abs((b.top+b.bottom)-(m.top+m.bottom))<=2, fits:b.right<=edit.parentElement.getBoundingClientRect().right,
+      title:message.title, clipped:message.scrollWidth>message.clientWidth, height:edit.parentElement.getBoundingClientRect().height,
+      x:(b.left+b.right)/2, y:(b.top+b.bottom)/2 };
+  })()`);
+  assert.equal(geometry.text, 'edit config');
+  assert.equal(geometry.color, 'rgb(58, 148, 188)');
+  assert.ok(geometry.after && geometry.below && geometry.sameRow && geometry.fits && geometry.clipped, JSON.stringify(geometry));
+  assert.equal(geometry.height, height);
+  assert.equal(geometry.title, error);
+  await page.screenshot('device-tools-edit-config-status');
+  await page.mouse('mousePressed', geometry.x, geometry.y);
+  await page.mouse('mouseReleased', geometry.x, geometry.y);
+  await page.evaluate(`document.getElementById('build-edit-config').focus()`);
+  await page.key('Enter');
+  assert.deepEqual(await page.evaluate(`window.__hostMessages.filter(message=>message.type==='editGradleConfig')`), [{ type: 'editGradleConfig' }, { type: 'editGradleConfig' }]);
+  await page.post({ ...snapshot, error: 'Device offline' });
+  assert.equal(await page.evaluate(`getComputedStyle(document.getElementById('build-edit-config')).display`), 'none');
+  await page.post({ ...snapshot, status: 'Ready' });
+  assert.equal(await page.evaluate(`document.getElementById('build-status').parentElement.getBoundingClientRect().height`), height);
+  assert.deepEqual(await page.evaluate('window.__pageErrors'), []);
+});
+
+// 功能：以原生 picker 的实际后代边界和计算盒模型重建外框，并校验与变体按钮父行一致。
+// 输入：browserBase 页面；前置条件是 build-target 已原生展开，搜索行和至少一个 option 可见。
+// 输出：实际 row、search、option 与推导 picker 外框；宽度、左边缘或盒模型不一致立即失败。
+// 验证：本文件 run mode、variants search、variant capabilities 与 variant full names 浏览器入口。
+async function variantPickerGeometry(page) {
+  const geometry = await page.evaluate(`(() => {
+    const select=document.getElementById('build-target'),row=select.closest('.build-target-row'),search=select.querySelector('[data-variant-search]');
+    const option=[...select.options].find(option=>!option.hidden),picker=getComputedStyle(select,'::picker(select)'),style=getComputedStyle(search);
+    const box=element=>{const r=element.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height}};
+    const searchBox=box(search),optionBox=box(option),insetLeft=parseFloat(picker.paddingLeft)+parseFloat(picker.borderLeftWidth),insetRight=parseFloat(picker.paddingRight)+parseFloat(picker.borderRightWidth);
+    const outerWidth=parseFloat(picker.width)+(picker.boxSizing==='border-box'?0:insetLeft+insetRight);
+    const left=searchBox.left-parseFloat(style.marginLeft)-insetLeft;
+    return {open:select.matches(':open'),row:box(row),search:searchBox,option:optionBox,
+      popup:{left,right:left+outerWidth,width:outerWidth},
+      searchOuterWidth:searchBox.width+parseFloat(style.marginLeft)+parseFloat(style.marginRight)+insetLeft+insetRight,
+      optionPopupLeft:optionBox.left-parseFloat(getComputedStyle(option).marginLeft)-insetLeft};
+  })()`);
+  assert.equal(geometry.open, true);
+  assert.ok(Number.isFinite(geometry.popup.width) && geometry.popup.width > 0, JSON.stringify(geometry));
+  assert.ok(geometry.search.width > 0 && geometry.searchOuterWidth <= geometry.popup.width + 1, '真实搜索行连同边框内边距必须完整容纳于 picker 外框（滚动条独占剩余宽度）：' + JSON.stringify(geometry));
+  assert.ok(Math.abs(geometry.search.width - geometry.option.width) <= 1, '搜索行与实际 option 使用同一内容宽度：' + JSON.stringify(geometry));
+  assert.ok(Math.abs(geometry.popup.left - geometry.optionPopupLeft) <= 1, '搜索与 option 独立推导的外框左边缘必须一致：' + JSON.stringify(geometry));
+  assert.ok(Math.abs(geometry.popup.width - geometry.row.width) <= 1, 'popup 外宽等于 build-target-row 外宽：' + JSON.stringify(geometry));
+  assert.ok(Math.abs(geometry.popup.left - geometry.row.left) <= 1, 'popup 左边缘等于 build-target-row 左边缘：' + JSON.stringify(geometry));
+  return geometry;
+}
+
+// 功能：完成Logcat专属ready/init/devices/reset握手；输入完整Logcat夹具及CDP截止信号；输出与原回归相同的已初始化页面；验证：本文件除run mode外的既有浏览器用例保持原调用入口及协议顺序。
+async function browser(t, data, signal) {
+  const page = await browserBase(t, data, signal);
+  assert.equal(await page.evaluate('window.__hostMessages[0].type'), 'ready');
+  await page.post({type:'init',icons:data.icons,mine:['com.browser.fixture'],maxBytes:1048576});
+  await page.post({type:'devices',list:[{serial:'browser-fixture',model:'Browser fixture',state:'device'}],serial:'browser-fixture'});
+  await page.post({type:'reset'});
+  return page;
 }
 
 // LOGCAT_BROWSER=1启动Edge，在240/728px验证表头下沿蓝条、滚动时错误浮层及完整文本、后台回包保留、复制不关闭和关闭消失。
@@ -271,7 +372,19 @@ test('Explorer loading browser animates below column headers without a serial ro
   assert.deepEqual(await page.evaluate('window.__pageErrors'), []);
 });
 
-// Device Tools browser 无ADB：读取真实模板/样式/渲染函数，断言主题、长标签、图标、刷新，以及设备/风味外框的鼠标hover、按下和展开颜色。
+/**
+ * 功能点：Device Tools 设备长标签裁剪与设备/变体外框原生交互。
+ * 受影响对象：生产 runningDevices 模板、renderDevices、dropdowns.css、设备标签与变体 picker。
+ * 复现路径：启用 Edge，无需 ADB；读取生产资源，投递长设备标签、空态与模拟器，240/283/480px 深浅主题鼠标展开。
+ * 测试范围：设备标签裁剪、16px 图标、刷新、hover/按下/展开边框；设备 picker 仍对齐 select，变体 picker 外框对齐父行。
+ * 执行入口：LOGCAT_BROWSER=1 node --test --test-name-pattern="Device Tools browser clips" tests/logcat-browser.test.js。
+ * 预期结果：设备标签不覆盖箭头，设备原有定位保持，变体外宽/left 与 build-target-row 一致。
+ * 判据：文字、尺寸、颜色与真实 picker 几何断言全部匹配；截图供人工核验。
+ */
+// 功能：验证设备长标签和原生下拉外框，不改写生产布局。
+// 输入：真实模板、渲染函数及三类设备快照；前置条件是 Edge 可用。
+// 输出：深浅主题宽窄屏文字、命中区、父行对齐断言和截图。
+// 验证：上述 Device Tools browser clips 定向浏览器入口。
 test('Device Tools browser clips long device labels', {skip:!enabled,timeout:60000}, async t=>{
   const c=new AbortController(),deadline=setTimeout(()=>c.abort(new Error('Device Tools browser deadline')),45000);t.after(()=>clearTimeout(deadline));
   const data=await fixture(),page=await browser(t,data,c.signal),source=await fs.readFile(path.join(root,'src/runningDevices.ts'),'utf8');
@@ -300,27 +413,38 @@ test('Device Tools browser clips long device labels', {skip:!enabled,timeout:600
       await page.mouse('mouseReleased',p.x,p.y);await page.frames();assert.equal(await page.evaluate('document.getElementById('+JSON.stringify(id)+').matches(":open")'),true);
       assert.equal(await page.evaluate(border),'rgb(0, 122, 204)',id+' open');await page.key('Escape');
     }
-    // 原生 picker 只能通过打开状态读取 option 几何；首个 option 必须与选择按钮左边缘对齐。
+    // 原生 picker 通过展开后的后代几何定位；变体对齐父行，设备仍对齐原选择按钮。
     for(const id of ['dev','build-target']){
       const p=await page.evaluate('(()=>{const s=document.getElementById(\"'+id+'\"),r=s.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()');
       await page.mouse('mousePressed',p.x,p.y);await page.frames();await page.mouse('mouseReleased',p.x,p.y);await page.frames();
       const geometry=await page.evaluate('(()=>{const s=document.getElementById(\"'+id+'\"),o=s.options[0],sr=s.getBoundingClientRect(),or=o.getBoundingClientRect(),p=getComputedStyle(s,\"::picker(select)\");return{open:s.matches(\":open\"),selectLeft:sr.left,optionLeft:or.left,inset:parseFloat(p.borderLeftWidth)+parseFloat(p.paddingLeft)}})()');
       assert.equal(geometry.open,true,id+' picker open');
-      assert.ok(Math.abs(geometry.optionLeft-geometry.inset-geometry.selectLeft)<1,JSON.stringify({id,...geometry}));
+      if(id==='build-target') {
+        const row=await page.evaluate('(()=>{const s=document.getElementById("build-target"),r=s.closest(".build-target-row").getBoundingClientRect(),p=getComputedStyle(s,"::picker(select)");return {left:r.left,width:r.width,popupWidth:parseFloat(p.width)+(p.boxSizing==="border-box"?0:parseFloat(p.paddingLeft)+parseFloat(p.paddingRight)+parseFloat(p.borderLeftWidth)+parseFloat(p.borderRightWidth))}})()');
+        assert.ok(Math.abs(geometry.optionLeft-geometry.inset-row.left)<=1,JSON.stringify({row,geometry}));
+        assert.ok(Math.abs(row.popupWidth-row.width)<=1,JSON.stringify(row));
+      } else assert.ok(Math.abs(geometry.optionLeft-geometry.inset-geometry.selectLeft)<1,JSON.stringify({id,...geometry}));
       await page.key('Escape');await page.frames();
     }
   }
 });
 
-/** 功能点：真实构建栏及 Attach 图标；受影响对象：共享按钮和 debug-attach.svg/png；复现路径：加载生产模板，在深浅主题及窄屏打开控件；测试范围：模式、交互、16px尺寸、透明背景、主题色及统一色彩空间的PNG像素对比；执行入口：LOGCAT_BROWSER=1 node --test --test-name-pattern="run mode" tests/logcat-browser.test.js；预期结果：图标与PNG轮廓一致且随主题变色；判据：像素最大通道误差不超过3、角落透明且DOM断言全部通过，不替代真机验收。 */
+/**
+ * 功能点：真实构建栏变体、调试能力与单次初始化的控件交互。
+ * 受影响对象：browserBase、deviceToolsFixture、initBuildPanel、variants、targetDebuggable、Debug Mode及Attach图标。
+ * 复现路径：Node>=22并启用Edge；启动前读取生产Device Tools模板/CSS/icons，仅加载build-panel.js并初始化一次；投递标准/多维风味Debug和Release快照，鼠标展开变体后搜索获得焦点，首次下键进入 Debug，再下键移动到 Release 并 Enter 提交。
+ * 测试范围：单次sync及选择消息、真实三模式选项、变体独立无勾选槽而其他下拉保留、变体 popup 外宽/left 对齐父行且设备仍对齐 select、能力字段独立于名称、普通Run与调试Run边界、busy/running/stopping、深浅主题/窄屏换行及命中区、PNG像素与页面异常。
+ * 执行入口：LOGCAT_BROWSER=1 node --test --test-name-pattern="run mode" tests/logcat-browser.test.js；npm test按环境决定是否启用浏览器。
+ * 预期结果：调试由targetDebuggable决定，安装/普通Run由targetInstallable决定，Debug Launch同时要求两者；活动任务可停止。
+ * 判据：单次选择只发送一条精确消息，sync仅一次、__pageErrors为空、disabled符合能力、像素误差不超过3且截图核对通过；不替代真机验收。
+ */
+// 功能：通过真实浏览器验证构建栏单次初始化及能力驱动交互；输入生产模板和宿主快照；输出消息、禁用态、布局和像素断言；验证：上述run mode定向命令。
 test('Device Tools run mode browser matches device picker and icon-only actions', {skip:!enabled,timeout:60000}, async t => {
   const controller=new AbortController(),deadline=setTimeout(()=>controller.abort(new Error('Run mode browser deadline')),45000);t.after(()=>clearTimeout(deadline));
-  const data=await fixture(),page=await browser(t,data,controller.signal),source=await fs.readFile(path.join(root,'src/runningDevices.ts'),'utf8');
-  const markup=source.slice(source.indexOf('<div id="tabs"'),source.indexOf('<section id="device-explorer"')).replace(/\$\{icons\['([^']+)'\]\}/g,(_,key)=>data.icons[key])+'<section id="device-explorer" hidden></section>';
-  const iconsCSS=(await fs.readFile(path.join(root,'media/codicons/codicon.css'),'utf8')).replace(/url\([^)]*\)/g,'url(data:font/ttf;base64,'+(await fs.readFile(path.join(root,'media/codicons/codicon.ttf'))).toString('base64')+')');
-  const css=iconsCSS+source.slice(source.indexOf('<style>')+7,source.indexOf('</style>'))+await fs.readFile(path.join(root,'media/build-panel.css'),'utf8')+await fs.readFile(path.join(root,'media/dropdowns.css'),'utf8');
-  await page.evaluate('document.querySelectorAll("style").forEach(style=>style.remove());document.body.innerHTML='+JSON.stringify(markup)+';document.head.appendChild(Object.assign(document.createElement("style"),{textContent:'+JSON.stringify(css)+'}));window.send=message=>window.__hostMessages.push(message)');
-  await page.evaluate((await fs.readFile(path.join(root,'media/build-panel.js'),'utf8'))+';initBuildPanel(send);');
+  const data = await deviceToolsFixture();
+  const page = await browserBase(t, data, controller.signal);
+  assert.equal(await page.evaluate('window.__hostMessages.filter(message=>message.type==="buildPanel"&&message.action==="sync").length'), 1);
+  assert.deepEqual(await page.evaluate('window.__pageErrors'), []);
   const pngBytes = await fs.readFile(path.join(root,'media/icons/debug-attach.png'));
   const pngChunks = [pngBytes.subarray(0,8)];
   for(let offset=8;offset<pngBytes.length;){const end=offset+12+pngBytes.readUInt32BE(offset);if(pngBytes.toString('ascii',offset+4,offset+8)!=='iCCP')pngChunks.push(pngBytes.subarray(offset,end));offset=end;}
@@ -329,7 +453,7 @@ test('Device Tools run mode browser matches device picker and icon-only actions'
   const pixelComparison = await page.evaluate('(async()=>{const load=src=>new Promise((resolve,reject)=>{const img=new Image();img.onload=()=>resolve(img);img.onerror=reject;img.src=src});const png=await load('+JSON.stringify('data:image/png;base64,'+referencePng)+'),svg=await load('+JSON.stringify('data:image/svg+xml;base64,'+Buffer.from(referenceSvg).toString('base64'))+');const canvas=document.createElement("canvas");canvas.width=40;canvas.height=37;const ctx=canvas.getContext("2d");ctx.drawImage(png,0,0);const expected=ctx.getImageData(0,0,40,37).data;ctx.fillStyle="rgb(38,40,42)";ctx.fillRect(0,0,40,37);ctx.drawImage(svg,0,0);const actual=ctx.getImageData(0,0,40,37).data;let maxError=0,maxIndex=0;for(let i=0;i<actual.length;i++){const e=Math.abs(actual[i]-expected[i]);if(e>maxError){maxError=e;maxIndex=i}}const diagnostic={expected:[...expected.slice(maxIndex-maxIndex%4,maxIndex-maxIndex%4+4)],actual:[...actual.slice(maxIndex-maxIndex%4,maxIndex-maxIndex%4+4)],background:[...expected.slice(0,4)]};ctx.clearRect(0,0,40,37);ctx.drawImage(svg,0,0);return{maxError,maxIndex,diagnostic,cornerAlpha:ctx.getImageData(0,0,1,1).data[3]}})()');
   assert.ok(pixelComparison.maxError<=3,JSON.stringify(pixelComparison));
   assert.equal(pixelComparison.cornerAlpha,0);
-  const state={type:'buildState',projects:[{id:'root',label:'Project'}],project:'root',targets:[{id:':app:Debug',label:'app | Debug'}],target:':app:Debug',runMode:'run',runModes:[{id:'run',label:'app',action:'run'},...Array.from({length:6},(_,index)=>({id:'debug-'+index,label:'Android debug configuration '+index,action:'debug'}))],busy:false,running:false,status:'Ready'};
+  const state={type:'buildState',projects:[{id:'root',label:'Project'}],project:'root',targets:[{id:':app:Debug',label:'DebugApp',kind:'application',buildable:true,debuggable:true,installable:true}],target:':app:Debug',targetVariant:'Debug',targetBuildable:true,targetDebuggable:true,targetInstallable:true,runMode:'run',runModes:[{id:'run',label:'app',action:'run'},...Array.from({length:6},(_,index)=>({id:'debug-'+index,label:'Android debug configuration '+index,action:'debug'}))],busy:false,running:false,status:'Ready'};
   await page.post(state);await page.post({type:'devices',serial:'phone'});
   await page.evaluate('document.getElementById("dev").appendChild(Object.assign(document.createElement("option"),{value:"phone",textContent:"Android device"}));document.getElementById("dev").value="phone"');
   for(const theme of ['dark','light'])for(const width of [240,360,480]){
@@ -347,10 +471,19 @@ test('Device Tools run mode browser matches device picker and icon-only actions'
     for(const id of ['dev','build-target','build-debug-mode']){
       const point=await page.evaluate('(()=>{const r=document.getElementById('+JSON.stringify(id)+').getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()');
       await page.mouse('mousePressed',point.x,point.y);await page.mouse('mouseReleased',point.x,point.y);await page.frames();
-      const actual=await page.evaluate('(()=>{const s=document.getElementById('+JSON.stringify(id)+'),p=getComputedStyle(s,"::picker(select)"),o=getComputedStyle(s.selectedOptions[0]),r=s.getBoundingClientRect(),first=s.options[0].getBoundingClientRect();return{open:s.matches(":open"),appearance:getComputedStyle(s).appearance,popup:Object.fromEntries('+JSON.stringify(properties)+'.map(k=>[k,p[k]])),option:{height:o.minHeight,padding:o.padding,radius:o.borderRadius,background:o.backgroundColor,check:getComputedStyle(s.selectedOptions[0],"::checkmark").content},left:r.left,firstLeft:first.left,inset:parseFloat(p.paddingLeft)+parseFloat(p.borderLeftWidth)}})()');
-      assert.equal(actual.open,true,id);assert.equal(actual.appearance,'base-select',id);if(id!=='build-debug-mode')assert.ok(Math.abs(actual.firstLeft-actual.inset-actual.left)<1,JSON.stringify(actual));styles.push(actual);await page.key('Escape');
+      const actual=await page.evaluate('(()=>{const s=document.getElementById('+JSON.stringify(id)+'),p=getComputedStyle(s,"::picker(select)"),o=getComputedStyle(s.selectedOptions[0]),r=s.getBoundingClientRect(),first=s.options[0].getBoundingClientRect();return{open:s.matches(":open"),appearance:getComputedStyle(s).appearance,popup:Object.fromEntries('+JSON.stringify(properties)+'.map(k=>[k,p[k]])),option:{height:o.minHeight,padding:o.padding,radius:o.borderRadius,background:o.backgroundColor,check:getComputedStyle(s.selectedOptions[0],"::checkmark").content},left:r.left,firstLeft:first.left,firstRight:first.right,inset:parseFloat(p.paddingLeft)+parseFloat(p.borderLeftWidth)}})()');
+      assert.equal(actual.open,true,id);assert.equal(actual.appearance,'base-select',id);if(id==='dev')assert.ok(Math.abs(actual.firstLeft-actual.inset-actual.left)<1,JSON.stringify(actual));
+      if(id==='build-target')await variantPickerGeometry(page);
+      assert.ok(actual.firstLeft>=0&&actual.firstRight<=width,JSON.stringify({width,id,actual}));styles.push(actual);await page.key('Escape');
     }
-    assert.deepEqual(styles[0].popup,styles[1].popup);assert.deepEqual(styles[1].popup,styles[2].popup);assert.deepEqual(styles[0].option,styles[1].option);assert.deepEqual(styles[1].option,styles[2].option);
+    assert.deepEqual(styles[0].popup,styles[1].popup);assert.deepEqual(styles[1].popup,styles[2].popup);
+    const {check:deviceCheck,...deviceOption}=styles[0].option,{check:targetCheck,...targetOption}=styles[1].option,{check:modeCheck,...modeOption}=styles[2].option;
+    assert.deepEqual(deviceOption,targetOption);assert.deepEqual(targetOption,modeOption);
+    assert.equal(targetCheck,'none');assert.equal(deviceCheck,modeCheck);assert.notEqual(deviceCheck,'none');
+    assert.ok(sizes.target.width>0,JSON.stringify({width,sizes}));
+    if(width<=420)assert.ok(sizes.controls.top>=sizes.run.bottom,JSON.stringify({width,sizes}));
+    else assert.ok(sizes.controls.left>=sizes.run.right&&Math.abs(sizes.controls.top-sizes.run.top)<4,JSON.stringify({width,sizes}));
+    for(const box of [sizes.toolbar,sizes.target,sizes.run,sizes.controls])assert.ok(box.left>=0&&box.right<=width&&box.bottom<=720,JSON.stringify({width,box}));
     if(width===360)await page.screenshot('run-mode-'+theme);
   }
   for(const mode of ['dual','jvm','native']){
@@ -371,15 +504,583 @@ test('Device Tools run mode browser matches device picker and icon-only actions'
     await page.post({...state,debugMode:mode,running:true});assert.equal(await page.evaluate('document.getElementById("build-debug-mode").disabled'),true);
     await page.post({...state,debugMode:mode,running:false,status:'Stopped'});assert.equal(await page.evaluate('document.getElementById("build-debug-mode").disabled'),false);
   }
+  // 能力由宿主明确提供，故意与名称后缀相反，防止前端重新依赖targetVariant猜测。
+  await page.post({ ...state, targetVariant: 'Release', targetDebuggable: true });
+  assert.deepEqual(await page.evaluate('["build-debug-mode","build-debug-launch","build-debug-attach"].map(id=>document.getElementById(id).disabled)'), [false,false,false]);
+  await page.post({ ...state, targetVariant: 'Debug', targetDebuggable: false });
+  assert.deepEqual(await page.evaluate('["build-debug-mode","build-debug-launch","build-debug-attach"].map(id=>document.getElementById(id).disabled)'), [true,true,true]);
+  await page.viewport(480);
+  const variants = { ...state, targets: [
+    { id: ':app:CnPhoneDebug', label: 'CnPhoneDebugApp', kind: 'application', buildable: true, debuggable: true, installable: true },
+    { id: ':app:CnPhoneRelease', label: 'CnPhoneReleaseApp', kind: 'application', buildable: true, debuggable: false, installable: false }
+  ], target: ':app:CnPhoneDebug', targetVariant: 'CnPhoneDebug', targetBuildable: true, targetDebuggable: true, targetInstallable: true };
+  await page.post(variants);
+  const targetPoint = await page.evaluate('(()=>{const r=document.getElementById("build-target").getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()');
+  await page.mouse('mousePressed', targetPoint.x, targetPoint.y); await page.mouse('mouseReleased', targetPoint.x, targetPoint.y); await page.frames();
+  assert.equal(await page.evaluate('document.getElementById("build-target").matches(":open")'), true);
+  assert.deepEqual(await page.evaluate('[...document.querySelectorAll("#build-target option")].map(o=>o.textContent)'), ['CnPhoneDebugApp', 'CnPhoneReleaseApp']);
+  await page.screenshot('variants-debug-release-open');
+  const beforeTargetSelection = await page.evaluate('window.__hostMessages.length');
+  assert.equal(await page.evaluate('document.activeElement.id'), 'build-target-search');
+  // 搜索接管初始焦点，首次下键进入首项，再下移到 Release；保持原有精确单消息断言。
+  await page.key('ArrowDown');
+  assert.equal(await page.evaluate('document.activeElement.value'), ':app:CnPhoneDebug');
+  await page.key('ArrowDown'); await page.key('Enter');
+  assert.deepEqual(await page.evaluate('window.__hostMessages.slice(' + beforeTargetSelection + ')'), [{ type: 'buildPanel', action: 'target', value: ':app:CnPhoneRelease' }]);
+  await page.post({ ...variants, target: ':app:CnPhoneRelease', targetVariant: 'CnPhoneRelease', targetDebuggable: false, targetInstallable: false });
+  assert.deepEqual(await page.evaluate('["build-debug-mode","build-debug-launch","build-debug-attach","build-run","build-install","build-build","build-target"].map(id=>document.getElementById(id).disabled)'), [true,true,true,true,true,false,false]);
+  await page.screenshot('variants-release-controls');
+  await page.post({ ...variants, targetInstallable: false });
+  assert.deepEqual(await page.evaluate('["build-debug-mode","build-debug-launch","build-debug-attach","build-run","build-install","build-build"].map(id=>document.getElementById(id).disabled)'), [false,true,false,true,true,false]);
+  await page.post(variants);
+  const debugPoint = await page.evaluate('(()=>{const r=document.getElementById("build-debug-mode").getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()');
+  await page.mouse('mousePressed', debugPoint.x, debugPoint.y); await page.mouse('mouseReleased', debugPoint.x, debugPoint.y); await page.frames();
+  assert.equal(await page.evaluate('document.getElementById("build-debug-mode").matches(":open")'), true);
+  await page.screenshot('variants-debug-modes-open');
+  const beforeDebugSelection = await page.evaluate('window.__hostMessages.length');
+  await page.key('ArrowDown'); await page.key('Enter');
+  assert.deepEqual(await page.evaluate('window.__hostMessages.slice(' + beforeDebugSelection + ')'), [{ type: 'buildPanel', action: 'debugMode', value: 'jvm' }]);
+  for (const phase of [{busy:true}, {running:true}, {stopping:true}]) {
+    await page.post({ ...variants, ...phase, activeAction: 'debugLaunch' });
+    assert.deepEqual(await page.evaluate('["build-debug-mode","build-debug-launch","build-debug-attach"].map(id=>document.getElementById(id).disabled)'), [true,false,true]);
+  }
   await page.post(state);assert.equal(await page.evaluate('document.getElementById("build-run-icon").className'),'codicon codicon-play');
+  assert.deepEqual(await page.evaluate('window.__pageErrors'), []);
 });
 
-// LOGCAT_BROWSER=1 node --test --test-name-pattern="format and build controls" tests/logcat-browser.test.js：生产模板在深浅主题和窄屏验证选择框缩宽1/3、运行按钮26px、完整格式标签、同排18px间距及选择启停。
+/**
+ * 功能点：variants 搜索原生 picker 的文本过滤、键盘隔离和项目生命周期。
+ * 受影响对象：deviceToolsFixture、browserBase、initBuildPanel、动态 input/空提示、完整 select.options、CSS 开合通知和 target 消息。
+ * 复现路径：Node>=22、支持 base-select 的 Edge，加载生产 Device Tools 模板一次；通过 CDP 鼠标打开、文本和输入法输入、原生按下/释放及宿主快照更新。
+ * 测试范围：240/480px 深浅主题截图、popup 外宽/left 对齐父行和输入加三个能力按钮完整命中区，label/id 大小写/trim/中文/特殊字符、无结果/清空、当前项隐藏、Space/keyup/输入法、一次 Escape/外点重开、上下键/原生 Enter 和鼠标选择、同项目刷新及项目/忙碌/空态关闭。
+ * 执行入口：LOGCAT_BROWSER=1 node --test --test-name-pattern="variants search" tests/logcat-browser.test.js；LOGCAT_BROWSER_ARTIFACT_DIR 可指定截图目录。
+ * 预期结果：只隐藏 option，不丢失选项或改值；搜索无宿主消息；关闭清查询；同项目保留输入节点、焦点和查询；仅真实选项提交一条精确 target。
+ * 判据：所有消息、焦点、结构、布局和事件断言通过，页面无异常，截图人工核验完整可读且深浅主题正确；不替代真机验收。
+ */
+// 功能：验证原生变体搜索、父行几何和选择生命周期，不访问生产闭包。
+// 输入：生产页面、多语种显式能力快照和真实鼠标/键盘输入。
+// 输出：过滤、焦点、父行外框、单消息及深浅主题宽窄截图断言。
+// 验证：上述 variants search 浏览器定向入口。
+test('variants search', { skip: !enabled, timeout: 60000 }, async t => {
+  const controller = new AbortController(), deadline = setTimeout(() => controller.abort(new Error('变体搜索浏览器截止')), 45000);
+  t.after(() => clearTimeout(deadline));
+  const page = await browserBase(t, await deviceToolsFixture(), controller.signal);
+  const state = { type: 'buildState', project: 'root', projects: [{ id: 'root', label: 'Project' }, { id: 'other', label: '其他工程' }],
+    targets: [{ id: ':app:CnPhoneDebug', label: '应用 | 中文 Debug', kind: 'application', buildable: true, debuggable: true, installable: true }, { id: ':lib:DemoRelease', label: 'Library | release', kind: 'library', buildable: true, debuggable: false, installable: false }, { id: ':special:[x]+.*', label: '特殊 <&> [x]+.*', kind: 'application', buildable: false, debuggable: false, installable: false }],
+    target: ':app:CnPhoneDebug', targetBuildable: true, targetDebuggable: true, targetInstallable: true, busy: false, status: 'Ready' };
+  await page.post(state);
+  await page.evaluate(`(() => {
+    window.__variantInput = document.getElementById('build-target-search');
+    window.__variantEvents = [];
+    for (const type of ['compositionstart','compositionupdate','compositionend','keyup','change'])
+      window.__variantInput.addEventListener(type, event => window.__variantEvents.push({ type, key: event.key, composing: event.isComposing }));
+  })()`);
+  const baseline = await page.evaluate('window.__hostMessages.length');
+  // 功能：以原生 CDP 鼠标命中元素中心，不调用 DOM click()。
+  // 输入：可见元素的 DOM 选择器，前置条件是生产页面已完成布局。
+  // 输出：实际鼠标按下释放事件和完成后的布局。
+  // 验证：本入口 picker、输入清除按钮、外点、项目和 option 点击路径。
+  async function pointer(selector) {
+    const point = await page.evaluate(`(() => { const r=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,width:r.width,height:r.height} })()`);
+    assert.ok(point.width > 0 && point.height > 0, selector);
+    await page.mouse('mousePressed', point.x, point.y); await page.mouse('mouseReleased', point.x, point.y); await page.frames();
+  }
+  // 功能：读取公开 DOM 的搜索、完整选项和焦点，不访问生产闭包。
+  // 输入：无参数，前置条件是生产构建面板已初始化。
+  // 输出：供断言的展开、文本、节点身份、焦点和可见选项快照。
+  // 验证：本入口每次过滤、开合、快照刷新和提交的结构/状态断言。
+  async function view() {
+    return page.evaluate(`(() => {
+      const s=document.getElementById('build-target'),i=document.getElementById('build-target-search'),e=document.getElementById('build-target-search-empty');
+      return {open:s.matches(':open'),value:s.value,query:i.value,focus:document.activeElement.id,activeValue:document.activeElement.value,
+        sameInput:i===window.__variantInput,disabled:s.disabled,empty:e.hidden,ids:[...s.options].map(o=>o.value),
+        visible:[...s.options].filter(o=>!o.hidden).map(o=>o.value),hiddenLayout:[...s.options].filter(o=>o.hidden).every(o=>o.getClientRects().length===0),
+        nested:i.parentNode.matches('div[data-variant-search]')&&i.parentNode.parentNode===s&&e.parentNode===s&&e.parentNode!==i.parentNode};
+    })()`);
+  }
+  // 功能：用真实鼠标打开 picker 并检查搜索初始焦点。
+  // 输入：无参数，前置条件是变体已关闭且可用。
+  // 输出：展开且搜索获得焦点、清空查询的断言。
+  // 验证：本入口首次打开、Escape/外点后重开和宿主状态恢复路径。
+  async function open() {
+    assert.equal((await view()).open, false);
+    await pointer('#build-target');
+    const actual = await view();
+    assert.equal(actual.open, true); assert.equal(actual.focus, 'build-target-search'); assert.equal(actual.query, ''); assert.equal(actual.sameInput, true);
+  }
+  // 功能：使用原生 Ctrl+A/Backspace 和 CDP 文本输入替换查询。
+  // 输入：查询字符串，前置条件是 picker 已展开且输入可见。
+  // 输出：真实 input 事件和完成过滤后的布局，不直接设置 input.value。
+  // 验证：本入口全部匹配、清空、无结果和项目刷新场景。
+  async function query(text) {
+    await pointer('#build-target-search');
+    await page.key('a', 2); await page.key('Backspace');
+    if (text) await page.type(text);
+  }
+  // 功能：断言指定索引后的完整宿主消息，检测额外或重复动作。
+  // 输入：消息起始索引和期望数组，前置条件是真实交互已经完成。
+  // 输出：精确单次提交或零消息的成功/失败断言。
+  // 验证：本入口所有搜索、Enter、Escape 与原生选项提交路径。
+  async function messagesSince(index, expected = []) {
+    assert.deepEqual(await page.evaluate('window.__hostMessages.slice(' + index + ')'), expected);
+  }
+  for (const theme of ['dark', 'light']) for (const width of [240, 480]) {
+    const light = theme === 'light', bg = light ? '#ffffff' : '#252526', fg = light ? '#202020' : '#cccccc';
+    await page.viewport(width);
+    await page.evaluate(`(() => {
+      document.body.className=${JSON.stringify('vscode-' + theme)};
+      const vars={'menu-background':${JSON.stringify(bg)},'menu-foreground':${JSON.stringify(fg)},'dropdown-background':${JSON.stringify(bg)},'dropdown-foreground':${JSON.stringify(fg)},'input-background':${JSON.stringify(bg)},'input-foreground':${JSON.stringify(fg)},'descriptionForeground':${JSON.stringify(fg)},'focusBorder':'#007acc','menu-border':${JSON.stringify(light ? '#b8b8b8' : '#454545')}};
+      for(const [name,value] of Object.entries(vars))document.body.style.setProperty('--vscode-'+name,value);
+      document.body.style.backgroundColor=${JSON.stringify(bg)};document.body.style.color=${JSON.stringify(fg)};
+    })()`);
+    await open(); await query('  RELEASE  ');
+    await variantPickerGeometry(page);
+    let actual = await view();
+    assert.equal(actual.nested, true); assert.deepEqual(actual.ids, state.targets.map(item => item.id));
+    assert.deepEqual(actual.visible, [state.targets[1].id]); assert.equal(actual.value, state.target); assert.equal(actual.hiddenLayout, true);
+    const geometry = await page.evaluate(`(() => {const i=document.getElementById('build-target-search'),r=i.getBoundingClientRect(),o=[...document.getElementById('build-target').options].find(o=>!o.hidden).getBoundingClientRect(),s=getComputedStyle(i);return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,height:r.height,optionTop:o.top,color:s.color,background:s.backgroundColor,buttons:[...document.querySelectorAll('#build-target .variant-capability-filters>button')].map(button=>{const b=button.getBoundingClientRect();return {left:b.left,right:b.right,width:b.width,height:b.height}})}})()`);
+    assert.ok(geometry.left >= 0 && geometry.right <= width && geometry.top >= 0 && geometry.bottom <= 720, JSON.stringify(geometry));
+    assert.ok(geometry.height >= 28 && geometry.optionTop >= geometry.bottom, JSON.stringify(geometry));
+    assert.equal(geometry.buttons.length, 3);
+    let searchRight = geometry.right;
+    for (const button of geometry.buttons) {
+      assert.equal(button.width, 26); assert.equal(button.height, 26);
+      assert.ok(button.left >= searchRight && button.right <= width, JSON.stringify(geometry)); searchRight = button.right;
+    }
+    assert.equal(geometry.background, light ? 'rgb(255, 255, 255)' : 'rgb(37, 37, 38)');
+    assert.equal(geometry.color, light ? 'rgb(32, 32, 32)' : 'rgb(204, 204, 204)');
+    await page.screenshot('variants-search-' + theme + '-' + width + '-filtered');
+    await query('不存在的变体'); actual = await view();
+    assert.deepEqual(actual.visible, []); assert.equal(actual.empty, false); assert.equal(actual.value, state.target);
+    assert.ok(await page.evaluate('document.getElementById("build-target-search-empty").getBoundingClientRect().height>0'));
+    await page.screenshot('variants-search-' + theme + '-' + width + '-empty');
+    await query(''); actual = await view();
+    assert.deepEqual(actual.visible, state.targets.map(item => item.id)); assert.equal(actual.empty, true);
+    await page.screenshot('variants-search-' + theme + '-' + width + '-cleared');
+    await page.key('Escape'); actual = await view();
+    assert.equal(actual.open, false); assert.equal(actual.focus, 'build-target'); assert.equal(actual.query, '');
+    await messagesSince(baseline);
+  }
+  await open();
+  for (const [text, ids] of [['  :LIB:demorelease ', [state.targets[1].id]], ['中文', [state.targets[0].id]], ['[x]+.*', [state.targets[2].id]], ['<&>', [state.targets[2].id]], [' \t ', state.targets.map(item => item.id)]]) {
+    await query(text); const actual = await view();
+    assert.deepEqual(actual.visible, ids, text); assert.equal(actual.value, state.target); assert.deepEqual(actual.ids, state.targets.map(item => item.id));
+  }
+  await query('Debug'); await page.key(' ');
+  assert.equal((await view()).query, 'Debug ');
+  assert.equal((await view()).focus, 'build-target-search');
+  assert.equal((await view()).open, true);
+  assert.ok(await page.evaluate('window.__variantEvents.some(event=>event.type==="keyup"&&event.key===" ")'));
+  await page.key('Enter'); assert.equal((await view()).open, true); await messagesSince(baseline);
+  await query(''); await page.ime('中文');
+  assert.equal((await view()).query, '中文'); assert.equal((await view()).focus, 'build-target-search');
+  await page.type('中文');
+  assert.ok(await page.evaluate('["compositionstart","compositionupdate","compositionend"].every(type=>window.__variantEvents.some(event=>event.type===type))'));
+  assert.deepEqual((await view()).visible, [state.targets[0].id]);
+  await page.key('Enter'); assert.equal((await view()).open, true); await messagesSince(baseline);
+  // 点击原生 search 清除按钮，验证真实清除默认行为而非直接派发 input。
+  await query('missing');
+  const clearPoint = await page.evaluate('(()=>{const r=document.getElementById("build-target-search").getBoundingClientRect();return{x:r.right-12,y:r.y+r.height/2}})()');
+  await page.mouse('mousePressed', clearPoint.x, clearPoint.y); await page.mouse('mouseReleased', clearPoint.x, clearPoint.y); await page.frames();
+  assert.equal((await view()).query, ''); assert.deepEqual((await view()).visible, state.targets.map(item => item.id));
+  await query('missing'); await page.key('ArrowDown'); await page.key('ArrowUp');
+  assert.equal((await view()).focus, 'build-target-search'); assert.equal((await view()).value, state.target);
+  await page.key('Escape'); assert.equal((await view()).open, false); assert.equal((await view()).focus, 'build-target');
+  await open(); await query('release');
+  await pointer('#build-root-count');
+  assert.equal((await view()).open, false); assert.equal((await view()).query, '');
+  assert.ok(await page.evaluate('window.__variantEvents.some(event=>event.type==="change")'), '真实失焦应产生 input change');
+  await open(); assert.deepEqual((await view()).visible, state.targets.map(item => item.id)); await messagesSince(baseline);
+  await query('release');
+  const refreshed = { ...state, targets: [...state.targets, { id: ':new:Release', label: '新增 release', kind: 'application', buildable: true, debuggable: false, installable: true }] };
+  await page.post(refreshed);
+  let actual = await view();
+  assert.equal(actual.sameInput, true); assert.equal(actual.focus, 'build-target-search'); assert.equal(actual.query, 'release'); assert.equal(actual.open, true);
+  assert.deepEqual(actual.ids, refreshed.targets.map(item => item.id)); assert.deepEqual(actual.visible, [state.targets[1].id, ':new:Release']);
+  const reduced = { ...refreshed, targets: refreshed.targets.filter(item => item.id !== ':special:[x]+.*') };
+  await page.post(reduced); actual = await view();
+  assert.equal(actual.sameInput, true); assert.equal(actual.focus, 'build-target-search'); assert.equal(actual.query, 'release'); assert.equal(actual.open, true);
+  assert.deepEqual(actual.ids, reduced.targets.map(item => item.id)); assert.deepEqual(actual.visible, [state.targets[1].id, ':new:Release']);
+  await page.type(' '); assert.equal((await view()).query, 'release ');
+  await page.key('ArrowUp'); assert.equal((await view()).activeValue, ':new:Release');
+  await page.key('Escape'); actual = await view();
+  assert.equal(actual.open, false); assert.equal(actual.focus, 'build-target'); assert.equal(actual.value, state.target); await messagesSince(baseline);
+  // 搜索 Enter 不提交；方向键进入可见 option 后，原生 Enter 必须只提交目标一次。
+  await open(); await query('release'); await page.key('Enter'); await messagesSince(baseline);
+  await page.key('ArrowDown'); assert.equal((await view()).activeValue, ':lib:DemoRelease');
+  await page.key('Enter');
+  await messagesSince(baseline, [{ type: 'buildPanel', action: 'target', value: ':lib:DemoRelease' }]);
+  assert.equal((await view()).open, false); assert.equal((await view()).value, ':lib:DemoRelease');
+  await page.post(state); await open(); await query('[x]+.*');
+  const beforeMouse = await page.evaluate('window.__hostMessages.length');
+  await pointer('#build-target option:not([hidden])');
+  await messagesSince(beforeMouse, [{ type: 'buildPanel', action: 'target', value: ':special:[x]+.*' }]);
+  assert.equal((await view()).open, false); assert.equal((await view()).value, ':special:[x]+.*');
+  const beforeLifecycle = await page.evaluate('window.__hostMessages.length');
+  for (const change of [{ project: 'other' }, { busy: true }, { stopping: true }, { targets: [], target: '' }]) {
+    await page.post(state); await open(); await query('missing');
+    await page.post({ ...state, ...change }); actual = await view();
+    assert.equal(actual.open, false); assert.equal(actual.query, ''); assert.equal(actual.sameInput, true); assert.equal(actual.empty, true);
+    assert.equal(actual.disabled, !!(change.busy || change.stopping || change.targets));
+    assert.deepEqual(actual.ids, change.targets ? [''] : state.targets.map(item => item.id));
+    await messagesSince(beforeLifecycle);
+  }
+  await page.post(state); await open(); await query('release'); await pointer('#build-root-count');
+  await pointer('#build-project'); await page.key('ArrowDown'); await page.key('Enter');
+  await messagesSince(beforeLifecycle, [{ type: 'buildPanel', action: 'project', value: 'other' }]);
+  actual = await view(); assert.equal(actual.open, false); assert.equal(actual.query, ''); assert.equal(actual.value, state.target);
+  assert.equal(await page.evaluate('window.__hostMessages.filter(message=>message.type==="buildPanel"&&message.action==="sync").length'), 1);
+  assert.deepEqual(await page.evaluate('window.__pageErrors'), []);
+});
+
+/**
+ * 功能点：变体完整任务名加 Owner 首字母大写后缀多行可读，原生 popup 外框严格对齐按钮父行。
+ * 受影响对象：deviceToolsFixture、browserBase、initBuildPanel、build-target-row、原生 picker/search/filter/option/尾图标及 target 消息。
+ * 复现路径：Node>=22、支持 base-select 的 Edge；加载生产页面，投递完整 install/sign2install 连续长任务名加 App 后缀、中文特殊任务名加 Special 后缀的显式能力快照；240/480px 深浅主题真鼠标打开，真实输入并用方向键和 Enter 提交。
+ * 测试范围：外宽和 left 与父行误差各不超过 1px、输入及三个 26px 筛选命中区、完整 label/title/aria、典型标签无空格或竖线且后缀完整、长文字多行无裁剪/ellipsis、尾图标不覆盖、install/sign2install 搜索和原始 id 单消息。
+ * 执行入口：LOGCAT_BROWSER=1 node --test --test-name-pattern="variant full names" tests/logcat-browser.test.js；LOGCAT_BROWSER_ARTIFACT_DIR 指定截图目录。
+ * 预期结果：完整任务名及 Owner 后缀原样保留，不改大小写或删除词语；popup 使用父行外框，搜索和文字完整可读，只有原生 option Enter 提交一条 target。
+ * 判据：真实 DOM/文本行框、计算盒模型、滚动尺寸及精确消息全部符合断言，页面零异常，四组深浅/宽窄截图需人工核验；不以 CSS 字符串或旧测试结果代替本入口。
+ */
+// 功能：验证完整任务名加 Owner 后缀、父行对齐和原生搜索选择构成的单一变体展示契约。
+// 输入：生产 Device Tools 页面与保留原始长 id、完整任务名及 Owner 后缀 label 的明确能力状态。
+// 输出：布局、文字、图标、关键词过滤、单次原始 id 消息及深浅宽窄截图。
+// 验证：上述 variant full names 浏览器入口，对应 build-panel-ui.test.js 同名文本契约。
+test('variant full names', { skip: !enabled, timeout: 60000 }, async t => {
+  const controller = new AbortController(), deadline = setTimeout(() => controller.abort(new Error('完整变体名浏览器截止')), 45000);
+  t.after(() => clearTimeout(deadline));
+  const page = await browserBase(t, await deviceToolsFixture(), controller.signal);
+  const targets = [
+    { id: ':app:installCnPhoneInternationalEnterpriseCustomerAcceptanceContinuousIntegrationRelease', label: 'installCnPhoneInternationalEnterpriseCustomerAcceptanceContinuousIntegrationReleaseApp', kind: 'application', buildable: true, installable: true, debuggable: true },
+    { id: ':app:sign2installCnPhoneInternationalEnterpriseCustomerAcceptanceContinuousIntegrationRelease', label: 'sign2installCnPhoneInternationalEnterpriseCustomerAcceptanceContinuousIntegrationReleaseApp', kind: 'application', buildable: true, installable: true, debuggable: false },
+    { id: ':special:中文<&>[x]+.*', label: '特殊中文<&>[x]+.*DebugSpecial', kind: 'library', buildable: true, installable: false, debuggable: false },
+  ];
+  const state = { type: 'buildState', project: 'root', projects: [{ id: 'root', label: 'Project' }], targets,
+    target: targets[2].id, targetBuildable: true, targetInstallable: false, targetDebuggable: false, busy: false, status: 'Ready' };
+  await page.post(state);
+  // 功能：以可见元素真实边界中心发送原生鼠标事件，不直接 click 或 showPicker。
+  // 输入：生产 DOM 选择器；前置条件是元素可见且位于当前视口。
+  // 输出：鼠标按下、释放与已完成的布局；空命中区或越界直接失败。
+  // 验证：本入口每次打开 popup 与关键词输入的真实命中路径。
+  async function pointer(selector) {
+    const point = await page.evaluate(`(() => {const r=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2,width:r.width,height:r.height,viewport:innerWidth}})()`);
+    assert.ok(point.width > 0 && point.height > 0 && point.x >= 0 && point.x <= point.viewport && point.y >= 0 && point.y <= 720, JSON.stringify({ selector, point }));
+    await page.mouse('mousePressed', point.x, point.y); await page.mouse('mouseReleased', point.x, point.y); await page.frames();
+  }
+  // 功能：通过原生输入替换查询并断言生产过滤结果，不改写 input.value。
+  // 输入：关键词及对应记录下标；前置条件是 picker 已展开。
+  // 输出：可见原始 id、完整选项保留和选值不变的断言。
+  // 验证：本入口 install、sign2install 和清空查询路径。
+  async function query(text, indices) {
+    await pointer('#build-target-search'); await page.key('a', 2); await page.key('Backspace');
+    if (text) await page.type(text);
+    const actual = await page.evaluate(`(() => {const s=document.getElementById('build-target');return {open:s.matches(':open'),focus:document.activeElement.id,query:document.getElementById('build-target-search').value,value:s.value,ids:[...s.options].map(o=>o.value),visible:[...s.options].filter(o=>!o.hidden).map(o=>o.value)}})()`);
+    assert.equal(actual.open, true); assert.equal(actual.focus, 'build-target-search'); assert.equal(actual.query, text);
+    assert.equal(actual.value, state.target); assert.deepEqual(actual.ids, targets.map(item => item.id));
+    assert.deepEqual(actual.visible, indices.map(index => targets[index].id));
+  }
+  // 功能：读取标签真实文本行框和尾图标，证明长名字完整换行而非溢出或遮盖。
+  // 输入：已展开的生产 picker；前置条件是全部选项未被过滤。
+  // 输出：逐条 label/title/aria、滚动尺寸、多行行框与图标边界的断言。
+  // 验证：本入口 240/480px 深浅主题四组完整名字布局。
+  async function fullLabels() {
+    const options = await page.evaluate(`(() => {
+      const box=element=>{const r=element.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height}};
+      return [...document.getElementById('build-target').options].map(option=>{
+        const label=option.querySelector('.variant-option-label'),badges=option.querySelector('.variant-option-capabilities'),range=document.createRange(),style=getComputedStyle(label);
+        range.selectNodeContents(label);
+        return {id:option.value,text:option.textContent,title:option.title,aria:option.getAttribute('aria-label'),option:box(option),label:{...box(label),text:label.textContent,children:label.children.length,clientWidth:label.clientWidth,scrollWidth:label.scrollWidth,clientHeight:label.clientHeight,scrollHeight:label.scrollHeight,whiteSpace:style.whiteSpace,textOverflow:style.textOverflow},
+          lines:[...range.getClientRects()].map(r=>({left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height})),badges:box(badges),
+          icons:[...badges.children].map(icon=>({name:icon.className,...box(icon)}))};
+      });
+    })()`);
+    assert.equal(options.length, targets.length);
+    const expectedIcons = [['debug', 'cloud-download', 'tools'], ['cloud-download', 'tools'], ['tools']];
+    for (const [index, actual] of options.entries()) {
+      const expected = targets[index], label = actual.label, evidence = JSON.stringify(actual);
+      assert.equal(actual.id, expected.id); assert.equal(actual.text, expected.label); assert.equal(label.text, expected.label);
+      assert.doesNotMatch(label.text, /[\s|]/, '完整任务名与 Owner 后缀之间不得含空格或竖线');
+      assert.ok(label.text.endsWith(index < 2 ? 'App' : 'Special'), 'Owner 首字母大写后缀必须完整保留');
+      assert.equal(label.children, 0, '中文特殊字符仅作为文字');
+      assert.ok(actual.title.startsWith(expected.label), evidence); assert.equal(actual.aria, actual.title);
+      assert.ok(label.width > 0 && label.height > 0, evidence);
+      assert.ok(label.scrollWidth <= label.clientWidth + 1, evidence); assert.ok(label.scrollHeight <= label.clientHeight + 1, evidence);
+      assert.notEqual(label.textOverflow, 'ellipsis', evidence); assert.notEqual(label.whiteSpace, 'nowrap', evidence);
+      if (index < 2) assert.ok(new Set(actual.lines.map(line => line.top)).size > 1, '连续长名字必须实际多行：' + evidence);
+      assert.ok(actual.lines.length > 0, evidence);
+      for (const line of actual.lines) {
+        assert.ok(line.left >= label.left - 1 && line.right <= label.right + 1 && line.top >= label.top - 1 && line.bottom <= label.bottom + 1, '每一文字行均完整位于 label 内：' + evidence);
+        assert.ok(line.right <= actual.badges.left + 1, '文字行不能进入尾图标槽：' + evidence);
+      }
+      assert.ok(label.left >= actual.option.left && label.right <= actual.badges.left && actual.badges.right <= actual.option.right, evidence);
+      assert.deepEqual(actual.icons.map(icon => icon.name), expectedIcons[index].map(name => 'codicon codicon-' + name));
+      let right = actual.badges.left;
+      for (const icon of actual.icons) {
+        assert.equal(icon.width, 16); assert.equal(icon.height, 16);
+        assert.ok(icon.left >= right && icon.top >= actual.option.top && icon.bottom <= actual.option.bottom && icon.right <= actual.badges.right, evidence);
+        right = icon.right;
+      }
+    }
+  }
+  const baseline = await page.evaluate('window.__hostMessages.length');
+  for (const theme of ['dark', 'light']) for (const width of [240, 480]) {
+    const light = theme === 'light', bg = light ? '#ffffff' : '#252526', fg = light ? '#202020' : '#cccccc';
+    await page.viewport(width);
+    await page.evaluate(`(() => {document.body.className=${JSON.stringify('vscode-' + theme)};
+      for(const [key,value] of Object.entries({'menu-background':${JSON.stringify(bg)},'menu-foreground':${JSON.stringify(fg)},'dropdown-background':${JSON.stringify(bg)},'dropdown-foreground':${JSON.stringify(fg)},'input-background':${JSON.stringify(bg)},'input-foreground':${JSON.stringify(fg)},'descriptionForeground':${JSON.stringify(fg)},'menu-border':${JSON.stringify(light ? '#b8b8b8' : '#454545')}}))document.body.style.setProperty('--vscode-'+key,value);
+      document.body.style.backgroundColor=${JSON.stringify(bg)};document.body.style.color=${JSON.stringify(fg)};})()`);
+    await pointer('#build-target');
+    assert.equal(await page.evaluate('document.activeElement.id'), 'build-target-search');
+    const geometry = await variantPickerGeometry(page);
+    const controls = await page.evaluate(`(() => {const box=e=>{const r=e.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height}};
+      const input=document.getElementById('build-target-search');return {input:{...box(input),color:getComputedStyle(input).color,background:getComputedStyle(input).backgroundColor},buttons:[...document.querySelectorAll('#build-target .variant-capability-filters>button')].map(button=>({...box(button),icon:box(button.firstElementChild)}))}})()`);
+    assert.ok(controls.input.width > 0 && controls.input.height >= 26, JSON.stringify(controls));
+    assert.equal(controls.input.color, light ? 'rgb(32, 32, 32)' : 'rgb(204, 204, 204)');
+    assert.equal(controls.input.background, light ? 'rgb(255, 255, 255)' : 'rgb(37, 37, 38)');
+    assert.equal(controls.buttons.length, 3);
+    let right = controls.input.right;
+    for (const button of controls.buttons) {
+      assert.equal(button.width, 26); assert.equal(button.height, 26);
+      assert.ok(button.left >= right && button.left >= geometry.search.left && button.right <= geometry.search.right && button.top >= geometry.search.top && button.bottom <= geometry.search.bottom, JSON.stringify({ geometry, controls }));
+      assert.equal(button.icon.width, 16); assert.equal(button.icon.height, 16);
+      assert.ok(button.icon.left >= button.left && button.icon.right <= button.right && button.icon.top >= button.top && button.icon.bottom <= button.bottom, JSON.stringify(button));
+      right = button.right;
+    }
+    assert.ok(controls.input.left >= geometry.search.left && controls.input.right <= geometry.search.right && controls.input.top >= geometry.search.top && controls.input.bottom <= geometry.search.bottom, JSON.stringify({ geometry, controls }));
+    assert.ok(geometry.popup.left >= 0 && geometry.popup.right <= width && geometry.search.top >= 0 && geometry.search.bottom <= 720, JSON.stringify(geometry));
+    await fullLabels();
+    await page.screenshot('variant-full-names-' + theme + '-' + width + '-all');
+    await query('install', [0, 1]); await variantPickerGeometry(page);
+    await query('sign2install', [1]); await variantPickerGeometry(page);
+    await page.screenshot('variant-full-names-' + theme + '-' + width + '-sign2install');
+    assert.deepEqual(await page.evaluate('window.__hostMessages.slice(' + baseline + ')'), []);
+    await page.key('Escape');
+    assert.equal(await page.evaluate('document.getElementById("build-target").matches(":open")'), false);
+  }
+  await pointer('#build-target'); await query('sign2install', [1]);
+  await page.key('Enter');
+  assert.deepEqual(await page.evaluate('window.__hostMessages.slice(' + baseline + ')'), [], '输入框 Enter 不选择');
+  await page.key('ArrowDown');
+  assert.equal(await page.evaluate('document.activeElement.value'), targets[1].id);
+  await page.key('Enter');
+  assert.deepEqual(await page.evaluate('window.__hostMessages.slice(' + baseline + ')'), [{ type: 'buildPanel', action: 'target', value: targets[1].id }]);
+  assert.equal(await page.evaluate('document.getElementById("build-target").value'), targets[1].id);
+  assert.equal(await page.evaluate('document.getElementById("build-target").matches(":open")'), false);
+  assert.equal(await page.evaluate('document.querySelector("#build-target selectedcontent").textContent'), targets[1].label);
+  assert.equal(await page.evaluate('window.__hostMessages.filter(message=>message.type==="buildPanel"&&message.action==="sync").length'), 1);
+  assert.deepEqual(await page.evaluate('window.__pageErrors'), []);
+});
+
+/**
+ * 功能点：真实原生变体能力尾图标、AND 筛选和独立 Build 交互。
+ * 受影响对象：生产 Device Tools 模板、build-panel.js/css、dropdowns.css、原生 selectedcontent、双 Build、Run 和调试控件。
+ * 复现路径：Node>=22、支持 base-select 的 Edge；加载生产页面一次，投递四能力组合、库冲突和缺失能力，使用 CDP 真鼠标/键盘与宿主快照。
+ * 测试范围：240/480px 深浅主题截图、popup 外宽/left 对齐父行、标签和尾图标分离、仅支持才显示、无前置槽/勾选、克隆不显示图标、AND 加文本、Space/Enter 完整按下释放、Tab/Escape、空结果、生命周期和无设备构建。
+ * 执行入口：LOGCAT_BROWSER=1 node --test --test-name-pattern="variant capabilities" tests/logcat-browser.test.js；LOGCAT_BROWSER_ARTIFACT_DIR 指定截图目录。
+ * 预期结果：筛选不改值不发 target，按钮命中区不缩小；同项目保留筛选，关闭/项目变化/忙碌重置；库只允许 Build，两个 Build 禁用同步且真鼠标仅单发 build。
+ * 判据：精确消息、能力矩阵、原生焦点、几何、计算样式均通过，页面无异常；截图需人工核对，不代表真机验证。
+ */
+// 功能：验证原生尾图标、筛选、父行对齐及双 Build 行为。
+// 输入：生产页面、显式能力矩阵与原生鼠标键盘事件。
+// 输出：能力和几何断言、精确消息及深浅宽窄截图。
+// 验证：上述 variant capabilities 浏览器定向入口。
+test('variant capabilities', { skip: !enabled, timeout: 60000 }, async t => {
+  const controller = new AbortController(), deadline = setTimeout(() => controller.abort(new Error('变体能力浏览器截止')), 45000);
+  t.after(() => clearTimeout(deadline));
+  const page = await browserBase(t, await deviceToolsFixture(), controller.signal);
+  const targets = [
+    { id: ':app:BothRelease', label: '应用 | Both Release', kind: 'application', buildable: true, debuggable: true, installable: true },
+    { id: ':app:DebugOnly', label: '应用 | Debug only', kind: 'application', buildable: true, debuggable: true, installable: false },
+    { id: ':app:InstallOnly', label: '应用 | Install only', kind: 'application', buildable: true, debuggable: false, installable: true },
+    { id: ':app:NeitherDebug', label: '应用 | Neither Debug', kind: 'application', buildable: true, debuggable: false, installable: false },
+    { id: ':lib:RawDebug', label: '库 | Raw Debug', kind: 'library', buildable: true, debuggable: true, installable: true },
+    { id: ':app:None', label: '应用 | None', kind: 'application', buildable: false, debuggable: false, installable: false },
+    { id: ':app:MissingDebug', label: '应用 | Missing Debug', kind: 'application' },
+    { id: ':app:Truthy', label: '应用 | 非布尔', kind: 'application', buildable: 'true', debuggable: 1, installable: 'true' },
+    { id: ':app:NoBuild', label: '应用 | No Build', kind: 'application', buildable: false, debuggable: true, installable: true },
+  ];
+  const state = { type: 'buildState', project: 'root', projects: [{ id: 'root', label: 'Project' }, { id: 'other', label: '其他工程' }], targets,
+    target: targets[0].id, targetBuildable: true, targetDebuggable: true, targetInstallable: true, busy: false, status: 'Ready' };
+  const keys = ['debuggable', 'installable', 'buildable'];
+  const buttonIds = keys.map(key => 'build-target-filter-' + key);
+  await page.post(state);
+  await page.evaluate(`(() => {
+    window.__capInput=document.getElementById('build-target-search');
+    window.__capButtons=${JSON.stringify(buttonIds)}.map(id=>document.getElementById(id));window.__capEvents=[];
+    for(const button of window.__capButtons)for(const type of ['keydown','keyup','click'])button.addEventListener(type,event=>window.__capEvents.push({id:button.id,type,key:event.key,prevented:event.defaultPrevented,pressed:button.getAttribute('aria-pressed')}));
+  })()`);
+  // 功能：从可见控件的真实边界发出 CDP 鼠标按下释放，不调用 DOM click。
+  // 输入：公开 DOM 选择器，前置条件是控件处于可见页面或原生 picker 内。
+  // 输出：实际鼠标事件与布局，零面积或越界直接失败。
+  // 验证：本入口筛选按钮、原生 picker、双 Build 及禁用点击路径。
+  async function pointer(selector) {
+    const point = await page.evaluate(`(() => {const r=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,width:r.width,height:r.height,viewport:innerWidth}})()`);
+    assert.ok(point.width > 0 && point.height > 0 && point.x >= 0 && point.x <= point.viewport && point.y <= 720, JSON.stringify({ selector, point }));
+    await page.mouse('mousePressed', point.x, point.y); await page.mouse('mouseReleased', point.x, point.y); await page.frames();
+  }
+  // 功能：读取生产 DOM 中的选择、过滤、按钮状态和焦点，不读取闭包或重算能力。
+  // 输入：已初始化的原生 picker 与宿主消息数组。
+  // 输出：可见选项、节点身份、空态、展开、焦点和 aria-pressed 快照。
+  // 验证：本入口默认、AND、文本、键盘、宿主快照和重置全部断言。
+  async function view() {
+    return page.evaluate(`(() => {const s=document.getElementById('build-target'),i=document.getElementById('build-target-search');return {
+      open:s.matches(':open'),value:s.value,query:i.value,focus:document.activeElement.id,sameInput:i===window.__capInput,
+      pressed:window.__capButtons.map(button=>button.getAttribute('aria-pressed')),sameButtons:window.__capButtons.every(button=>document.getElementById(button.id)===button),
+      visible:[...s.options].filter(option=>!option.hidden).map(option=>option.value),ids:[...s.options].map(option=>option.value),empty:document.getElementById('build-target-search-empty').hidden,
+      hiddenLayout:[...s.options].filter(option=>option.hidden).every(option=>option.getClientRects().length===0)} })()`);
+  }
+  // 功能：以原生鼠标打开变体并检查默认无过滤。
+  // 输入：已关闭可用的变体 select，当前宿主仍为完整能力矩阵。
+  // 输出：打开并聚焦搜索的 picker，三个按钮全部未按下。
+  // 验证：本入口主题布局、键盘和生命周期的每次重开。
+  async function open() {
+    assert.equal((await view()).open, false); await pointer('#build-target');
+    const actual = await view(); assert.equal(actual.open, true); assert.equal(actual.focus, 'build-target-search');
+    assert.equal(actual.query, ''); assert.deepEqual(actual.pressed, ['false','false','false']);
+    assert.deepEqual(actual.visible, targets.map(item => item.id));
+  }
+  // 功能：以真实键盘替换关键词，不直接修改 input.value。
+  // 输入：关键词，前置条件是 picker 已展开。
+  // 输出：CDP 文本输入触发的过滤结果。
+  // 验证：本入口能力与 label/id 大小写及 trim 交集、无结果和快照保留。
+  async function query(text) {
+    await pointer('#build-target-search'); await page.key('a', 2); await page.key('Backspace');
+    if (text) await page.type(text);
+  }
+  const baseline = await page.evaluate('window.__hostMessages.length');
+  for (const theme of ['dark','light']) for (const width of [240,480]) {
+    const light = theme === 'light', bg = light ? '#ffffff' : '#252526', fg = light ? '#202020' : '#cccccc';
+    await page.viewport(width);
+    await page.evaluate(`(() => {document.body.className=${JSON.stringify('vscode-' + theme)};
+      for(const [key,value] of Object.entries({'menu-background':${JSON.stringify(bg)},'menu-foreground':${JSON.stringify(fg)},'dropdown-background':${JSON.stringify(bg)},'dropdown-foreground':${JSON.stringify(fg)},'input-background':${JSON.stringify(bg)},'input-foreground':${JSON.stringify(fg)},'descriptionForeground':${JSON.stringify(fg)},'focusBorder':'#007acc','menu-border':${JSON.stringify(light ? '#b8b8b8' : '#454545')}}))document.body.style.setProperty('--vscode-'+key,value);
+      document.body.style.backgroundColor=${JSON.stringify(bg)};document.body.style.color=${JSON.stringify(fg)};})()`);
+    const closed = await page.evaluate(`(() => {const box=e=>{const r=e.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height}};
+      const selected=document.querySelector('#build-target selectedcontent');return {overflow:document.documentElement.scrollWidth>innerWidth,
+      controls:['build-target','build-target-build','build-run','build-debug-mode','build-debug-launch','build-debug-attach'].map(id=>({id,...box(document.getElementById(id))})),
+      text:selected.textContent,icons:[...selected.querySelectorAll('.variant-option-capabilities')].map(e=>({display:getComputedStyle(e).display,height:e.getBoundingClientRect().height})),visibleIcons:[...selected.querySelectorAll('.codicon')].filter(e=>e.getClientRects().length>0).length}})()`);
+    assert.equal(closed.overflow, false); assert.equal(closed.text, targets[0].label); assert.equal(closed.icons.length, 1); assert.equal(closed.visibleIcons, 0);
+    for (const icon of closed.icons) { assert.equal(icon.display, 'none'); assert.equal(icon.height, 0); }
+    for (const box of closed.controls) {
+      assert.ok(box.left >= 0 && box.right <= width && box.width > 0 && box.bottom <= 720, JSON.stringify({width,box}));
+      if (box.id !== 'build-target' && box.id !== 'build-debug-mode') { assert.equal(box.width, 26); assert.equal(box.height, 26); }
+    }
+    const [target, build, run, mode] = closed.controls;
+    assert.ok(target.right <= build.left && build.right <= run.left, 'Build 位于 Run 左侧且不重叠');
+    if(width===240)assert.ok(mode.top>=run.bottom,'窄屏调试组换行但不缩小按钮');
+    else assert.ok(mode.left>=run.right&&Math.abs(mode.top-run.top)<4,'宽屏保留同排分组');
+    await page.screenshot('variant-capabilities-' + theme + '-' + width + '-closed');
+    await open();
+    await variantPickerGeometry(page);
+    const geometry = await page.evaluate(`(() => {const box=e=>{const r=e.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height}};
+      const input=document.getElementById('build-target-search'),s=document.getElementById('build-target');return {
+      input:{...box(input),font:getComputedStyle(input).fontSize,color:getComputedStyle(input).color,background:getComputedStyle(input).backgroundColor},
+      buttons:window.__capButtons.map(button=>({id:button.id,...box(button),icon:button.firstElementChild.className,font:getComputedStyle(button.firstElementChild).fontSize})),
+      options:[...s.options].map(option=>({text:option.textContent,label:box(option.querySelector('.variant-option-label')),badges:box(option.querySelector('.variant-option-capabilities')),
+        children:[...option.children].map(child=>child.className),icons:[...option.querySelectorAll('.variant-option-capabilities .codicon')].map(icon=>({name:icon.className,...box(icon),font:getComputedStyle(icon).fontSize})),
+        before:getComputedStyle(option,'::before').content,beforeDisplay:getComputedStyle(option,'::before').display,check:getComputedStyle(option,'::checkmark').content,checkDisplay:getComputedStyle(option,'::checkmark').display})),
+      other:['dev','build-project','build-debug-mode'].map(id=>{const option=document.getElementById(id).options[0];return {before:getComputedStyle(option,'::before').content,check:getComputedStyle(option,'::checkmark').content}})} })()`);
+    assert.ok(geometry.input.width>40&&geometry.input.height>=28,JSON.stringify(geometry)); assert.equal(geometry.input.font,'13px');
+    assert.equal(geometry.input.color,light?'rgb(32, 32, 32)':'rgb(204, 204, 204)'); assert.equal(geometry.input.background,light?'rgb(255, 255, 255)':'rgb(37, 37, 38)');
+    let right = geometry.input.right;
+    for(const [index,button] of geometry.buttons.entries()) {
+      assert.equal(button.id,buttonIds[index]); assert.equal(button.icon,['codicon codicon-debug','codicon codicon-cloud-download','codicon codicon-tools'][index]);
+      assert.equal(button.width,26); assert.equal(button.height,26); assert.equal(button.font,'16px');
+      assert.ok(button.left>=right&&button.right<=width&&button.top>=0&&button.bottom<=720,JSON.stringify(button)); right=button.right;
+    }
+    const expected = [['debug','cloud-download','tools'],['debug','tools'],['cloud-download','tools'],['tools'],['tools'],[],[],[],['debug','cloud-download']];
+    for(const [index,option] of geometry.options.entries()) {
+      assert.equal(option.text,targets[index].label); assert.deepEqual(option.children,['variant-option-label','variant-option-capabilities']);
+      assert.deepEqual(option.icons.map(icon=>icon.name),expected[index].map(icon=>'codicon codicon-'+icon));
+      assert.equal(option.before,'none'); assert.equal(option.check,'none'); assert.equal(option.beforeDisplay,'none'); assert.equal(option.checkDisplay,'none');
+      assert.ok(option.label.width>0&&option.label.left>=0&&option.label.right<=option.badges.left&&option.badges.right<=width,JSON.stringify(option));
+      let iconRight=option.badges.left;
+      for(const icon of option.icons) { assert.equal(icon.width,16); assert.equal(icon.font,'16px'); assert.ok(icon.left>=iconRight); iconRight=icon.right; }
+    }
+    for(const other of geometry.other) { assert.notEqual(other.before,'none'); assert.notEqual(other.check,'none'); }
+    await page.screenshot('variant-capabilities-' + theme + '-' + width + '-open');
+    await pointer('#' + buttonIds[0]); await pointer('#' + buttonIds[1]); await pointer('#' + buttonIds[2]); await query(' RELEASE ');
+    assert.deepEqual((await view()).visible,[targets[0].id]); assert.equal((await view()).hiddenLayout,true);
+    await query('missing'); assert.deepEqual((await view()).visible,[]); assert.equal((await view()).empty,false);
+    await page.screenshot('variant-capabilities-' + theme + '-' + width + '-empty');
+    await page.key('Escape'); assert.equal((await view()).open,false); assert.equal((await view()).value,state.target);
+    assert.deepEqual(await page.evaluate('window.__hostMessages.slice(' + baseline + ')'),[]);
+  }
+  await open();
+  for(const [mask,indices] of [[1,[0,1,8]],[3,[0,8]],[2,[0,2,8]],[6,[0,2]],[7,[0]],[5,[0,1]],[4,[0,1,2,3,4]],[0,[0,1,2,3,4,5,6,7,8]]]) {
+    for(let index=0;index<keys.length;index++)if(((await view()).pressed[index]==='true')!==!!(mask&(1<<index)))await pointer('#'+buttonIds[index]);
+    const actual=await view();assert.deepEqual(actual.visible,indices.map(index=>targets[index].id));assert.equal(actual.value,state.target);assert.equal(actual.open,true);
+  }
+  await pointer('#'+buttonIds[0]); await query(' :APP:DEBUGONLY '); assert.deepEqual((await view()).visible,[targets[1].id]);
+  await query(''); await pointer('#'+buttonIds[0]);
+  await pointer('#build-target-search');
+  for(const id of buttonIds) { await page.key('Tab'); assert.equal((await view()).focus,id); }
+  await page.key('Tab',8); await page.key('Tab',8); assert.equal((await view()).focus,buttonIds[0]);
+  for(const key of [' ','Enter']) {
+    const before=await page.evaluate('window.__capEvents.length'); await page.key(key);
+    let actual=await view(); assert.deepEqual(actual.pressed,['true','false','false']);assert.equal(actual.open,true);assert.equal(actual.value,state.target);
+    assert.deepEqual(await page.evaluate('window.__capEvents.slice('+before+').map(({type,key,prevented,pressed})=>({type,key,prevented,pressed}))'),[
+      {type:'keydown',key,prevented:true,pressed:'true'},{type:'keyup',key,prevented:true,pressed:'true'},
+    ]);
+    await page.key(key); assert.deepEqual((await view()).pressed,['false','false','false']);
+  }
+  await page.key('Enter'); await query('only');
+  const refreshed={...state,targets:[...targets,{id:':new:Only',label:'新增 only',kind:'application',buildable:true,debuggable:true,installable:false}]};
+  await page.post(refreshed);
+  let actual=await view();assert.equal(actual.open,true);assert.equal(actual.sameInput,true);assert.equal(actual.sameButtons,true);assert.equal(actual.focus,'build-target-search');assert.equal(actual.query,'only');assert.deepEqual(actual.pressed,['true','false','false']);assert.deepEqual(actual.visible,[targets[1].id,':new:Only']);
+  await page.key('Tab'); await page.key('Escape'); actual=await view();assert.equal(actual.open,false);assert.equal(actual.focus,'build-target');assert.equal(actual.query,'');assert.deepEqual(actual.pressed,['false','false','false']);
+  for(const change of [{project:'other'},{project:undefined,projects:[],targets:[],target:''},{busy:true},{stopping:true},{targets:[],target:''}]) {
+    await page.post(state);await open();await pointer('#'+buttonIds[0]);await query('missing');await page.post({...state,...change});
+    actual=await view();assert.equal(actual.open,false);assert.equal(actual.query,'');assert.deepEqual(actual.pressed,['false','false','false']);assert.equal(actual.empty,true);assert.equal(actual.sameInput,true);assert.equal(actual.sameButtons,true);
+  }
+  assert.deepEqual(await page.evaluate('window.__hostMessages.slice('+baseline+')'),[]);
+  await page.post(state);await open();await pointer('#'+buttonIds[2]);await query('buildable');
+  assert.deepEqual((await view()).visible,[],'关键词不匹配能力提示或图标');
+  await pointer('#build-project');actual=await view();assert.equal(actual.open,false);assert.equal(actual.query,'');assert.deepEqual(actual.pressed,['false','false','false']);
+  await page.key('Escape');await open();await pointer('#'+buttonIds[0]);await query('missing');
+  await pointer('#build-root-count');actual=await view();assert.equal(actual.open,false);assert.equal(actual.query,'');assert.deepEqual(actual.pressed,['false','false','false']);
+  await open();assert.deepEqual((await view()).visible,targets.map(item=>item.id));await page.key('Escape');
+  assert.deepEqual(await page.evaluate('window.__hostMessages.slice('+baseline+')'),[]);
+  await page.post({type:'devices',serial:'phone'});
+  for(const [index,expected] of [[0,[false,false,false,false,false,false]],[1,[false,false,true,true,false,true]],[2,[false,true,true,false,true,false]],[3,[false,true,true,true,true,true]],[4,[false,true,true,true,true,true]],[5,[true,true,true,true,true,true]],[6,[true,true,true,true,true,true]],[8,[true,false,false,false,false,false]]]) {
+    const item=targets[index],library=item.kind==='library';
+    await page.post({...state,target:item.id,targetBuildable:item.buildable,targetDebuggable:library?false:item.debuggable,targetInstallable:library?false:item.installable});
+    assert.deepEqual(await page.evaluate('["build-build","build-debug-mode","build-debug-launch","build-run","build-debug-attach","build-install"].map(id=>document.getElementById(id).disabled)'),expected,item.id);
+    assert.equal(await page.evaluate('document.getElementById("build-target-build").disabled===document.getElementById("build-build").disabled'),true);
+  }
+  await page.post({type:'devices',serial:''});
+  const libraryState={...state,target:targets[4].id,targetBuildable:true,targetDebuggable:false,targetInstallable:false};
+  await page.post(libraryState);
+  assert.deepEqual(await page.evaluate('["build-run","build-debug-mode","build-debug-launch","build-debug-attach","build-install"].map(id=>document.getElementById(id).disabled)'),[true,true,true,true,true]);
+  for(const id of ['build-target-build','build-build']) {
+    const before=await page.evaluate('window.__hostMessages.length');await pointer('#'+id);
+    assert.deepEqual(await page.evaluate('window.__hostMessages.slice('+before+')'),[{type:'buildPanel',action:'build'}]);
+  }
+  for(const change of [{busy:true,activeAction:'build'},{stopping:true},{targetBuildable:false},{targetBuildable:undefined}]) {
+    await page.post({...libraryState,...change});
+    assert.deepEqual(await page.evaluate('["build-target-build","build-build","build-run"].map(id=>document.getElementById(id).disabled)'),[true,true,true]);
+    const before=await page.evaluate('window.__hostMessages.length');
+    for(const id of ['build-target-build','build-build','build-run'])await pointer('#'+id);
+    assert.deepEqual(await page.evaluate('window.__hostMessages.slice('+before+')'),[],'禁用双 Build 和 Run 不发送 build/run/stop');
+  }
+  await page.post(libraryState);assert.deepEqual(await page.evaluate('["build-target-build","build-build"].map(id=>document.getElementById(id).disabled)'),[false,false]);
+  assert.equal(await page.evaluate('window.__hostMessages.filter(message=>message.action==="sync").length'),1);
+  assert.deepEqual(await page.evaluate('window.__pageErrors'),[]);
+});
+
+/**
+ * 功能点：Logcat 格式和运行组在窄屏换行后仍完整可读并共享宿主能力。
+ * 受影响对象：生产 Logcat 模板、main.css、dropdowns.css、格式标签、设备选择、运行组、过滤框及计数。
+ * 复现路径：启用 Edge 浏览器夹具，投递显式能力，切换 Standard/Compact、深浅主题及 240/283/800/1440px 宽度。
+ * 测试范围：格式文字完整、26px Run、同排分隔或异排无重叠、过滤计数对齐、选择单次消息、忙碌与失败恢复。
+ * 执行入口：LOGCAT_BROWSER=1 node --test --test-name-pattern="format and build controls" tests/logcat-browser.test.js。
+ * 预期结果：各控件完整进入视口，换行不缩小点击区域，不减少格式或运行模式语义。
+ * 判据：几何、文本、能力、动作与页面无异常断言全部通过；截图供人工核对。
+ */
 test('Logcat format and build controls stay readable and share host state', { skip: !enabled, timeout: 60000 }, async t => {
   const controller = new AbortController(), deadline = setTimeout(() => controller.abort(new Error('Build controls browser deadline')), 45000);
   t.after(() => clearTimeout(deadline));
   const page = await browser(t, await fixture(), controller.signal);
-  const state = { type: 'buildState', projects: [{ id: 'root', label: 'Gradle root' }], project: 'root', targets: [{ id: ':app:Debug', label: 'app | Debug' }, { id: ':app:Release', label: 'app | Release' }], target: ':app:Debug', runMode: 'run', runModes: [{ id: 'run', label: 'app | Debug', action: 'run' }, { id: 'debug-0', label: 'Android: Native debug', action: 'debug' }], busy: false, running: false, status: 'Ready' };
+  const state = { type: 'buildState', projects: [{ id: 'root', label: 'Gradle root' }], project: 'root', targets: [{ id: ':app:Debug', label: 'app | Debug', kind: 'application', buildable: true, debuggable: true, installable: true }, { id: ':app:Release', label: 'app | Release', kind: 'application', buildable: true, debuggable: false, installable: true }], target: ':app:Debug', targetBuildable: true, targetDebuggable: true, targetInstallable: true, runMode: 'run', runModes: [{ id: 'run', label: 'app | Debug', action: 'run' }, { id: 'debug-0', label: 'Android: Native debug', action: 'debug' }], busy: false, running: false, status: 'Ready' };
   await page.post(state);
   await page.post({ type: 'devices', list: [{ serial: 'phone', model: 'T951K API 35 long device name', state: 'device' }], serial: 'phone' });
   assert.equal(await page.evaluate('window.__hostMessages.filter(m=>m.type==="buildPanel"&&m.action==="sync").length'), 1);
@@ -410,8 +1111,15 @@ test('Logcat format and build controls stay readable and share host state', { sk
       assert.ok(Math.abs(mode.width / 218 - 2 / 3) < .005, JSON.stringify(layout));
     }
     assert.ok(group.top >= device.bottom || group.left >= device.right, JSON.stringify(layout));
+    assert.ok(mode.left >= group.left && mode.right <= run.left && run.right <= group.right, JSON.stringify(layout));
     assert.ok(group.right - run.right >= 12, JSON.stringify(layout));
     if (Math.abs(format.top - run.top) < 4) assert.ok(format.left - run.right >= 18, JSON.stringify(layout));
+    else assert.ok(format.top >= group.bottom || format.bottom <= group.top, '格式换行后不得与运行组重叠：' + JSON.stringify(layout));
+    for (let index = 0; index < layout.rects.length; index++) for (const other of layout.rects.slice(index + 1)) {
+      const current = layout.rects[index];
+      if (current.id === 'logcat-build' || other.id === 'logcat-build') continue;
+      assert.ok(current.right <= other.left || other.right <= current.left || current.bottom <= other.top || other.bottom <= current.top, JSON.stringify({current,other}));
+    }
     for (const id of ['build-run-mode']) {
       await page.evaluate('document.getElementById(' + JSON.stringify(id) + ').focus()');
       await page.key('ArrowDown'); await page.key('ArrowDown'); await page.key('Enter');
@@ -420,11 +1128,11 @@ test('Logcat format and build controls stay readable and share host state', { sk
     }
     if (width === 800) await page.screenshot('logcat-build-' + theme);
   }
-  await page.post({ ...state, runMode: 'debug-0' });
+  await page.post({ ...state, runMode: 'debug-0', targetDebuggable: true });
   assert.equal(await page.evaluate('document.getElementById("build-run-icon").className'), 'codicon codicon-debug-alt');
   await page.click('build-run'); assert.equal(await page.evaluate('window.__hostMessages.at(-1).action'), 'run');
   for (const phase of [{ busy: true }, { running: true }]) {
-    await page.post({ ...state, runMode: 'debug-0', ...phase });
+    await page.post({ ...state, runMode: 'debug-0', targetDebuggable: true, ...phase });
     assert.equal(await page.evaluate('document.getElementById("build-run-mode").disabled'), true);
     await page.click('build-run'); assert.equal(await page.evaluate('window.__hostMessages.at(-1).action'), 'stop');
   }

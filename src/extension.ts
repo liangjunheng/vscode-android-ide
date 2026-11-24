@@ -8,14 +8,13 @@ import { AndroidBuildController } from './androidBuild';
 import { registerAndroidDebugging } from './android-debugger/debugging';
 import { initializeRuntimeContext, resetRuntimeContext } from './runtimeContext';
 import { registerJvmDebugger } from './android-debugger/jvm-debugger/adapter';
-import { ensureGradleJavaHome, selectGradleJavaHome } from './gradleJavaHome';
+import { ensureGradleJavaHome, GRADLE_JAVA_HOME_SETTING, GradleJdkError, selectGradleJavaHome } from './gradleJavaHome';
 
 let closeDebuggers: (() => Promise<void>) | undefined;
 
 // 注册共享设备区域及配置监听，以延迟只读闭包将 Build 当前选择提供给 Explorer；输入扩展上下文，订阅交其释放，无返回值。
 // 构建状态广播两侧，动作共用一个控制器；node --test tests/build-panel-ui.test.js 断言双向选择/启停接线，tests/device-selection-sync.test.js 断言设备同步；mirror-configuration.test.js覆盖配置接线。
 export function activate(ctx: vscode.ExtensionContext) {
-  ensureGradleJavaHome().catch(error => vscode.window.showErrorMessage(String(error)));
   // 初始化唯一运行时上下文，集中管理当前平台和扩展内置依赖。
   initializeRuntimeContext(ctx.extensionPath);
   // 显式四态配置优先，未配置则兼容旧布尔项；device-view-mode回归验证迁移与设置页同步。
@@ -45,21 +44,41 @@ export function activate(ctx: vscode.ExtensionContext) {
   // 定位时只读Build当前ID，undefined交Explorer候选fallback，不缓存或吞真实故障；Node>=22，node --test tests/mirror-configuration.test.js验证闭包时序/切换/undefined及错误。
   const explorer = new DeviceExplorerController(message => running.publishBuildState(message), () => build.currentApplicationId(), (packageName, workspaceRoot, signal) => build.resolveCurrentDebugProject(packageName, workspaceRoot, signal));
   const nativeMirror = vscode.workspace.getConfiguration('android-ide').get<boolean>('nativeMirror', false);
-  const running = new RunningDeviceView(ctx.extensionPath, (message, serial) => build.handle(message, serial), preference, serial => logcat.select(serial), explorer, nativeMirror);
+  /**
+   * 功能：将面板的构建动作交给共享控制器，避免已写入状态行的 JDK 错误被普通错误回包覆盖。
+   * 输入：来自 Device Tools 或 Logcat 的动作及所选设备。
+   * 输出：JDK 报错保留构建快照，其他错误继续交给原视图；不伪造构建成功。
+   * 验证：node --test tests/build-panel-ui.test.js tests/android-build.test.js。
+   */
+  const handlePanelBuild = (message: unknown, serial?: string) => build.handle(message, serial).catch(error => {
+    if (!(error instanceof GradleJdkError)) throw error;
+  });
+  const running = new RunningDeviceView(ctx.extensionPath, handlePanelBuild, preference, serial => logcat.select(serial), explorer, nativeMirror);
   const build = new AndroidBuildController(message => { running.publishBuildState(message); logcat.publishBuildState(message); }, ctx.extensionPath, ctx.workspaceState);
-  registerJvmDebugger(ctx);
-  const logcat = new LogcatView(ctx.extensionPath, serial => running.select(serial ? { serial } : undefined), (message, serial) => build.handle(message, serial));
-  // Device Tools刷新同时刷新设备列表和Gradle项目/Android variants；任一刷新失败都交给命令入口显示真实错误。
+  const logcat = new LogcatView(ctx.extensionPath, serial => running.select(serial ? { serial } : undefined), handlePanelBuild);
+  registerJvmDebugger(ctx, error => build.reportGradleJdkError(error));
+  /**
+   * 功能：将设置相关失败送到 Device Tools 状态栏，其他激活和命令错误保持原提示。
+   * 输入：异常；Gradle 模型自身的 JDK 诊断已写入构建快照。
+   * 输出：JDK 错误只在面板可编辑，普通错误仍显示通知。
+   * 验证：node --test tests/mirror-configuration.test.js tests/android-build.test.js。
+   */
+  const reportGradleFailure = (error: unknown) => {
+    if (error instanceof GradleJdkError) build.reportGradleJdkError(error);
+    else void vscode.window.showErrorMessage(String(error));
+  };
+  // Device Tools 手动刷新设备与 Gradle；Gradle JDK 错误由构建快照显示，不再弹出通知。
   const refresh = () => Promise.all([
     running.refresh(),
     build.handle({ type: 'buildPanel', action: 'refresh' }),
-  ]).catch(error => vscode.window.showErrorMessage(String(error)));
+  ]).catch(error => { if (!(error instanceof GradleJdkError)) reportGradleFailure(error); });
   const debugging = registerAndroidDebugging(ctx, folder => folder ? build.currentNativeDebugMetadata(folder.uri.fsPath) : undefined);
   closeDebuggers = () => debugging.dispose();
   ctx.subscriptions.push(
     build, explorer, running,
-    // 监听只应用不写回，订阅由ctx释放；device-view-mode/mirror-configuration回归断言过滤和错误展示。
+    // 配置监听只派发变化；mirror-configuration 回归验证镜像配置与 Gradle JDK 严格分流。
     vscode.workspace.onDidChangeConfiguration(event => {
+      if (event.affectsConfiguration(GRADLE_JAVA_HOME_SETTING)) build.onGradleJavaHomeChanged();
       if (event.affectsConfiguration('android-ide.deviceViewMode') || event.affectsConfiguration('android-ide.mirrorVisible')) {
         running.applyDeviceViewMode(readMode()).catch(error => vscode.window.showErrorMessage(String(error)));
       }
@@ -71,15 +90,16 @@ export function activate(ctx: vscode.ExtensionContext) {
     vscode.commands.registerCommand('android-ide.screenshot', (arg: any) => arg?.serial && running.screenshot(arg.serial)),
     vscode.commands.registerCommand('android-ide.screenRecord', (arg: any) => arg?.serial && running.toggleRecording(arg.serial)),
     vscode.commands.registerCommand('android-ide.refresh', refresh),
-    vscode.commands.registerCommand('android-ide.gradleSetting', () => selectGradleJavaHome().catch(error => vscode.window.showErrorMessage(String(error)))),
+    vscode.commands.registerCommand('android-ide.gradleSetting', () => selectGradleJavaHome().catch(reportGradleFailure)),
     vscode.commands.registerCommand('android-ide.mirroredSerial', () => running.mirroredSerial()),
     vscode.commands.registerCommand('android-ide.stopMirror', () => running.stopMirroring()),
     vscode.commands.registerCommand('android-ide.selectDevice', (device: any) => running.select(device)),
     vscode.commands.registerCommand('android-ide.mirrorDevice', (arg: any) => running.show(arg?.kind === 'avd' ? arg.running : arg)),
   );
   registerDeviceManager(ctx, () => {});
-  // 工程激活即预查询，面板打开只订阅当前快照；build-panel-ui回归验证无面板也初始化且共享工作区缓存。
-  build.initialize().catch(error => vscode.window.showErrorMessage(String(error)));
+  // 工程激活即预查询；面板晚打开也能拿到保存的 JDK 诊断。配置保存后沿用设置监听刷新。
+  void build.initialize().catch(error => { if (!(error instanceof GradleJdkError)) reportGradleFailure(error); });
+  void ensureGradleJavaHome(error => build.reportGradleJdkError(error)).catch(reportGradleFailure);
 }
 
 /** 功能：停用时等待当前调试连接清理；输入扩展生命周期；输出资源结算结果。 */

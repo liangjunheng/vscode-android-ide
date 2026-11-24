@@ -2,63 +2,145 @@ import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
 import { ChildProcess, spawn } from 'child_process';
+import { performance } from 'node:perf_hooks';
 import { adbPath } from './sdk';
 import { DebugDevice } from './android-debugger/device';
 import { getAndroidDebugConfigurations, selectAndroidDebugConfiguration, startAndroidDebugging } from './android-debugger';
 import { discoverVariantSources, NativeSourceModule } from './androidProjectModel';
-import { GradleToolingClient } from './gradleTooling';
+import { AndroidVariant, GradleToolingClient, validateAndroidVariants, validateVariantTasks, VariantTask } from './gradleTooling';
+import { classifyGradleJdkError, currentGradleJavaHome, GradleJavaRuntime, GradleJdkError, requireGradleJavaRuntime } from './gradleJavaHome';
 import { omitAuto } from './android-debugger/autoConfig';
 
-interface Project { id: string; label: string; root: string; wrapper: string; tasks: string[]; }
+interface Project { id: string; label: string; root: string; wrapper: string; tasks: string[]; variants: AndroidVariant[]; variantTasks: VariantTask[]; }
 interface DebugMode { id: 'dual' | 'jvm' | 'native'; }
 type ActiveAction = 'run' | 'debugLaunch' | 'debugAttach';
 interface ApkMetadata { applicationId: string; elements?: unknown; }
-interface Target { id: string; label: string; module: string; variant: string; assemble: string; install: string; }
+interface Target { id: string; label: string; module: string; variant: string; task: string; action: VariantTask['action']; kind?: AndroidVariant['kind']; buildable: boolean; debuggable: boolean; installable: boolean; assemble: string; install: string; }
 interface RunMode { id: string; label: string; action: 'run' | 'debug'; config?: vscode.DebugConfiguration; }
 interface Operation { controller: AbortController; done: Promise<void>; action?: string; debugCleanup?: Promise<void>; }
 interface OwnedProcess { child: ChildProcess; closed: Promise<void>; termination?: Promise<void>; }
-interface GradleProjectCache { projects: { root: string; tasks: string[] }[]; }
+interface GradleProjectCache { projects: { root: string; tasks: string[]; variants: AndroidVariant[]; variantTasks: VariantTask[] }[]; }
 const GRADLE_CACHE_KEY = 'android-ide.gradleProjects.v1';
+interface BuildSelection { project: string; targets: { project: string; target: string }[]; }
+const BUILD_SELECTION_KEY = 'android-ide.buildSelection';
+
+// 功能：严格解析独立选择记录，规范化绝对根并拒绝重复，只恢复当前工作区内的项目记忆。
+// 输入：workspaceState 的未知数据；工作区目录取自宿主，未受信任工作区不得调用。
+// 输出：隔离后的选择记录；结构、根目录或完整 Gradle 任务路径非法时明确抛错。
+// 验证：node --test tests/android-build.test.js，选择损坏、重复根、工作区隔离和信任用例。
+function validateBuildSelection(input: unknown): BuildSelection {
+  // 功能：统一拒绝非法选择结构。
+  // 输入：已确认不满足选择协议的数据分支。
+  // 输出：抛出明确选择错误，不继续恢复。
+  // 验证：android-build.test.js 的坏选择输入用例。
+  const invalid = (): never => { throw new Error('Invalid Android build selection'); };
+  // 功能：规范化绝对 Gradle 根以校验重复和工作区归属。
+  // 输入：未知根目录值。
+  // 输出：绝对规范路径，非法值抛错。
+  // 验证：android-build.test.js 的相对根及重复根用例。
+  const root = (value: unknown): string => {
+    if (typeof value !== 'string' || !path.isAbsolute(value) || /[\x00-\x1f\x7f]/.test(value)) return invalid();
+    return path.resolve(value);
+  };
+  if (!input || typeof input !== 'object' || Array.isArray(input)
+    || !['project', 'targets'].every(key => Object.hasOwn(input, key))
+    || Object.keys(input).some(key => !['project', 'targets'].includes(key))) return invalid();
+  const value = input as Record<string, unknown>;
+  const project = root(value.project);
+  if (!Array.isArray(value.targets)) return invalid();
+  const roots = new Set<string>();
+  const targets = value.targets.map(item => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)
+      || !['project', 'target'].every(key => Object.hasOwn(item, key))
+      || Object.keys(item).some(key => !['project', 'target'].includes(key))) return invalid();
+    const project = root(item.project);
+    const key = process.platform === 'win32' ? project.toLowerCase() : project;
+    const target: unknown = item.target;
+    if (roots.has(key) || typeof target !== 'string') return invalid();
+    roots.add(key);
+    if (!target.startsWith(':') || /[/\\<>"?*|\x00-\x1f\x7f]/.test(target)
+      || target.slice(1).split(':').some(segment => !segment.trim() || segment === '.' || segment === '..')) return invalid();
+    return { project, target };
+  });
+  const folders = vscode.workspace.workspaceFolders?.map(folder => path.resolve(folder.uri.fsPath)) || [];
+  // 功能：判断选择根是否属于当前工作区，拒绝相邻前缀目录。
+  // 输入：规范化后的绝对根和宿主工作区目录。
+  // 输出：属于任一工作区时返回真。
+  // 验证：android-build.test.js 的工作区选择隔离用例。
+  const belongs = (project: string): boolean => folders.some(folder => {
+    const relative = path.relative(folder, project);
+    return relative === '' || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep));
+  });
+  return { project: belongs(project) ? project : '', targets: targets.filter(item => belongs(item.project)) };
+}
 /** 当前 Build 选择解析出的调试源码身份，不包含设备或会话状态。 */
 export interface AndroidDebugProject { androidProjectRoot: string; androidModuleRoot: string; androidVariant: string; androidSourceRoots: string[]; androidNativeModules?: NativeSourceModule[]; packageName?: string; androidAbiSupported?: string[]; }
 const LIMIT = 256 * 1024;
 class Cancelled extends Error { constructor() { super('Operation cancelled'); } }
 
-// 解析真实 tasks 输出并标准化模块路径；npm test real task formats 断言两种前缀及聚合项排除。
+// 功能：解析真实任务输出并规范化模块路径。
+// 输入：Gradle tasks 的文本输出；输出：去重排序后的 assemble/bundle/install/sign2install 任务路径，不构造不存在的任务。
+// 验证：node --test tests/android-build.test.js，覆盖任务格式和默认变体选择。
 export function parseGradleTasks(text: string): string[] {
   const tasks = new Set<string>();
   for (const line of text.split(/\r?\n/)) {
     const match = /^\s*(:?[\w.-]+(?::[\w.-]+)*)(?:\s+-.*)?\s*$/.exec(line);
     const task = match && ':' + match[1].replace(/^:/, '');
-    if (task && /:(assemble|install)[\w.-]+$/.test(task)) tasks.add(task);
+    if (task && /:(?:(?:assemble|bundle|install)[\w.-]+|sign2install[\w.-]*)$/.test(task)) tasks.add(task);
   }
   return [...tasks].sort();
 }
 
-// 合并真实 assemble/install 模块变体；npm test refresh/selection 断言目标和默认 Debug。
-function buildTargets(tasks: string[]): Target[] {
-  const found = new Map<string, Target>();
-  for (const task of tasks) {
-    const match = /^:(?:(.+):)?(assemble|install)([\w.-]+)$/.exec(task);
-    if (!match || /AndroidTest|UnitTest/.test(match[3])) continue;
-    const module = match[1] || '';
-    const id = ':' + (module ? module + ':' : '') + match[3];
-    const item = found.get(id) || { id, label: (module || ':') + ' | ' + match[3], module, variant: match[3], assemble: '', install: '' };
-    item[match[2] as 'assemble' | 'install'] = task;
-    found.set(id, item);
+// 功能：按完整真实任务建立独立目标，AGP 变体只提供唯一关联身份和能力，不合并 assemble/install/sign2install。
+// 输入：同次任务、AGP 变体及 variantTasks；所有关联任务必须存在于任务全集。
+// 输出：每任务一个目标；标签为完整任务名拼接首字母大写的模块/根项目名，无空格及竖线；执行始终保留原任务路径。
+// 验证：node --test tests/android-build.test.js，覆盖签名安装、任务不合并、库、无关联、缓存一致性和选择重启。
+function buildTargets(project?: Project): Target[] {
+  if (!project) return [];
+  const variants = validateAndroidVariants(project.variants);
+  const tasks = validateVariantTasks(project.variantTasks, variants);
+  const paths = new Set(project.tasks);
+  if (tasks.some(task => !paths.has(task.path))) throw new Error('Android variant task missing from Gradle tasks');
+  const associations = new Map<string, { model: AndroidVariant; assemble: string; install: string }>();
+  for (const model of variants) {
+    const suffix = model.name[0].toUpperCase() + model.name.slice(1);
+    const prefix = model.modulePath === ':' ? ':' : model.modulePath + ':';
+    const assemble = prefix + 'assemble' + suffix;
+    const install = prefix + 'install' + suffix;
+    if (model.buildable !== paths.has(assemble)) throw new Error('Android variant build capability does not match Gradle tasks: ' + assemble);
+    if (model.installable !== (model.kind === 'application' && paths.has(install))) throw new Error('Android variant installation capability does not match Gradle tasks: ' + install);
+    associations.set(prefix + model.name, { model, assemble: model.buildable ? assemble : '', install: model.installable ? install : '' });
   }
-  return [...found.values()].filter(t => t.assemble && t.install).sort((a, b) => a.id.localeCompare(b.id));
+  return tasks.map(task => {
+    const module = task.modulePath === ':' ? '' : task.modulePath.slice(1);
+    const prefix = task.modulePath === ':' ? ':' : task.modulePath + ':';
+    const associated = task.variant ? associations.get(prefix + task.variant) : undefined;
+    const assemble = task.action === 'build' ? task.path : associated?.assemble || '';
+    const install = task.action === 'install' ? task.path : associated?.install || '';
+    const owner = module || project.label;
+    const ownerSuffix = owner.split(/[:\s]+/).filter(Boolean).map(part => part[0].toUpperCase() + part.slice(1)).join('');
+    return { id: task.path, label: task.path.slice(prefix.length) + ownerSuffix, module, variant: task.variant,
+      task: task.path, action: task.action, kind: associated?.model.kind, buildable: !!assemble,
+      debuggable: task.debuggable, installable: !!install, assemble, install };
+  }).sort((a, b) => a.id.localeCompare(b.id));
 }
 
-// 为Gradle项目发现错误补充根目录、Wrapper命令和原始输出；回归由android-build.test.js的失败重试用例断言。
+/// 功能：为项目查询失败补充项目与 Wrapper 上下文，保留可编辑配置的 JDK 错误类型。
+/// 输入：项目根、Wrapper 及真实查询异常。
+/// 输出：带原始原因的诊断，不把普通查询失败标记为 JDK 错误。
+/// 验证：node --test tests/android-build.test.js 的配置提示和失败重试用例。
 function gradleDiscoveryError(root: string, wrapper: string, error: unknown): Error {
-  const detail = error instanceof Error ? error.message : String(error);
-  return new Error('Gradle Project discovery failed in ' + root + ' via Tooling API (' + path.basename(wrapper) + ' distribution): ' + detail);
+  const original = classifyGradleJdkError(error);
+  const detail = original instanceof Error ? original.message : String(original);
+  const message = 'Gradle Project discovery failed in ' + root + ' via Tooling API (' + path.basename(wrapper) + ' distribution): ' + detail;
+  return original instanceof GradleJdkError ? new GradleJdkError(message, { cause: original }) : new Error(message, { cause: error });
 }
 
-// 只解析所选项目/模块/变体的APK metadata；匹配缺失返回undefined，坏JSON/非法ID及IO故障原样抛错，不扫描其他模块。
+// 功能：只解析所选项目/模块/真实 AGP 变体的 APK metadata；无唯一关联或匹配缺失返回 undefined。
+// 输入：正式模型及独立任务目标；输出：匹配 metadata，坏 JSON/非法 ID 及 IO 故障原样抛错，不扫描其他模块。
 // 回归：Node>=22，node --test tests/android-build.test.js；current application ID两项断言隔离、切换及缺失/损坏区别，metadata and launcher failures断言Run拒绝缺失而Debug不强制要求metadata。
 function apkMetadataFor(project: Project, target: Target): ApkMetadata | undefined {
+  if (!target.variant) return undefined;
   const base = path.join(project.root, ...target.module.split(':'), 'build', 'outputs', 'apk');
   // 递归收集所选模块APK目录内metadata路径；目录不存在为空，其他IO异常不吞，current application ID回归覆盖缺失与多变体。
   const visit = (dir: string): string[] => {
@@ -98,9 +180,11 @@ function nativeAbisFor(meta: ApkMetadata | undefined): string[] | undefined {
   return abis.size ? [...abis] : undefined;
 }
 
-// 显式Run和精确项目模型查询要求所选目标metadata；Debug不依赖此必填契约。
+// 功能：为显式 Run 和精确项目查询读取所选任务对应包名，Debug 不依赖此必填契约。
+// 输入：正式项目及任务目标；输出：包名，无唯一 AGP 关联或缺 metadata 时明确报错。
 // 回归：node --test tests/android-build.test.js；metadata and launcher failures验证Run缺失报错而外部Debug不受影响，run installs selected package验证定向包名。
 function packageFor(project: Project, target: Target): string {
+  if (!target.variant) throw new Error('Cannot resolve applicationId: selected Gradle task has no unique AGP variant: ' + target.task);
   const applicationId = applicationIdFor(project, target);
   if (applicationId === undefined) throw new Error('No APK metadata for ' + target.label);
   return applicationId;
@@ -111,8 +195,11 @@ export class AndroidBuildController implements vscode.Disposable {
   private projects: Project[] = [];
   private cachedProjects?: Project[];
   private initialization?: Promise<void>;
+  private gradleJavaHome = currentGradleJavaHome();
+  private gradleRefreshPending = false;
   private projectId = '';
   private targetId = '';
+  private selection: BuildSelection = { project: '', targets: [] };
   private operation?: Operation;
   private child?: OwnedProcess;
   private stopping?: Promise<void>;
@@ -125,6 +212,10 @@ export class AndroidBuildController implements vscode.Disposable {
   private activeAction?: ActiveAction;
   private cleanupPending = false;
   private outputText = '';
+  private pendingOutput = '';
+  private outputQueued = false;
+  private outputRewrite = false;
+  private outputClosed = false;
   private snapshot?: Record<string, any>;
   private readonly output: vscode.OutputChannel;
   private readonly tooling: GradleToolingClient;
@@ -141,23 +232,60 @@ export class AndroidBuildController implements vscode.Disposable {
     return this.initialization ??= this.restoreAndRefresh();
   }
 
-  // 受信任工作区的成功缓存仅用于界面loading回显，坏缓存明确失败；android-build缓存隔离与异常状态回归验证。
+  /// 功能：请求用新 JDK 重新加载 Gradle，无需刷新设备或重启已有调试会话。
+  /// 输入：宿主配置变化事件；仅比较当前实际生效的 JDK 路径。
+  /// 输出：空闲时启动查询；忙碌时合并变化到所属操作结束后；停用和同值事件不产生查询。
+  /// 验证：node --test tests/android-build.test.js tests/mirror-configuration.test.js。
+  onGradleJavaHomeChanged(): void {
+    if (this.disposed) return;
+    const home = currentGradleJavaHome();
+    if (Object.is(this.gradleJavaHome, home)) return;
+    this.gradleJavaHome = home;
+    this.gradleRefreshPending = true;
+    this.flushGradleRefresh();
+  }
+
+  /// 功能：在操作的真实完成边界执行已请求的 Gradle 刷新，不重跑失败的原任务。
+  /// 输入：挂起刷新和当前已有操作、停止状态。
+  /// 输出：至多开始一个模型查询；模型失败保持快照和 JDK 提示，不影响原操作结算。
+  /// 验证：node --test tests/android-build.test.js 的 JDK 连续修改、失败、停止和停用用例。
+  private flushGradleRefresh(): void {
+    if (!this.gradleRefreshPending || this.disposed || this.operation || this.stopping || this.cleanupPending) return;
+    this.gradleRefreshPending = false;
+    void this.handle({ type: 'buildPanel', action: 'refresh' }).catch(error => {
+      if (!(error instanceof Cancelled)) console.warn('W: Gradle refresh after JDK change failed', error);
+    });
+  }
+
+  // 功能：一次读取受信任工作区选择，按项目回显缓存并立即刷新，旧缓存缺少整个 AGP 或任务元数据字段时不回显。
+  // 输入：独立选择记录、持久化任务、AGP 变体及 variantTasks；已存在的损坏字段必须拒绝。
+  // 输出：仅用严格校验模型恢复对应根的有效目标供 loading 回显，不将名称转换为能力。
+  // 验证：node --test tests/android-build.test.js，覆盖缓存能力保真、旧快照失效、损坏数据及工作区隔离。
   private async restoreAndRefresh(): Promise<void> {
     if (this.disposed) throw new Error('Android build controller is disposed');
     if (!vscode.workspace.isTrusted) return this.handle({ type: 'buildPanel', action: 'refresh' });
     try {
+      const selection = this.workspaceState?.get<unknown>(BUILD_SELECTION_KEY);
+      if (selection !== undefined) this.selection = validateBuildSelection(selection);
       const cached = this.workspaceState?.get<GradleProjectCache>(GRADLE_CACHE_KEY);
       if (cached !== undefined) {
         if (!cached || !Array.isArray(cached.projects) || cached.projects.some(project => !project || typeof project.root !== 'string' || !path.isAbsolute(project.root)
           || !Array.isArray(project.tasks) || project.tasks.some(task => typeof task !== 'string' || !/^:(?:[^:\r\n]+:)*[^:\r\n]+$/.test(task)))) throw new Error('Invalid Gradle project cache');
         const folders = vscode.workspace.workspaceFolders?.map(folder => path.resolve(folder.uri.fsPath)) || [];
-        this.cachedProjects = cached.projects.filter(project => folders.some(folder => {
+        this.cachedProjects = cached.projects.flatMap(project => {
+          const variants = Object.hasOwn(project, 'variants') ? validateAndroidVariants(project.variants) : undefined;
+          const variantTasks = Object.hasOwn(project, 'variantTasks') ? validateVariantTasks(project.variantTasks, variants || []) : undefined;
+          if (!variants || !variantTasks) return [];
+          const model: Project = { id: project.root, label: path.basename(project.root), root: project.root,
+            wrapper: path.join(project.root, process.platform === 'win32' ? 'gradlew.bat' : 'gradlew'), tasks: project.tasks, variants, variantTasks };
+          buildTargets(model);
+          return [model];
+        }).filter(project => folders.some(folder => {
           const relative = path.relative(folder, project.root);
           return relative === '' || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep));
-        })).map(project => ({ id: project.root, label: path.basename(project.root), root: project.root,
-          wrapper: path.join(project.root, process.platform === 'win32' ? 'gradlew.bat' : 'gradlew'), tasks: project.tasks }));
-        this.projectId = this.cachedProjects[0]?.id || '';
-        this.chooseDefault(this.cachedProjects);
+        }));
+        this.projectId = this.cachedProjects.find(project => project.id === this.selection.project)?.id || this.cachedProjects[0]?.id || '';
+        this.targetId = this.chooseDefault(this.cachedProjects.find(project => project.id === this.projectId));
       }
     } catch (error) {
       this.cachedProjects = undefined;
@@ -175,7 +303,7 @@ export class AndroidBuildController implements vscode.Disposable {
     if (this.disposed) throw new Error('Android build controller is disposed');
     if (!vscode.workspace.isTrusted) throw new Error('Workspace is not trusted');
     const project = this.projects.find(p => p.id === this.projectId);
-    const target = buildTargets(project?.tasks || []).find(t => t.id === this.targetId);
+    const target = buildTargets(project).find(t => t.id === this.targetId);
     if (!project || !target) return undefined;
     if (workspaceRoot !== undefined) {
       const owner = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(project.root));
@@ -195,23 +323,58 @@ export class AndroidBuildController implements vscode.Disposable {
     return { packageName: metadata.applicationId, ...(abiSupported ? { abiSupported } : {}) };
   }
 
-  // 发布并保存两侧共用的项目、风味和运行快照；node --test tests/android-build.test.js 的 sync 回归断言晚订阅、忙碌、错误和停止原样回放。
-  private state(status: string, error?: string): void {
+  /// 功能：把面板之外发生的 JDK 错误写入构建状态行，不改变现有操作归属。
+  /// 输入：已经确认的 JDK 诊断；普通错误由原入口处理。
+  /// 输出：保存错误与修改配置能力，Device Tools 重开时同步；停用后不发布。
+  /// 验证：node --test tests/android-build.test.js tests/mirror-configuration.test.js。
+  reportGradleJdkError(error: GradleJdkError): void {
+    if (!this.disposed) this.state('Failed', String(error), true);
+  }
+
+  // 功能：发布并保存两侧共用的项目、变体及操作能力快照。
+  // 输入：已校验模型和操作状态；仅 JDK 失败允许修改配置。
+  // 输出：快照保留原始诊断和可操作标记；不通过错误文字推断按钮显示。
+  // 验证：node --test tests/android-build.test.js tests/build-panel-ui.test.js。
+  private state(status: string, error?: string, canEditGradleJavaHome = false): void {
     const projects = this.cachedProjects ?? this.projects;
     const project = projects.find(p => p.id === this.projectId);
-    const targets = buildTargets(project?.tasks || []);
+    const targets = buildTargets(project);
     const target = targets.find(item => item.id === this.targetId);
-    const applicationLabel = target ? (target.module || ':').replace(/^:/, '') + ' | ' + target.variant : project?.label || 'Application';
+    const applicationLabel = target?.label || project?.label || 'Application';
     const runModes = getAndroidDebugConfigurations().map((config, index) => ({ id: 'debug-' + index, label: config.name, action: 'debug' as const }));
     const busy = !this.stopping && !!this.operation && !this.operation.controller.signal.aborted;
     const gradleLoading = busy && this.operation?.action === 'refresh';
     this.snapshot = { type: 'buildState', projects: projects.map(p => ({ id: p.id, label: p.label })), project: this.projectId,
-      targets, target: this.targetId, targetVariant: target?.variant, runMode: this.runModeId, runModes: [{ id: 'run', label: applicationLabel, action: 'run' as const }, ...runModes], debugMode: this.debugModeId, activeAction: this.activeAction, busy, stopping: !!this.stopping || this.cleanupPending, gradleLoading, running: !this.stopping && (!!this.launched || !!this.debugSession), status, ...(error ? { error } : {}) };
+      targets, target: this.targetId, targetVariant: target?.variant, targetBuildable: target?.buildable === true, targetDebuggable: target?.debuggable === true, targetInstallable: target?.installable === true, runMode: this.runModeId, runModes: [{ id: 'run', label: applicationLabel, action: 'run' as const }, ...runModes], debugMode: this.debugModeId, activeAction: this.activeAction, busy, stopping: !!this.stopping || this.cleanupPending, gradleLoading, running: !this.stopping && (!!this.launched || !!this.debugSession), status, ...(error ? { error, ...(canEditGradleJavaHome ? { canEditGradleJavaHome: true } : {}) } : {}) };
     this.post(this.snapshot);
   }
 
-  // 有界保留日志并更新真实通道；npm test output 回归断言长度和失败诊断。
-  private log(text: string): void { this.outputText = (this.outputText + text).slice(-LIMIT); this.output.replace(this.outputText); }
+  // 功能：保留有界日志并合并当前微任务批次输出，避免每个数据片段重传历史日志。
+  // 输入：原始命令、阶段或错误日志；输出：完整末尾日志及排队的增量，同批溢出时仅重写一次。
+  // 验证：android-build.test.js 的输出合并、上限、命令顺序与销毁回归。
+  private log(text: string): void {
+    if (this.outputClosed || !text) return;
+    const combined = this.outputText + text;
+    this.outputText = combined.slice(-LIMIT);
+    if (combined.length > LIMIT) { this.outputRewrite = true; this.pendingOutput = ''; }
+    else if (!this.outputRewrite) this.pendingOutput += text;
+    if (!this.outputQueued) {
+      this.outputQueued = true;
+      void Promise.resolve().then(() => this.flushOutput()).catch(error => console.warn('W: Failed to update Android Build output', error));
+    }
+  }
+
+  // 功能：将待输出批次写入原通道；输入当前有界缓冲；输出增量追加或截断重写，不访问已销毁通道。
+  // 验证：android-build.test.js 的多片段、截断及销毁后微任务回归。
+  private flushOutput(): void {
+    if (!this.outputQueued) return;
+    this.outputQueued = false;
+    const pending = this.pendingOutput, rewrite = this.outputRewrite;
+    this.pendingOutput = ''; this.outputRewrite = false;
+    if (this.outputClosed) return;
+    if (rewrite) this.output.replace(this.outputText);
+    else if (pending) this.output.append(pending);
+  }
 
   // 每个异步阶段校验取消和信任；npm test trust/cancel 断言无后续命令及伪成功。
   private check(operation: Operation): void {
@@ -219,18 +382,41 @@ export class AndroidBuildController implements vscode.Disposable {
     if (!vscode.workspace.isTrusted) throw new Error('Workspace is not trusted');
   }
 
-  // adb 保持 argv；Windows 仅允许内部生成的 init-script 路径经固定环境变量传递，其余参数继续严格白名单。
-  // 回归：node --test tests/android-build.test.js；source runner/real Windows 验证空格、精确脚本、注入拒绝和 close 后清理。
-  private async run(operation: Operation, command: string, args: string[], cwd: string, env = process.env, generatedInitScript?: string): Promise<string> {
+  /**
+   * 功能：用共享 JDK 执行本扩展发起的 Gradle Wrapper，不改宿主的环境。
+   * 输入：所属操作、Wrapper 命令、任务参数、项目根，以及可选设备与生成脚本。
+   * 输出：向该子进程传入所选 JAVA_HOME 与 Gradle JVM 参数，保留所属设备和原有进程清理语义。
+   * 验证：node --test tests/android-build.test.js，覆盖含空格路径、模型和 Wrapper 同源、以及 ADB 环境隔离。
+   */
+  private async runGradle(operation: Operation, wrapper: string, args: string[], cwd: string, serial?: string, generatedInitScript?: string): Promise<string> {
+    this.check(operation);
+    const { home } = requireGradleJavaRuntime();
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== 'JAVA_HOME')),
+      JAVA_HOME: home, ...(serial ? { ANDROID_SERIAL: serial } : {}) };
+    try {
+      return await this.run(operation, wrapper, args, cwd, env, generatedInitScript, home);
+    } catch (error) {
+      this.check(operation);
+      throw classifyGradleJdkError(error);
+    }
+  }
+
+  // 功能：启动自己的 Wrapper 或 ADB；Windows 仅通过环境变量传递内部生成的路径，其余参数保持白名单。
+  // 输入：所属操作、命令、参数及子进程环境；JDK 和 init script 参数只由 runGradle 设置。
+  // 输出：等待所属子进程 close 并返回输出；参数不安全、启动失败或非零退出均拒绝。
+  // 验证：node --test tests/android-build.test.js，覆盖 Wrapper JDK、source runner、Windows 实际路径和取消屏障。
+  private async run(operation: Operation, command: string, args: string[], cwd: string, env = process.env, generatedInitScript?: string, gradleJavaHome?: string): Promise<string> {
     this.check(operation);
     const bat = process.platform === 'win32' && path.basename(command).toLowerCase() === 'gradlew.bat';
     if (generatedInitScript !== undefined && (args[0] !== '--init-script' || args[1] !== generatedInitScript || args.filter(arg => arg === '--init-script').length !== 1 || !path.isAbsolute(generatedInitScript) || /[\x00-\x1f\x7f"]/.test(generatedInitScript) || !fs.lstatSync(generatedInitScript).isFile())) throw new Error('Invalid generated Gradle init script');
     if (bat && args.some((arg, index) => !(generatedInitScript !== undefined && index === 1) && !/^[\w:=-]+$/.test(arg))) throw new Error('Unsafe Gradle argument');
     const tokens = args.map((arg, index) => generatedInitScript !== undefined && index === 1 ? '"%DSH_SOURCE_INDEX_INIT_PATH%"' : arg);
     const childEnv = generatedInitScript === undefined ? env : { ...Object.fromEntries(Object.entries(env).filter(([key]) => key.toUpperCase() !== 'DSH_SOURCE_INDEX_INIT_PATH')), DSH_SOURCE_INDEX_INIT_PATH: generatedInitScript };
+    const wrapperCommand = 'gradlew.bat ' + tokens.join(' ') + (gradleJavaHome === undefined ? '' : ' "-Dorg.gradle.java.home=%JAVA_HOME%"');
+    const processArgs = gradleJavaHome === undefined ? args : [...args, '-Dorg.gradle.java.home=' + gradleJavaHome];
     const child = bat
-      ? spawn('cmd.exe', ['/d', '/v:off', '/s', '/c', 'gradlew.bat ' + tokens.join(' ')], { cwd, env: childEnv, shell: false, windowsHide: true, windowsVerbatimArguments: true })
-      : spawn(command, args, { cwd, env: childEnv, shell: false, windowsHide: true, detached: process.platform !== 'win32' });
+      ? spawn('cmd.exe', ['/d', '/v:off', '/s', '/c', wrapperCommand], { cwd, env: childEnv, shell: false, windowsHide: true, windowsVerbatimArguments: true })
+      : spawn(command, processArgs, { cwd, env: childEnv, shell: false, windowsHide: true, detached: process.platform !== 'win32' });
     let text = '', launchError: Error | undefined;
     const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
     const owned = { child, closed };
@@ -271,19 +457,25 @@ export class AndroidBuildController implements vscode.Disposable {
     await owned.closed;
   }
 
-  // 通过长驻Tooling API读取通用项目任务，每次刷新查询真实模型；android-build与gradle-tooling测试验证复用、失败和取消。
+  // 功能：使用当前共享 JDK 通过长驻 Tooling API 刷新真实任务和能力。
+  // 输入：所属操作、按根隔离的选择记忆和当前正式模型；发现有效 Wrapper 后才读取 JDK。
+  // 输出：持久化成功后替换模型和校验选择；多根查询始终使用本次同一 JDK。
+  // 验证：node --test tests/android-build.test.js tests/gradle-tooling.test.js，覆盖 JDK、未签名 Release、缓存和取消。
   private async discover(operation: Operation): Promise<void> {
     const files = await vscode.workspace.findFiles('**/{settings.gradle,settings.gradle.kts,gradlew,gradlew.bat}', '**/{node_modules,.git,.gradle,build}/**');
     this.check(operation);
     const roots = [...new Set(files.map(uri => path.dirname(uri.fsPath)))].sort();
     const projects: Project[] = [];
+    let javaRuntime: GradleJavaRuntime | undefined;
     for (const root of roots) {
       const wrapper = path.join(root, process.platform === 'win32' ? 'gradlew.bat' : 'gradlew');
       try {
         if (!fs.existsSync(wrapper)) throw new Error('No Gradle Wrapper in ' + root);
-        const tasks = await this.tooling.query(root, operation.controller.signal);
+        const model = await this.tooling.query(root, operation.controller.signal, javaRuntime ??= requireGradleJavaRuntime());
         this.check(operation);
-        projects.push({ id: root, label: path.basename(root), root, wrapper, tasks });
+        const project = { id: root, label: path.basename(root), root, wrapper, tasks: model.tasks, variants: model.variants, variantTasks: model.variantTasks };
+        buildTargets(project);
+        projects.push(project);
       } catch (error) {
         this.check(operation);
         throw gradleDiscoveryError(root, wrapper, error);
@@ -292,18 +484,43 @@ export class AndroidBuildController implements vscode.Disposable {
     this.check(operation);
     // 成功模型验证后进入不可取消的存储提交；停止需等待update完成，绝不写入失败或未完成的查询结果。
     await this.workspaceState?.update(GRADLE_CACHE_KEY, { projects: projects.map(project => ({ root: project.root,
-      tasks: project.tasks.filter(task => /:(assemble|install)[\w.-]+$/.test(task)) })) });
+      tasks: project.tasks, variants: project.variants, variantTasks: project.variantTasks })) });
     this.check(operation);
     this.projects = projects;
     this.cachedProjects = undefined;
-    if (!projects.some(p => p.id === this.projectId)) this.projectId = projects[0]?.id || '';
-    this.chooseDefault();
+    this.projectId = projects.find(project => project.id === this.selection.project)?.id
+      || projects.find(project => project.id === this.projectId)?.id || projects[0]?.id || '';
+    this.targetId = this.chooseDefault(projects.find(project => project.id === this.projectId));
   }
 
-  // 只选择真实变体，优先 Debug；npm test refresh/selection 断言默认项和非法输入。
-  private chooseDefault(projects = this.projects): void {
-    const targets = buildTargets(projects.find(p => p.id === this.projectId)?.tasks || []);
-    if (!targets.some(t => t.id === this.targetId)) this.targetId = targets.find(t => t.variant.toLowerCase() === 'debug')?.id || targets[0]?.id || '';
+  // 功能：仅恢复所属项目的有效目标，否则按既有真实可调试优先策略确定默认项。
+  // 输入：缓存或正式 AGP 项目及按绝对根隔离的选择记忆。
+  // 输出：有效目标标识或空字符串，不沿用其他项目同名目标、不写默认记录。
+  // 验证：node --test tests/android-build.test.js，覆盖跨根隔离、重启恢复、失效变体及反名称能力。
+  private chooseDefault(project?: Project): string {
+    const targets = buildTargets(project);
+    const saved = this.selection.targets.find(item => item.project === project?.root)?.target;
+    return targets.find(target => target.id === saved)?.id || targets.find(target => target.debuggable)?.id || targets[0]?.id || '';
+  }
+
+  // 功能：在现有独占操作内提交显式项目或变体选择，保存成功前不改变可见选择。
+  // 输入：project/target 动作、已验证的正式模型及用户值；工作区必须受信任。
+  // 输出：等待独立 workspaceState 写入后提交内存选择；失败保持原选择，Stop 等待写入且不发布 Ready。
+  // 验证：node --test tests/android-build.test.js，覆盖项目记忆、写失败、存储互斥、Stop 及宿主错误传播。
+  private async saveSelection(operation: Operation, action: string, value: unknown): Promise<void> {
+    const project = this.projects.find(project => project.id === (action === 'project' ? value : this.projectId));
+    if (!project) throw new Error('Invalid project selection');
+    const target = action === 'project' ? this.chooseDefault(project) : value;
+    if (typeof target !== 'string' || ((action === 'target' || target !== '') && !buildTargets(project).some(item => item.id === target))) throw new Error('Invalid target selection');
+    const selection: BuildSelection = { project: project.root, targets: [
+      ...this.selection.targets.filter(item => item.project !== project.root), ...(target ? [{ project: project.root, target }] : []),
+    ] };
+    this.check(operation);
+    await this.workspaceState?.update(BUILD_SELECTION_KEY, selection);
+    this.selection = selection;
+    this.check(operation);
+    this.projectId = project.id;
+    this.targetId = target;
   }
 
   // 由统一调试选择器展示内置Native和外部配置；取消不触发安装或调试。回归：android-build.test.js。
@@ -333,14 +550,16 @@ export class AndroidBuildController implements vscode.Disposable {
   }
 
   /**
-   * 读取精确AGP模型的applicationId、源码根、moduleRoot和Native图；已知APK包名必须匹配，未知时优先AGP包名。
+   * 功能：以任务关联的原始 AGP name 读取 applicationId、源码根、moduleRoot 和 Native 图；无唯一关联明确拒绝。
+   * 输入：当前项目、独立任务目标及可选 APK 包名；输出：精确源码身份，已知 APK 包名必须匹配，未知时优先 AGP 包名。
    * nativeModules 缺失保持未知/旧契约，显式 [] 保持已知无 Native 模块；不构建、不安装、不猜约定目录。
    * 回归：node --test tests/android-build.test.js；source discovery/provider native graph 用例验证精确身份、缺失/空图、ID冲突、IO失败与取消。
    */
   private async discoverDebugProject(operation: Operation, project: Project, target: Target, packageName?: string): Promise<AndroidDebugProject> {
-    const variant = target.variant[0].toLowerCase() + target.variant.slice(1);
+    if (!target.variant) throw new Error('The selected Gradle task has no unique AGP variant for source discovery: ' + target.task);
+    const variant = target.variant;
     const model = await discoverVariantSources({ projectRoot: project.root, modulePath: target.module ? ':' + target.module : ':', variant, wrapper: project.wrapper },
-      (command: string, args: string[], cwd: string) => this.run(operation, command, args, cwd, process.env, args[1]), operation.controller.signal);
+      (command, args, cwd) => this.runGradle(operation, command, args, cwd, undefined, args[1]), operation.controller.signal);
     this.check(operation);
     if (packageName !== undefined && model.applicationId !== undefined && model.applicationId !== packageName) throw new Error('Source index applicationId does not match selected APK metadata');
     const androidSourceRoots = model.roots.filter(root => root.kind === 'java' || root.kind === 'kotlin').flatMap(root => {
@@ -365,7 +584,7 @@ export class AndroidBuildController implements vscode.Disposable {
     signal.throwIfAborted();
     if (this.operation || this.stopping) throw new Error('An Android operation is already running');
     const project = this.projects.find(item => item.id === this.projectId);
-    const target = buildTargets(project?.tasks || []).find(item => item.id === this.targetId);
+    const target = buildTargets(project).find(item => item.id === this.targetId);
     if (!project || !target) throw new Error('Select a Gradle project and Android variant in Build before Attach.');
     const owner = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(project.root));
     if (!path.isAbsolute(workspaceRoot) || !owner || path.resolve(owner.uri.fsPath) !== path.resolve(workspaceRoot)) throw new Error('Select a Build project and Android variant in the chosen workspace before Attach.');
@@ -390,36 +609,64 @@ export class AndroidBuildController implements vscode.Disposable {
       if (closed?.error) failure = failure ? new AggregateError([failure, closed.error], String(failure) + '; ' + String(closed.error)) : closed.error;
       if (this.operation === operation) this.operation = undefined;
     }
-    if (failure) throw failure;
-    return result!;
+    try {
+      if (failure) {
+        if (!operation.controller.signal.aborted && failure instanceof GradleJdkError) this.reportGradleJdkError(failure);
+        throw failure;
+      }
+      return result!;
+    } finally { this.flushGradleRefresh(); }
   }
 
-  // Debug 只转发用户选中的配置，不隐式安装、启动、解析AGP源码或注入APK；Build/Install/Run继续使用原有显式流程。
-  // 内置配置缺包名时仅从所选metadata读取可选身份，缺失仍交给provider选择；只为本扩展调试类型补工作区根。
-  // 回归：node --test tests/android-build.test.js，验证六种模式、零Gradle/零模型、显式字段保留、取消及会话终止后可重入。
-  private async execute(operation: Operation, action: string, serial?: string): Promise<string> {
+  // 功能：独占保存显式选择或执行构建、安装、Run 和调试；Debug Launch 显式安装，Attach 不隐式构建。
+  // 输入：受控操作、动作、设备、显式选择值及 AGP 真实能力，需要安装的动作必须有真实 install 任务。
+  // 输出：在真实异步边界记录任务、设备、启动及连接阶段；执行精确任务并返回状态，不将宿主启动事件当连接成功。
+  // 验证：node --test tests/android-build.test.js，覆盖 operation output、六模式、反名称能力、自定义变体、安装及取消释放。
+  private async execute(operation: Operation, action: string, serial?: string, value?: unknown): Promise<string> {
+    if (action === 'project' || action === 'target') { await this.saveSelection(operation, action, value); return 'Ready'; }
     if (action === 'refresh') { await this.discover(operation); return this.projects.length ? 'Ready' : 'No Gradle project'; }
     const project = this.projects.find(p => p.id === this.projectId);
-    const target = buildTargets(project?.tasks || []).find(t => t.id === this.targetId);
+    const target = buildTargets(project).find(t => t.id === this.targetId);
     if (!project || !target) throw new Error('Select a Gradle project and Android variant first.');
-    if (['debug', 'debugLaunch', 'debugAttach'].includes(action) && target.variant.toLowerCase() !== 'debug') throw new Error('Debug is available only for the Debug variant.');
-    if (action === 'build') { await this.run(operation, project.wrapper, [target.assemble, '--console=plain'], project.root); return 'Build succeeded'; }
+    if (action === 'build') {
+      if (!target.buildable) throw new Error('The selected Gradle task has no associated assemble task for Build: ' + target.task);
+      this.log('[阶段] 执行 assemble：' + target.assemble + '\n');
+      await this.runGradle(operation, project.wrapper, [target.assemble, '--console=plain'], project.root);
+      this.check(operation);
+      this.log('[阶段] assemble 完成\n');
+      return 'Build succeeded';
+    }
     if (!serial || !/^[\w.:-]+$/.test(serial)) throw new Error('Select an online device serial first.');
     const selectedMode = action === 'run' ? this.selectedRunMode() : undefined;
+    if ((['debug', 'debugLaunch', 'debugAttach'].includes(action) || selectedMode?.action === 'debug') && !target.debuggable) {
+      throw new Error('The selected Android variant is not debuggable according to AGP.');
+    }
+    if ((action === 'install' || action === 'runApp' || action === 'debugLaunch' || (action === 'run' && selectedMode?.action === 'run')) && !target.installable) {
+      throw new Error('The selected Android variant has no Gradle install task.');
+    }
     const debugRequest = action === 'debugLaunch' ? 'launch' : action === 'debugAttach' ? 'attach' : undefined;
     const effectiveAction = debugRequest ?? (action === 'runApp' ? 'run' : selectedMode?.action ?? action);
+    if (debugRequest || effectiveAction === 'debug') this.log('[阶段] 请求调试配置\n');
     const selectedConfig = debugRequest ? this.selectedDebugConfiguration(debugRequest) : effectiveAction === 'debug' ? selectedMode?.config ?? await this.debugConfiguration(project, operation.controller.signal) : undefined;
     const config = selectedConfig ? omitAuto(selectedConfig) : undefined;
     this.check(operation);
     if (effectiveAction === 'debug' && !config) return 'Debug cancelled';
+    this.log('[阶段] 检查设备：' + serial + '\n');
     const online = await this.run(operation, adbPath(), ['-s', serial, 'get-state'], project.root);
+    this.check(operation);
     if (online.trim() !== 'device') throw new Error('Device is not online: ' + serial);
+    this.log('[阶段] 设备在线：' + serial + '\n');
     if (action === 'install' || effectiveAction === 'run') {
       this.state('Installing selected APK');
-      await this.run(operation, project.wrapper, [target.install, '--console=plain'], project.root, { ...process.env, ANDROID_SERIAL: serial });
+      this.log('[阶段] 执行 install（含所需构建）：' + target.install + '\n');
+      await this.runGradle(operation, project.wrapper, [target.install, '--console=plain'], project.root, serial);
+      this.check(operation);
+      this.log('[阶段] install 完成\n');
       if (action === 'install') return 'Install succeeded';
       const packageName = packageFor(project, target);
+      this.log('[阶段] 启动 package：' + packageName + '\n');
       const result = await this.run(operation, adbPath(), ['-s', serial, 'shell', 'monkey', '-p', packageName, '-c', 'android.intent.category.LAUNCHER', '1'], project.root);
+      this.check(operation);
       if (/monkey aborted|no activities found|error:/i.test(result)) throw new Error(result);
       this.launched = { serial, packageName, cwd: project.root };
       return 'Running';
@@ -433,9 +680,15 @@ export class AndroidBuildController implements vscode.Disposable {
     let debugConfig: vscode.DebugConfiguration = { ...config!, ...debugProjectRoot, ...(config!.packageName === undefined && packageName ? { packageName } : {}) };
     if (action === 'debugLaunch') {
       this.state('Building and installing debug APK');
-      await this.run(operation, project.wrapper, [target.install, '--console=plain'], project.root, { ...process.env, ANDROID_SERIAL: serial });
+      this.log('[阶段] 执行 install（含所需构建）：' + target.install + '\n');
+      await this.runGradle(operation, project.wrapper, [target.install, '--console=plain'], project.root, serial);
+      this.check(operation);
+      this.log('[阶段] install 完成\n');
       const device = new DebugDevice(serial, project.root);
+      this.log('[阶段] 启动 package：' + packageName + '；等待进程 PID\n');
       const pid = await device.launch(packageName!, debugConfig.launchActivity, undefined, operation.controller.signal);
+      this.check(operation);
+      this.log('[阶段] 已获得进程 PID：' + pid + '\n');
       debugConfig = { ...debugConfig, request: 'attach', pid, processId: pid, packageName, androidLaunchPrepared: true };
     }
     const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(project.root));
@@ -453,6 +706,8 @@ export class AndroidBuildController implements vscode.Disposable {
       }
     });
     try {
+      this.log(builtIn ? '[阶段] 请求启动调试宿主；等待真实 connection（宿主 start 事件不代表连接完成）\n'
+        : '[阶段] 请求启动外部调试宿主；连接状态由外部调试器负责\n');
       const session = await startAndroidDebugging(folder, debugConfig, { serial, ...(packageName ? { packageName } : {}), signal: operation.controller.signal, onStartupCleanup: cleanup => { operation.debugCleanup = cleanup; } });
       owned = session;
       if (ended.has(session.id)) throw new Error('Android debug session terminated during startup');
@@ -463,15 +718,19 @@ export class AndroidBuildController implements vscode.Disposable {
       this.debugSession = session;
       this.debugTermination?.dispose();
       this.debugTermination = termination;
+      this.log('[阶段] ' + (builtIn ? 'attached' : '外部调试宿主已启动（连接由外部调试器负责）') + '；session id=' + session.id + '\n');
       return 'Debug started';
     } finally {
       if (this.debugTermination !== termination) termination.dispose();
     }
   }
 
-  // 校验动作并独占执行；相同Gradle刷新共享进行中的Promise，sync回放快照，其他动作继续互斥。
-  // 回归：node --test tests/android-build.test.js，覆盖每次刷新查询真实模型、并发合并、失败传播和取消。
+  // 功能：校验动作并独占执行，显式选择与查询共用 operation，sync 只回放快照。
+  // 输入：面板动作、选择值和设备序列号；相同刷新共享进行中的 Promise。
+  // 输出：通过检查后仅执行类动作自动显示并分隔输出；总耗时止于构建、Run 启动或真实调试连接，失败和取消也只结算一次。
+  // 验证：node --test tests/android-build.test.js，覆盖 operation output、真实模型、选择持久化、互斥、失败传播和取消。
   async handle(message: any, serial?: string): Promise<void> {
+    const started = performance.now();
     if (this.disposed) throw new Error('Android build controller is disposed');
     if (!message || message.type !== 'buildPanel' || !['sync', 'refresh', 'project', 'target', 'build', 'install', 'run', 'runApp', 'runMode', 'debug', 'debugMode', 'debugLaunch', 'debugAttach', 'stop', 'output'].includes(message.action)) throw new Error('Invalid build panel action');
     if (message.action === 'sync') {
@@ -486,12 +745,6 @@ export class AndroidBuildController implements vscode.Disposable {
       const error = 'Workspace is not trusted';
       this.cachedProjects = undefined; this.projects = []; this.projectId = ''; this.targetId = '';
       this.state('Unavailable', error); throw new Error(error);
-    }
-    if (message.action === 'project' || message.action === 'target') {
-      const project = this.projects.find(p => p.id === message.value);
-      if (message.action === 'project') { if (!project) throw new Error('Invalid project selection'); this.projectId = project.id; this.chooseDefault(); }
-      else { const targets = buildTargets(this.projects.find(p => p.id === this.projectId)?.tasks || []); if (!targets.some(t => t.id === message.value)) throw new Error('Invalid target selection'); this.targetId = message.value; }
-      this.state('Ready'); return;
     }
     if ((this.launched || this.debugSession) && ['run', 'runApp', 'debug', 'debugLaunch', 'debugAttach'].includes(message.action)) throw new Error('Stop the current app before starting another run.');
     // 功能：更新工具栏调试模式并保持当前宿主快照一致。
@@ -515,31 +768,51 @@ export class AndroidBuildController implements vscode.Disposable {
     }
     const operation: Operation = { controller: new AbortController(), done: Promise.resolve(), action: message.action };
     this.operation = operation;
+    const visible = ['build', 'install', 'run', 'runApp', 'debug', 'debugLaunch', 'debugAttach'].includes(message.action);
+    let result = '失败';
+    if (visible) {
+      this.output.show(true);
+      this.log('\n--- 操作开始 ---\naction=' + message.action + ' project=' + (this.projectId || '未选择')
+        + ' target=' + (this.targetId || '未选择') + ' device=' + (message.action === 'build' ? '不需要' : serial || '未选择') + '\n');
+    }
     if (message.action === 'run' || message.action === 'runApp' || message.action === 'debugLaunch' || message.action === 'debugAttach') this.activeAction = message.action === 'debugLaunch' ? 'debugLaunch' : message.action === 'debugAttach' ? 'debugAttach' : 'run';
     this.state(message.action === 'refresh' ? 'Discovering Gradle tasks' : message.action + ': ' + this.targetId);
     operation.done = (async () => {
       try {
-        const status = await this.execute(operation, message.action, serial);
+        const status = await this.execute(operation, message.action, serial, message.value);
         this.check(operation);
+        result = status === 'Debug cancelled' ? '已取消' : '成功';
+        if (visible) this.log('[结果] ' + status + '\n');
         if (this.operation === operation) { this.operation = undefined; if (!this.launched && !this.debugSession) this.activeAction = undefined; this.state(status); }
       } catch (error) {
+        const cancelled = operation.controller.signal.aborted || error instanceof Cancelled;
+        result = cancelled ? '已取消；资源清理可能仍在进行，以 Stop 结果为准' : '失败';
+        if (visible) this.log('[结果] ' + result + '：' + String(error) + '\n');
         if (this.operation === operation) {
           if (message.action === 'refresh') { this.projects = []; this.cachedProjects = undefined; this.projectId = ''; this.targetId = ''; }
           this.operation = undefined;
           if (!this.stopping) this.activeAction = undefined;
-          const cancelled = operation.controller.signal.aborted || error instanceof Cancelled;
-          this.state(this.stopping ? 'Stopping; resources are being released' : cancelled ? 'Cancelled' : 'Failed', cancelled ? undefined : String(error));
+          this.state(this.stopping ? 'Stopping; resources are being released' : cancelled ? 'Cancelled' : 'Failed',
+            cancelled ? undefined : String(error), !cancelled && error instanceof GradleJdkError);
         }
         throw error;
+      } finally {
+        if (visible) this.log('[总耗时] action=' + message.action + ' ' + (performance.now() - started).toFixed(1) + ' ms；' + result + '\n');
+        this.flushGradleRefresh();
       }
     })();
     return operation.done;
   }
 
-  /** 功能：立即取消前台操作并发布停止清理状态，等待精确所属资源结束；输入状态按钮操作；输出幂等清理结果，不误杀外部应用；验证：android-build.test.js及浏览器停止回归。 */
-  // 回归：node --test tests/android-build.test.js，验证Attach/Stop零force-stop、Run保留定向停止以及启动中取消回收会话。
+  // 功能：立即取消前台操作并等待精确所属资源清理，重复 Stop 共用结果，不误杀外部应用。
+  // 输入：状态按钮或停用请求及本控制器拥有的进程、应用和会话。
+  // 输出：发布真实清理状态；记录 Stop 自身完成或失败及单次耗时，不把取消前台等同全部停止。
+  // 验证：node --test tests/android-build.test.js，覆盖 operation output、取消、真实 close、会话终止及零误杀回归。
   private stop(): Promise<void> {
     if (this.stopping) return this.stopping;
+    const started = performance.now();
+    let result = '失败';
+    this.log('\n--- Stop 开始；等待所属资源清理 ---\n');
     const operation = this.operation;
     const child = this.child;
     this.cleanupPending = false;
@@ -573,12 +846,16 @@ export class AndroidBuildController implements vscode.Disposable {
       this.cleanupPending = false;
       this.activeAction = undefined;
       this.state('Stopped');
+      result = '完成；所属资源已释放';
+      this.log('[结果] Stop ' + result + '\n');
+      this.flushGradleRefresh();
     }, error => {
       this.stopping = undefined;
       this.cleanupPending = true;
       this.state('Stop failed; resources may still be active', String(error));
+      this.log('[结果] Stop 失败；资源可能仍在运行：' + String(error) + '\n');
       throw error;
-    });
+    }).finally(() => { this.log('[总耗时] action=stop ' + (performance.now() - started).toFixed(1) + ' ms；' + result + '\n'); });
     operation?.controller.abort(new Cancelled());
     this.state('Stopping; resources are being released');
     return this.stopping;
@@ -588,6 +865,9 @@ export class AndroidBuildController implements vscode.Disposable {
   async dispose(): Promise<void> {
     this.disposed = true;
     try { await this.stop(); }
-    finally { try { await this.tooling.dispose(); } finally { this.output.dispose(); } }
+    finally {
+      try { await this.tooling.dispose(); }
+      finally { try { this.flushOutput(); } finally { this.outputClosed = true; this.output.dispose(); } }
+    }
   }
 }

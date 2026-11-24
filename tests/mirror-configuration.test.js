@@ -2,7 +2,7 @@
  * 功能点：镜像配置持久化及Build/Explorer接线。
  * 受影响对象：extension.activate、配置监听与延迟项目读取器。
  * 复现路径：Node>=22，加载真实activate，隔离registerAndroidDebugging和registerJvmDebugger。
- * 测试范围：初始化、配置恢复与失败、监听释放、布局及项目读取错误传播。
+ * 测试范围：初始化、镜像配置恢复、Gradle JDK 配置事件分流、设置命令与面板诊断、监听释放及项目读取错误传播。
  * 执行入口：node --test tests/mirror-configuration.test.js。
  * 预期结果：配置与只读闭包保持原契约，不加载调试引擎。
  * 判据：既有配置、资源归属、布局和延迟读取断言全部满足。
@@ -15,6 +15,8 @@ const vm = require('node:vm');
 const { transformSync } = require('esbuild');
 
 // 执行真实activate配置及Build/Explorer接线；Node>=22 VM回归断言命名空间读写、恢复、资源归属和只读provider的延迟取值/错误传播。
+class FixtureJdkError extends Error {}
+
 function fixture(initializeError) {
   const f = { value: false, workspaceValue: undefined, workspaceMode: undefined, globalMode: undefined, writes: [], applied: [], errors: [], instances: [], subscriptions: [], fail: false, gradleJavaHomeCalls: 0 };
   const listener = { disposed: false, dispose() { this.disposed = true; } };
@@ -36,7 +38,7 @@ function fixture(initializeError) {
     constructor(ext, action, preference) { this.preference = preference; f.instances.push(this); }
     async applyDeviceViewMode(visible) { if (f.rejectApply) throw new Error('stream failed'); f.applied.push(visible); }
   }
-  const deps = { './android-debugger/debugging': { registerAndroidDebugging: () => ({ async dispose() {} }) }, './android-debugger/jvm-debugger/adapter': { registerJvmDebugger() {} }, './gradleJavaHome': { async ensureGradleJavaHome() { f.gradleJavaHomeCalls++; }, async selectGradleJavaHome() { f.gradleSelections = (f.gradleSelections || 0) + 1; if (f.gradleSelectionError) throw f.gradleSelectionError; } }, './deviceExplorer': { DeviceExplorerController: class {
+  const deps = { './android-debugger/debugging': { registerAndroidDebugging: () => ({ async dispose() {} }) }, './android-debugger/jvm-debugger/adapter': { registerJvmDebugger() {} }, './gradleJavaHome': { GRADLE_JAVA_HOME_SETTING: 'android-ide.gradle.java.home', GradleJdkError: FixtureJdkError, async ensureGradleJavaHome(report) { f.gradleJavaHomeCalls++; if (f.missingJdk) report(f.missingJdk); }, async selectGradleJavaHome() { f.gradleSelections = (f.gradleSelections || 0) + 1; if (f.gradleSelectionError) throw f.gradleSelectionError; } }, './deviceExplorer': { DeviceExplorerController: class {
     // 保存只读provider但激活时不取值，wiring回归验证Build尚未创建时无访问。
     constructor(post, currentApplicationId, resolveDebugProject) { this.currentApplicationId = currentApplicationId; this.resolveDebugProject = resolveDebugProject; f.explorer = this; }
     async dispose() {}
@@ -44,6 +46,8 @@ function fixture(initializeError) {
     // 记录实例和读取次数，供真实activate的闭包回归检查当前选择与错误不被缓存/吞掉。
     constructor() { f.build = this; this.reads = 0; this.applicationId = 'com.example.app'; }
     async initialize() { this.initialized = true; if (initializeError) throw initializeError; }
+    onGradleJavaHomeChanged() { this.jdkRefreshes = (this.jdkRefreshes ?? 0) + 1; }
+    reportGradleJdkError(error) { (this.jdkErrors ??= []).push(error); }
     // 返回替身当前ID或抛metadata错误；wiring回归断言调用次数和相同异常。
     currentApplicationId() { this.reads++; if (this.error) throw this.error; return this.applicationId; }
     // 精确记录Attach提供方入参，wiring回归验证signal与当前模型结果不被缓存或吞错。
@@ -76,6 +80,41 @@ test('Gradle Setting command opens the picker and displays failures', async () =
   f.gradleSelectionError = new Error('settings write failed');
   await f.openGradleSetting();
   assert.deepEqual(f.errors, ['Error: settings write failed']);
+});
+
+// 功能点：设置和启动的 JDK 错误进入现有面板状态，不弹出配置链接通知。
+// 受影响对象：extension.activate、设置命令及 Build 诊断入口。
+// 复现路径：激活时报告缺失 JDK，再执行设置命令让选择拒绝。
+// 测试范围：同一错误对象交给面板，普通错误保留原有通知。
+// 执行入口：node --test tests/mirror-configuration.test.js。
+// 预期结果：面板收到两次诊断，通知记录为空。
+// 判据：错误对象、顺序和零通知符合断言。
+test('extension reports JDK setup failures in Device Tools instead of notifications', async () => {
+  const f = fixture();
+  f.missingJdk = new FixtureJdkError('Missing Java runtime');
+  f.activate();
+  const invalid = new FixtureJdkError('Invalid JDK path');
+  f.gradleSelectionError = invalid;
+  await f.openGradleSetting();
+  assert.deepEqual(Array.from(f.build.jdkErrors), [f.missingJdk, invalid]);
+  assert.deepEqual(f.errors, []);
+});
+
+// 功能点：宿主配置事件仅把 Gradle JDK 改动派给构建控制器。
+// 受影响对象：extension.activate、设置监听、Gradle 刷新入口和镜像配置动作。
+// 复现路径：真实激活后投递无关设置和共享 JDK 设置事件。
+// 测试范围：按精确键匹配、不触发设备刷新或镜像、配置更新由自身选择器完成。
+// 执行入口：node --test tests/mirror-configuration.test.js。
+// 预期结果：只有共享键事件触发一次 Gradle 模型刷新请求。
+// 判据：调用计数和镜像、配置写入账本满足断言。
+test('extension routes Gradle JDK configuration events only to the Build controller', () => {
+  const f = fixture(); f.activate();
+  f.listener({ affectsConfiguration: key => key === 'unrelated.setting' });
+  assert.equal(f.build.jdkRefreshes, undefined);
+  f.listener({ affectsConfiguration: key => key === 'android-ide.gradle.java.home' });
+  assert.equal(f.build.jdkRefreshes, 1);
+  assert.deepEqual(f.applied, []);
+  assert.deepEqual(f.writes, []);
 });
 
 // npm test：按钮默认写用户配置，已有工作区覆盖时只更新覆盖值，配置写入失败向按钮传播。
