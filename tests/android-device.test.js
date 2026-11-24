@@ -1,7 +1,7 @@
 // 功能点：DebugDevice 的设备操作与自有 JDWP 资源生命周期。
 // 受影响对象：devices、clients、launch、stop、clearDebugApp、forward、resume、abis；真实 FrameReader。
 // 复现路径：加载当前 TypeScript 源码，仅替换 execFile、AdbSmartSocket 方法、SDK 路径和 net.Socket 外部边界。
-// 测试范围：正常枚举、精确进程匹配、旧快照、安装及 Launcher、安全输入、握手与回复、取消、EOF、清理聚合、ABI 隔离及已安装/隐藏系统同名包段。
+// 测试范围：正常枚举、含空格线程名与精确进程匹配、旧快照、安装及 Launcher、安全输入、握手与回复、取消、EOF、清理聚合、ABI 隔离及已安装/隐藏系统同名包段。
 // 执行入口：node --test tests/android-device.test.js；完整回归使用npm test。
 // 预期结果：断言命令、事件顺序、错误对象、协议字节及资源释放，整个过程不连接真实设备或网络。
 // 判据：所有用例通过且无悬挂读取、错误被吞或其他包 ABI 混入；任一断言失败即失败。
@@ -200,6 +200,23 @@ test('客户端首帧关闭后匹配ps，保留取消断线与清理双错误', 
   assert.equal(aborted.closed(), 1);
   const eof = new Error('track EOF');
   await assert.rejects(fixture({ track: t => { t.onPids([10]); t.onError(eof); } }).device.clients(), error => error === eof);
+});
+
+// 功能：复现真机合法内核线程名中的空格；输入 PID/NAME 两列及调试 PID；输出仅精确包客户端，不把名称中的空格拆列。
+// 验证：node --test --test-name-pattern="ps进程名含空格" tests/android-device.test.js；畸形 PID、空名称仍拒绝。
+test('ps进程名含空格时不阻断Attach和Launch目标查询', async () => {
+  const ps = 'PID NAME                       \r\n  213 [irq/24-11240000.mmc cd]\r\n  224 [fgauge gct]\r\n  225 worker thread\r\n  226 com.example.app helper\r\n  227 com.example.app\r\n  228 com.example.app:remote\r\n';
+  const attached = fixture({ track: t => t.onPids([213, 224, 225, 226, 227, 228]), shell: () => ps });
+  assert.deepEqual(await attached.device.clients(), [
+    { pid: 227, packageName: pkg }, { pid: 228, packageName: pkg },
+  ]);
+  assert.equal(attached.closed(), 1);
+  const launched = fixture({ track: t => t.onPids([213, 224, 226, 227, 228]), shell: command => command.startsWith('ps ') ? ps : '' });
+  assert.equal(await launched.device.launch(pkg, '.MainActivity', undefined, new AbortController().signal), 227);
+  assert.equal(launched.closed(), 1);
+  for (const row of ['123', '123   ', '-1 name', '1.5 name', '9007199254740992 name']) {
+    await assert.rejects(fixture({ track: t => t.onPids([123]), shell: () => 'PID NAME\n' + row + '\n' }).device.clients());
+  }
 });
 
 // 功能：验证启动事件门和旧快照精确目标；输入安装、Launcher、跟踪及 ps；输出主进程；验证：此测试入口。

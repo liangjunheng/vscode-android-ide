@@ -51,12 +51,12 @@ function adb(args: string[], signal?: AbortSignal): Promise<string> {
   });
 }
 
-// 功能：解析唯一PID和精确进程名；输入ps固定列输出；输出进程表；验证：模拟设备客户端和启动用例。
+// 功能：按 PID 与末列完整 NAME 解析进程表，保留名称内部空格；输入 ps 固定两列输出；输出精确进程名，非法 PID 或空名称仍报错；验证：android-device.test.js 的空格线程名、客户端及启动回归。
 function processes(text: string): { pid: number; name: string }[] {
   const lines = text.trim().split(/\r?\n/);
   if (!/^\s*PID\s+NAME\s*$/.test(lines.shift() || '')) { throw new Error('非法ps列头'); }
   return lines.filter(line => line.trim()).map(line => {
-    const match = /^\s*(\d+)\s+(\S+)\s*$/.exec(line);
+    const match = /^[ \t]*(\d+)[ \t]+(\S(?:[^\r\n]*\S)?)[ \t]*$/.exec(line);
     if (!match) { throw new Error('非法ps进程行'); }
     const pid = Number(match[1]); checkPid(pid);
     return { pid, name: match[2] };
