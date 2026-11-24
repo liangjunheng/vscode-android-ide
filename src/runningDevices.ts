@@ -59,9 +59,13 @@ export class RunningDeviceView implements vscode.WebviewViewProvider {
   // 将构建状态交给当前 Webview；npm test build panel bridge 验证快照投递。
   publishBuildState(message: unknown) { this.post(message); }
 
+  // 功能：读取设备面板和投屏工具栏所需的 SVG 图标，包含独立的设备重启图标。
+  // 输入：扩展根目录下 media/icons 中的现役 SVG 文件。
+  // 输出：以图标名为键的 SVG 文本，供 Webview 模板内联使用。
+  // 验证：npm run typecheck，以及 npm test 中 tests/mirror-interaction.test.js 的重启按钮顺序、图标和事件回归。
   private icons(): Record<string, string> {
     const out: Record<string, string> = {};
-    for (const n of ['back', 'home', 'overview', 'power', 'volume-up', 'volume-down', 'rotate', 'screenshot', 'record', 'rotate-left', 'rotate-right', 'virtual-dark', 'virtual-light', 'physical-dark', 'physical-light', 'pair-over-wifi', 'logcat', 'debug-attach']) {
+    for (const n of ['back', 'home', 'overview', 'power', 'restart-device', 'volume-up', 'volume-down', 'rotate', 'screenshot', 'record', 'rotate-left', 'rotate-right', 'virtual-dark', 'virtual-light', 'physical-dark', 'physical-light', 'pair-over-wifi', 'logcat', 'debug-attach']) {
       out[n] = fs.readFileSync(path.join(this.extPath, 'media', 'icons', `${n}.svg`), 'utf8');
     }
     return out;
@@ -573,10 +577,10 @@ export class RunningDeviceView implements vscode.WebviewViewProvider {
 // 输入资源和模式，在设备选择框后输出投屏/Explorer/Processes图标组，不生成Wi-Fi按钮；build-panel-ui与device-view-mode回归验证同排顺序、移除绑定与四态恢复。
 // 输入资源和 mirrorVisible 配置，输出含初始 mirror-hidden/data-mirror-visible 的页面；npm test build panel initial mirror state 与 bridge 回归验证初始状态和资源传递。
 // 共享下拉资源随页面生成；npm test 的 dropdown 接线断言及 LOGCAT_BROWSER=1 dropdown 回归验证图标、主题和原生选择。
-// 功能：生成设备面板及共享构建栏，变体分隔线后依次放置独立 Build、Run，保留下方构建与停止入口。
+// 功能：生成设备面板及共享构建栏，变体分隔线后依次放置独立 Build、Run，并将设备重启按钮放在电源右侧且使用专用图标。
 // 输入：Webview、图标及页面资源；前置条件是资源 URI 与设备视图模式已准备完成。
-// 输出：页面 HTML，提供唯一 build-target-build ID、原生变体选择与独立加载节点，不改变其他业务接线。
-// 验证：tests/build-panel-ui.test.js 的模板接线；tests/logcat-browser.test.js 的 run mode、variants search、240px布局及加载回归。
+// 输出：页面 HTML，提供唯一 build-target-build ID、原生变体选择、独立加载节点和顺序明确的投屏工具栏，不改变其他业务接线。
+// 验证：tests/build-panel-ui.test.js 的模板接线；tests/logcat-browser.test.js 的 run mode、variants search、240px布局及加载回归；tests/mirror-interaction.test.js 的重启按钮位置、图标和 reboot 事件。
 function html(webview: vscode.Webview, codicons: vscode.Uri, icons: Record<string, string>, art: { dark: string; light: string; panel: string; style: string; mirrorVisible: boolean; deviceViewMode: DeviceViewMode; processesScript: string; processesStyle: string; explorerScript: string; explorerStyle: string; dropdownStyle: string; }) {
   return /* html */ `<!DOCTYPE html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: ${webview.cspSource}; style-src 'unsafe-inline' ${webview.cspSource}; font-src ${webview.cspSource}; script-src 'unsafe-inline' ${webview.cspSource};">
@@ -645,8 +649,9 @@ body.empty #empty{display:flex}
 <div id="menu"><div id="m-frame">Show Device Frame</div><div id="m-ext">Extended Controls</div><div id="m-log">Show Logcat</div></div>
 <div id="empty"><img class="dk" src="${art.dark}" alt=""><img class="lt" src="${art.light}" alt="">
 <div>To mirror a physical device, connect it via USB cable or over Wi-Fi.<br>To launch a virtual device, start one from <a id="open-dm">Select Device</a>.</div></div>
-<div id="wrap"><div id="stage"><div id="bar"><div class="tool-group" role="group" aria-label="Power and volume">
+<div id="wrap"><div id="stage"><div id="bar"><div class="tool-group" role="group" aria-label="Power, restart and volume">
 <button data-k="26" title="Power">${icons['power']}</button>
+<button id="ref" title="Restart device" aria-label="Restart device">${icons['restart-device']}</button>
 <button data-k="24" title="Volume up">${icons['volume-up']}</button>
 <button data-k="25" title="Volume down">${icons['volume-down']}</button>
 </div><span class="sep" aria-hidden="true"></span><div class="tool-group" role="group" aria-label="Rotation">
@@ -656,7 +661,6 @@ body.empty #empty{display:flex}
 <button id="shot" title="Take screenshot">${icons['screenshot']}</button>
 <button id="rec" title="Record screen">${icons['record']}</button>
 </div><span class="sep" aria-hidden="true"></span><div class="tool-group" role="group" aria-label="Device tools">
-<button id="ref" title="Restart device"><i class="codicon codicon-debug-restart"></i></button>
 <button id="more" title="More"><i class="codicon codicon-kebab-vertical"></i></button></div></div>
 <div id="frame" data-state="loading"><div id="placeholder" role="status" aria-live="polite"><i class="codicon codicon-loading codicon-modifier-spin" aria-hidden="true"></i><span id="placeholder-text">正在加载...</span></div><img id="screen" tabindex="0" draggable="false"><canvas id="cv" tabindex="0"></canvas><img id="bk" draggable="false" alt=""><img id="fg" draggable="false" alt=""></div><div id="navigation" role="group" aria-label="Android navigation">
 <button data-k="4" title="Back" aria-label="Back">${icons['back']}</button>
