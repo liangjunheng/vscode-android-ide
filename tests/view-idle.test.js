@@ -1,4 +1,4 @@
-// 功能点：视图闲置生命周期；受影响对象：RunningDeviceView、Explorer、Processes及传输资源；复现路径：建立连接后切走、恢复、超过60秒及取消在途创建/截图；测试范围：现有scrcpy/gRPC路由、独立截图方法、精确期限及异常回收；执行入口：node --test tests/view-idle.test.js；预期结果：复用存活连接并按所有权释放；判据：全部时钟、取消、关闭及调用次数断言通过。
+// 功能点：视图闲置生命周期；受影响对象：RunningDeviceView、Explorer、Processes及传输资源；复现路径：建立连接后切走、恢复、超过60秒及取消在途创建/截图，并用独立ADB forward/reverse命名空间验证Scrcpy清理；测试范围：现有scrcpy/gRPC路由、独立截图方法、精确期限、异常回收、转发删除成功与失败；执行入口：node --test tests/view-idle.test.js；预期结果：复用存活连接并按所有权释放自身forward，失败不伪报成功；判据：全部时钟、取消、关闭、命名空间及调用次数断言通过。
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
@@ -161,9 +161,12 @@ test('all three views expire independently without disconnecting the active view
     await m.view.applyDeviceViewMode('mirror');assert.equal(m.records.length,2);clock.advance(30000);await f.controller.transition;assert.equal(f.watchers[0].closed,true);assert.equal(m.records[1].connected,true);
   }finally{await m.view.dispose();await f.controller.dispose();assert.equal(clock.timers.size,0);}
 });
-// 真实Scrcpy模块的依赖边界：每个外部异步阶段都有可控完成事件，断言无迟到资源创建。
+// 功能：执行真实Scrcpy模块并用可控宿主事件覆盖启动、握手和关闭路径。
+// 输入：测试时钟与外部异步阶段控制项；ADB模拟器独立保存forward和reverse监听器。
+// 输出：真实会话、调用记录、socket、监听器集合及各阶段完成事件。
+// 验证：node --test tests/view-idle.test.js。
 function scrcpy(clock,options={}){
-  const calls=[],sockets=[],socketReady=deferred(),pushReady=deferred(),forwardReady=deferred();let closes=0,kills=0;
+  const calls=[],sockets=[],socketReady=deferred(),pushReady=deferred(),forwardReady=deferred(),forwards=new Set(),reverses=new Set(),cleanupErrors=[];let closes=0,kills=0;
   class Socket extends EventEmitter {
     // 保存真实net.Socket流控接口的暂停状态，验证首包交接后恢复读取。
     pause(){this.paused=true;this.pauses=(this.pauses||0)+1;return this;}
@@ -174,36 +177,54 @@ function scrcpy(clock,options={}){
   }
   const sdk={adbPath:()=> 'adb',sdkRoot:()=> 'sdk',freePort:async()=>31415,
     runBuffer:async(cmd,args,signal)=>{calls.push(['push',...args]);pushReady.resolve(signal);if(options.push)return options.push(signal);return Buffer.alloc(0);},
-    adb:async(serial,...args)=>{calls.push(args);if((args[0]==='forward'||args[0]==='reverse')&&args[1]!=='--remove'){forwardReady.resolve();if(options.forward)await options.forward.promise;}if(args[1]==='--remove'&&options.remove)await options.remove.promise;}};
+    adb:async(serial,...args)=>{
+      calls.push(args);
+      if(args[1]==='--remove'){
+        if(options.remove)await options.remove.promise;
+        if(options.removeError)throw options.removeError;
+        const listeners=args[0]==='forward'?forwards:args[0]==='reverse'?reverses:undefined;
+        if(!listeners?.has(args[2]))throw new Error(`adb.exe: error: listener '${args[2]}' not found`);
+        listeners.delete(args[2]);return;
+      }
+      if(args[0]==='forward')forwardReady.resolve();
+      if(options.forward)await options.forward.promise;
+      if(args[0]==='forward')forwards.add(args[1]);
+      else if(args[0]==='reverse')reverses.add(args[1]);
+    }};
   const deps={'./sdk':sdk,net:{connect:()=>{const socket=new Socket();sockets.push(socket);socketReady.resolve(socket);queueMicrotask(()=>{socket.emit('connect');if(sockets.length===1)socket.emit('data',Buffer.from([0]));});return socket;},createServer:handler=>{const server=new EventEmitter();server.handler=handler;server.listen=(_port,_host,callback)=>{callback();return server;};server.close=()=>{};return server;}},child_process:{spawn:()=>{calls.push(['spawn']);const proc=new EventEmitter();proc.stdout=new EventEmitter();proc.stderr=new EventEmitter();proc.exitCode=null;proc.kill=()=>{kills++;proc.exitCode=0;proc.emit('exit');};return proc;}}};
-  const {ScrcpySession}=load('scrcpy.ts',deps,clock);
+  const {ScrcpySession}=load('scrcpy.ts',deps,clock,{console:{error:(...args)=>cleanupErrors.push(args)}});
   const session=new ScrcpySession('phone','jar',{onPacket(){},onClose(){closes++;}});
-  return {session,calls,sockets,socketReady,pushReady,forwardReady,get closes(){return closes;},get kills(){return kills;}};
+  return {session,calls,sockets,socketReady,pushReady,forwardReady,forwards,reverses,cleanupErrors,get closes(){return closes;},get kills(){return kills;}};
 }
 // push取消信号到达执行层，取消后不取得端口、不建立forward或子进程。
 test('actual scrcpy push cancellation prevents every later startup resource',async()=>{
   const clock=new Clock(),f=scrcpy(clock,{push:signal=>new Promise((resolve,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}))});
   const starting=f.session.start(),failed=assert.rejects(starting,{name:'AbortError'});const signal=await f.pushReady.promise;await f.session.stop();await failed;assert.equal(signal.aborted,true);assert.equal(f.calls.length,1);assert.equal(f.session.connected,false);assert.equal(clock.timers.size,0);
 });
-// forward ACK之后才能移除；停止后迟到ACK必须回收且不能继续spawn。
+// forward ACK之后才能移除；停止后迟到ACK必须精确删除自身forward一次且不能继续spawn。
 test('actual scrcpy cancels startup during forward and removes its acknowledged forward once',async()=>{
   const clock=new Clock(),gate=deferred(),f=scrcpy(clock,{forward:gate});const starting=f.session.start(),failed=assert.rejects(starting,{name:'AbortError'});
-  await f.forwardReady.promise;await f.session.stop();assert.equal(f.calls.some(c=>c[1]==='--remove'),false);gate.resolve();await failed;await f.session.stop();assert.equal(f.calls.filter(c=>c[1]==='--remove').length,1);assert.equal(f.calls.some(c=>c[0]==='spawn'),false);assert.equal(f.session.connected,false);
+  await f.forwardReady.promise;await f.session.stop();assert.equal(f.calls.some(c=>c[1]==='--remove'),false);gate.resolve();await failed;await f.session.stop();assert.equal(f.calls.filter(c=>c[1]==='--remove').length,1);assert.deepEqual(f.calls.find(c=>c[1]==='--remove'),['forward','--remove','tcp:31415']);assert.equal(f.forwards.size,0);assert.equal(f.reverses.size,0);assert.equal(f.calls.some(c=>c[0]==='spawn'),false);assert.equal(f.session.connected,false);
 });
 // 握手socket或ECONNREFUSED重试计时器都属于该连接，取消后推进时钟不能再connect。
 test('actual scrcpy handshake cancellation destroys sockets and clears retry timer',async()=>{
   for(const refused of [false,true]){const clock=new Clock(),f=scrcpy(clock);const starting=f.session.start(),failed=assert.rejects(starting,{name:'AbortError'});const socket=await f.socketReady.promise;
     if(refused){socket.emit('error',Object.assign(new Error('not ready'),{code:'ECONNREFUSED'}));socket.destroy();assert.equal(clock.timers.size,1);}
-    await f.session.stop();await failed;clock.advance(10000);assert.equal(socket.destroyed,true);assert.equal(f.sockets.length,1);assert.equal(clock.timers.size,0);assert.equal(f.kills,1);assert.equal(f.closes,1);assert.equal(f.calls.filter(c=>c[1]==='--remove').length,1);}
+    await f.session.stop();await failed;clock.advance(10000);assert.equal(socket.destroyed,true);assert.equal(f.sockets.length,1);assert.equal(clock.timers.size,0);assert.equal(f.kills,1);assert.equal(f.closes,1);assert.equal(f.calls.filter(c=>c[1]==='--remove').length,1);assert.deepEqual(f.calls.find(c=>c[1]==='--remove'),['forward','--remove','tcp:31415']);assert.equal(f.forwards.size,0);assert.equal(f.reverses.size,0);}
 });
 // 非启动拒绝错误不重试，失败对调用方可见，finally仍释放已拥有资源。
 test('actual scrcpy propagates fatal handshake errors without retry',async()=>{
   const clock=new Clock(),f=scrcpy(clock),error=Object.assign(new Error('denied'),{code:'EACCES'});const starting=f.session.start(),failed=assert.rejects(starting,e=>e===error);const socket=await f.socketReady.promise;socket.emit('error',error);socket.destroy();await failed;await f.session.stop();assert.equal(clock.timers.size,0);assert.equal(f.sockets.length,1);
 });
-// 正常启动后根据实际socket判断连接；关闭control立即断线，stop等待forward移除。
+// 正常启动后根据实际socket判断连接；关闭control立即断线，stop等待自身forward移除完成。
 test('actual scrcpy connected state follows sockets and stop awaits forward cleanup',async()=>{
   const clock=new Clock(),remove=deferred(),f=scrcpy(clock,{remove});const starting=f.session.start();const video=await f.socketReady.promise;video.emit('data',Buffer.from([0]));await starting;assert.equal(f.session.connected,true);assert.equal(f.sockets.length,2);assert.equal(video.pauses,1);assert.equal(video.resumes,1);assert.equal(video.paused,false);
-  f.sockets[1].destroy();assert.equal(f.session.connected,false);let done=false;const closing=f.session.stop().then(()=>{done=true;});await Promise.resolve();assert.equal(done,false);remove.resolve();await closing;assert.equal(done,true);assert.equal(video.destroyed,true);assert.equal(f.closes,1);assert.equal(f.kills,1);
+  f.sockets[1].destroy();assert.equal(f.session.connected,false);let done=false;const closing=f.session.stop().then(()=>{done=true;});await Promise.resolve();assert.equal(done,false);assert.equal(f.forwards.has('tcp:31415'),true);remove.resolve();await closing;assert.equal(done,true);assert.equal(video.destroyed,true);assert.equal(f.closes,1);assert.equal(f.kills,1);assert.deepEqual(f.calls.find(c=>c[1]==='--remove'),['forward','--remove','tcp:31415']);assert.equal(f.forwards.size,0);assert.equal(f.reverses.size,0);
+});
+// ADB删除失败必须向调用方传播并保留映射证据，不能提前放弃forward所有权或改删reverse。
+test('actual scrcpy keeps its forward when ADB cleanup fails',async()=>{
+  const clock=new Clock(),error=new Error('device disconnected'),f=scrcpy(clock,{removeError:error});const starting=f.session.start();const video=await f.socketReady.promise;video.emit('data',Buffer.from([0]));await starting;
+  await assert.rejects(f.session.stop(),reason=>reason===error);assert.deepEqual(f.calls.find(c=>c[1]==='--remove'),['forward','--remove','tcp:31415']);assert.equal(f.forwards.has('tcp:31415'),true);assert.equal(f.reverses.size,0);assert.equal(f.session.connected,false);assert.equal(f.cleanupErrors.length,1);assert.equal(f.cleanupErrors[0][1],error);assert.equal(clock.timers.size,0);
 });
 // 真实EmulatorSession以外部gRPC回调控制启动阶段，验证关闭后不再调用下一阶段。
 function emulator(clock){

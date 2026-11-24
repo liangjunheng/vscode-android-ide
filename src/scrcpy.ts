@@ -183,10 +183,16 @@ export class ScrcpySession {
     this.h.onClose(reason); return this.closing;
   }
 
-  // 只删除实际创建完成的forward，创建期间取消由start在ACK后回收；view-idle回归验证无提前删除/重复删除。
+  /**
+   * 功能：仅删除本会话创建成功且仍由本会话持有的 ADB forward。
+   * 输入：当前设备序列号、已确认端口及 forwarded 所有权状态。
+   * 输出：ADB 确认删除后清除所有权；失败时保留所有权并抛出原始错误。
+   * 验证：node --test --test-name-pattern="actual scrcpy" tests/view-idle.test.js。
+   */
   private async removeForward(): Promise<void> {
-    if (!this.forwarded) { return; } this.forwarded = false;
-    await adb(this.serial, 'reverse', '--remove', `tcp:${this.port}`);
+    if (!this.forwarded) { return; }
+    await adb(this.serial, 'forward', '--remove', `tcp:${this.port}`);
+    this.forwarded = false;
   }
 
   // 明确停止返回真实清理Promise，提供方销毁会等待；view-idle回归验证forward关闭完成。
