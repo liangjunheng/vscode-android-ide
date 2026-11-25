@@ -13,7 +13,7 @@ const { performance } = require('node:perf_hooks');
 // 受影响对象：GradleToolingServer.query/readVariants、GradleToolingClient.query、VariantTask、validateAndroidVariants/validateVariantTasks 及缓存使用者。
 // 复现路径：安装项目依赖；单元入口替换 Java 进程，真实入口额外提供已打包 JAR、JDK 和下述环境变量。
 // 测试范围：项目 JDK/SDK 的精确进程路径、子进程环境隔离及切换关闭屏障、刷新、大包分片、取消、变体/完整任务能力、签名依赖闭包、严格协议与真实 Gradle JVM。
-// 自检入口：node --check tests/gradle-tooling.test.js、esbuild.transformSync 解析 src/gradleTooling.ts 与 git diff --check；只检查语法与差异，不执行测试或落盘。
+// 自检入口：node --check tests/gradle-tooling.test.js、esbuild.transformSync 解析 src/android-compiler/gradleTooling.ts 与 git diff --check；只检查语法与差异，不执行测试或落盘。
 // 执行入口：npm test（package.json 声明的测试入口）；真实环境配置见各可选入口。
 // 预期结果：能力布尔值与模型完全一致，目标标记唯一，失败不返回空模型或执行回落。
 // 判据：断言全部通过才成功；真实入口跳过不代表真实 Gradle/AGP 验证通过。
@@ -24,7 +24,7 @@ const { performance } = require('node:perf_hooks');
  * 验证：本文件定向入口；此静态断言不替代真实 Gradle 环境验证。
  */
 test('Tooling action passes the service project environment to Gradle', () => {
-  const source = fs.readFileSync(path.join(__dirname, '../src/gradle-tooling/GradleToolingServer.java'), 'utf8');
+  const source = fs.readFileSync(path.join(__dirname, '../src/android-compiler/gradle-tooling/GradleToolingServer.java'), 'utf8');
   assert.match(source, /\.setJavaHome\(new File\(System\.getProperty\("java\.home"\)\)\)\s*\.setEnvironmentVariables\(System\.getenv\(\)\)/);
 });
 
@@ -34,7 +34,7 @@ test('Tooling action passes the service project environment to Gradle', () => {
 /// 验证：本文件全部客户端和共享校验用例。
 function loadClient(deps = {}) {
   const module = { exports: {} };
-  vm.runInNewContext(transformSync(fs.readFileSync(path.join(__dirname, '../src/gradleTooling.ts'), 'utf8'), { loader: 'ts', format: 'cjs' }).code,
+  vm.runInNewContext(transformSync(fs.readFileSync(path.join(__dirname, '../src/android-compiler/gradleTooling.ts'), 'utf8'), { loader: 'ts', format: 'cjs' }).code,
     { module, exports: module.exports, Buffer, process, require: id => deps[id] || require(id) });
   return module.exports;
 }

@@ -22,7 +22,7 @@ const buildScript = path.join(root, 'scripts', 'build-jvm-debugger.cjs');
 const shadedServices = [
   { pom: 'src/android-debugger/jvm-debugger/upstream/adapter/pom.xml', jar: 'resources/jvm-debugger/kotlin-debug-adapter.jar', main: 'dev.ktdebug.MainKt' },
   {
-    pom: 'src/gradle-tooling/pom.xml', jar: 'resources/gradle-tooling-server.jar', main: 'android.tools.gradle.GradleToolingServer',
+    pom: 'src/android-compiler/gradle-tooling/pom.xml', jar: 'resources/gradle-tooling-server.jar', main: 'android.tools.gradle.GradleToolingServer',
     license: 'META-INF/LICENSE.txt', originalBytes: 1178, originalSha256: '4e7f90c86ab51278228bce153122f1d8df30149d13ce9ef524c8444a84c32dcc',
     externalLicense: 'resources/gradle-tooling-LICENSE.txt',
   },

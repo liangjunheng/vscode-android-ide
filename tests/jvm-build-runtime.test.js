@@ -280,7 +280,7 @@ test('process execution preserves argv and propagates spawn and exit failures', 
 function buildHarness(kind, scenario = '', javaVersion = 17) {
   const p = toolPaths();
   const adapter = path.join(root, 'src/android-debugger/jvm-debugger/upstream/adapter');
-  const directory = kind === 'jvm' ? adapter : path.join(root, 'src/gradle-tooling');
+  const directory = kind === 'jvm' ? adapter : path.join(root, 'src/android-compiler/gradle-tooling');
   const jar = path.join(directory, 'target', kind === 'jvm' ? 'kotlin-debug-adapter.jar' : 'gradle-tooling-server-1.0.0.jar');
   const output = path.join(root, 'resources', kind === 'jvm' ? 'jvm-debugger/kotlin-debug-adapter.jar' : 'gradle-tooling-server.jar');
   const license = path.join(root, 'src/android-debugger/jvm-debugger/upstream/LICENSE');

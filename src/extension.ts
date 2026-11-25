@@ -5,21 +5,22 @@ import { RunningDeviceView, DeviceViewMode } from './runningDevices';
 import { DeviceExplorerController } from './deviceExplorer';
 import { LogcatView } from './logcat';
 import { openExtendedControls } from './extendedControls';
-import { AndroidBuildController } from './androidBuild';
+import { AndroidBuildController } from './android-compiler/androidBuild';
 import { registerAndroidDebugging } from './android-debugger/debugging';
 import { initializeRuntimeContext, resetRuntimeContext } from './runtimeContext';
 import { registerJvmDebugger } from './android-debugger/jvm-debugger/adapter';
-import { ensureGradleJavaHome, GradleJdkError, selectGradleJavaHome } from './gradleJavaHome';
+import { ensureGradleJavaHome, GradleJdkError, selectGradleJavaHome } from './android-compiler/gradleJavaHome';
 import { selectAndroidSdkRoot } from './androidSdkSetting';
-import { stopAdbServer } from './adb-server/adb-server';
+import { ensureAdbServer, stopAdbServer } from './adb-server/adb-server';
 
 let closeDebuggers: (() => Promise<void>) | undefined;
 
 // 注册共享设备区域及配置监听，以延迟只读闭包将 Build 当前选择提供给 Explorer；输入扩展上下文，订阅交其释放，无返回值。
 // 构建状态广播两侧，动作共用一个控制器；node --test tests/build-panel-ui.test.js 断言双向选择/启停接线，tests/device-selection-sync.test.js 断言设备同步；mirror-configuration.test.js覆盖配置接线。
-export function activate(ctx: vscode.ExtensionContext) {
+export async function activate(ctx: vscode.ExtensionContext) {
   // 初始化唯一运行时上下文，集中管理当前平台和扩展内置依赖。
   initializeRuntimeContext(ctx.extensionPath);
+  await ensureAdbServer();
   // 显式四态配置优先，未配置则兼容旧布尔项；device-view-mode回归验证迁移与设置页同步。
   const readMode = (): DeviceViewMode => {
     const configuration = vscode.workspace.getConfiguration('android-ide');

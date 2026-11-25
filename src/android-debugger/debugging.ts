@@ -465,7 +465,7 @@ export function registerAndroidDebugging(context: vscode.ExtensionContext, selec
         if ([...runs].some(value => value.matches(config))) throw new Error('This Android debug configuration is already running');
         run = new DebugRun(config, mode, device, folder, () => runs.delete(run!), attachOutput, outputId, outputStarted);
         runs.add(run);
-        reportDebugConnection(config, run.connected);
+        reportDebugConnection(config, run.connected, destroy => run!.close(destroy));
         const cancel = () => run!.controller.abort(scope.signal.reason);
         scope.signal.addEventListener('abort', cancel, { once: true });
         try { const engine = await run.prepare(); scope.signal.throwIfAborted(); run.engineConfig = engine; return engine; }

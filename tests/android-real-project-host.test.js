@@ -118,7 +118,7 @@ function assertModel(model, info) {
 /** 加载当前生产 AGP 模型 API，按显式模块和变体查询；不复制源码发现逻辑或猜 src/main 根，记录全部 producer 来源。 */
 async function discover(selection, run, signal) {
   const loaded = { exports: {} };
-  vm.runInNewContext(transformSync(fs.readFileSync(path.join(root, 'src/androidProjectModel.ts'), 'utf8'), { loader: 'ts', format: 'cjs' }).code,
+  vm.runInNewContext(transformSync(fs.readFileSync(path.join(root, 'src/android-compiler/androidProjectModel.ts'), 'utf8'), { loader: 'ts', format: 'cjs' }).code,
     { module: loaded, exports: loaded.exports, require, AbortController }, { filename: 'androidProjectModel.ts' });
   return loaded.exports.discoverVariantSources(selection, run, signal);
 }
@@ -325,7 +325,7 @@ test('authorized real project VS Code JVM debugging', { skip: process.env.ANDROI
     ownedServerProcesses: text(['shell', 'ps', '-A', '-o', 'PID,ARGS']).split(/\r?\n/).filter(line => /\/dta-[0-9a-f-]+\/server(?:\s|$)/i.test(line)),
   });
   try {
-    for (const [label, file] of Object.entries({ apk: info.apk, source: info.source, extension: path.join(root, 'dist/extension.js'), backend: path.join(root, 'dist/android-jvm-debugger.js'), model: path.join(root, 'src/androidProjectModel.ts') })) resources.hashes[label] = { path: file, sha256: hash(file) };
+    for (const [label, file] of Object.entries({ apk: info.apk, source: info.source, extension: path.join(root, 'dist/extension.js'), backend: path.join(root, 'dist/android-jvm-debugger.js'), model: path.join(root, 'src/android-compiler/androidProjectModel.ts') })) resources.hashes[label] = { path: file, sha256: hash(file) };
     const model = await discover({ projectRoot: info.projectRoot, modulePath: info.modulePath, variant: info.variant, wrapper: info.wrapper }, async (command, args, cwd, signal) => {
       const windows = process.platform === 'win32';
       const joined = args.map(arg => /\s/.test(arg) ? '"' + arg + '"' : arg).join(' ');

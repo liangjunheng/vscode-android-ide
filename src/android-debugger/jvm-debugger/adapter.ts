@@ -5,7 +5,7 @@
  */
 import * as fs from 'fs';
 import * as vscode from 'vscode';
-import { GradleJdkError, requireGradleJavaRuntime } from '../../gradleJavaHome';
+import { GradleJdkError, requireGradleJavaRuntime } from '../../android-compiler/gradleJavaHome';
 import { verifyDebuggerJava } from './java';
 
 export const JVM_DEBUG_TYPE = 'android-jvm';

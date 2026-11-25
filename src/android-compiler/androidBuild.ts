@@ -3,21 +3,30 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { ChildProcess, spawn } from 'child_process';
 import { performance } from 'node:perf_hooks';
-import { adbPath, sdkRoot } from './sdk';
-import { DebugDevice } from './android-debugger/device';
-import { getAndroidDebugConfigurations, selectAndroidDebugConfiguration, startAndroidDebugging } from './android-debugger';
+import { adbPath, sdkRoot } from '../sdk';
+import { DebugDevice } from '../android-debugger/device';
+import { getAndroidDebugConfigurations, selectAndroidDebugConfiguration, startAndroidDebugging } from '../android-debugger';
 import { discoverVariantSources, NativeSourceModule } from './androidProjectModel';
 import { AndroidVariant, GradleToolingClient, validateAndroidVariants, validateVariantTasks, VariantTask } from './gradleTooling';
 import { classifyGradleJdkError, currentGradleJavaHome, GradleJdkError, requireGradleJavaRuntime } from './gradleJavaHome';
-import { omitAuto } from './android-debugger/autoConfig';
+import { omitAuto } from '../android-debugger/autoConfig';
+import { BuildInputTracker } from './buildInputTracker';
 
 interface Project { id: string; label: string; root: string; wrapper: string; tasks: string[]; variants: AndroidVariant[]; variantTasks: VariantTask[]; }
-interface DebugMode { id: 'dual' | 'jvm' | 'native'; }
-type ActiveAction = 'run' | 'debugLaunch' | 'debugAttach';
+const TOOLBAR_ACTIONS = ['runApp', 'debugLaunch', 'debugAttach'] as const;
+type ToolbarAction = typeof TOOLBAR_ACTIONS[number];
+type ActiveAction = 'run' | ToolbarAction;
+
+/** 功能：映射宿主动作为按钮状态；输入操作名；输出高亮动作或空；验证：tests/android-build.test.js。 */
+function activeToolbarAction(action?: string): ActiveAction | undefined {
+  if (action === 'run' || action === 'runApp' || action === 'debugLaunch' || action === 'debugAttach') return action;
+  return undefined;
+}
 interface ApkMetadata { applicationId: string; elements?: unknown; }
 interface Target { id: string; label: string; module: string; variant: string; task: string; action: VariantTask['action']; kind?: AndroidVariant['kind']; buildable: boolean; debuggable: boolean; installable: boolean; assemble: string; install: string; }
 interface RunMode { id: string; label: string; action: 'run' | 'debug'; config?: vscode.DebugConfiguration; }
-interface Operation { controller: AbortController; done: Promise<void>; action?: string; debugCleanup?: Promise<void>; }
+interface LaunchedApp { serial: string; packageName: string; cwd: string; }
+interface Operation { controller: AbortController; done: Promise<void>; action?: string; debugCleanup?: Promise<void>; stopDebugSession?: (destroy: boolean) => Promise<void>; preparedApp?: LaunchedApp; }
 interface OwnedProcess { child: ChildProcess; closed: Promise<void>; termination?: Promise<void>; }
 interface GradleProjectCache { projects: { root: string; tasks: string[]; variants: AndroidVariant[]; variantTasks: VariantTask[] }[]; }
 const GRADLE_CACHE_KEY = 'android-ide.gradleProjects.v1';
@@ -162,6 +171,15 @@ function apkMetadataFor(project: Project, target: Target): ApkMetadata | undefin
 // 保留其他调用方的只读包名契约；android-build.test.js验证多根/模块/变体选择与坏metadata传播。
 function applicationIdFor(project: Project, target: Target): string | undefined { return apkMetadataFor(project, target)?.applicationId; }
 
+/** 功能：递归收集目标模块 APK 输出。输入：APK 输出根目录。输出：所有 APK 文件路径；目录缺失返回空数组。验证：android-build.test.js 的 Variant 子目录和多输出场景。 */
+function collectApks(root: string): string[] {
+  if (!fs.existsSync(root)) return [];
+  return fs.readdirSync(root, { withFileTypes: true }).flatMap(entry => {
+    const file = path.join(root, entry.name);
+    return entry.isDirectory() ? collectApks(file) : entry.isFile() && entry.name.endsWith('.apk') ? [file] : [];
+  });
+}
+
 // 仅从完整ABI split输出集合读取构建约束；universal/缺失保持未知，不用单个split误判整个应用。
 // 回归：node --test tests/android-build.test.js验证split、universal、缺失及非法ABI，Native provider再结合设备实际ABI。
 function nativeAbisFor(meta: ApkMetadata | undefined): string[] | undefined {
@@ -203,13 +221,14 @@ export class AndroidBuildController implements vscode.Disposable {
   private operation?: Operation;
   private child?: OwnedProcess;
   private stopping?: Promise<void>;
+  private repeatAction?: { message: { type: 'buildPanel'; action: ToolbarAction }; serial?: string };
   private disposed = false;
-  private launched?: { serial: string; packageName: string; cwd: string };
+  private launched?: LaunchedApp;
   private debugSession?: vscode.DebugSession;
   private debugTermination?: vscode.Disposable;
   private runModeId = 'run';
-  private debugModeId: DebugMode['id'] = 'dual';
   private activeAction?: ActiveAction;
+  private activeSessionStop?: (destroy: boolean) => Promise<void>;
   private cleanupPending = false;
   private outputText = '';
   private pendingOutput = '';
@@ -219,6 +238,7 @@ export class AndroidBuildController implements vscode.Disposable {
   private snapshot?: Record<string, any>;
   private readonly output: vscode.OutputChannel;
   private readonly tooling: GradleToolingClient;
+  private readonly inputTracker = new BuildInputTracker();
 
   // 保存状态出口；调试会话监听在启动前建立并在所属会话终止后释放，避免错过立即终止事件。
   // 回归：node --test tests/android-build.test.js，验证立即终止后可重入且不误停其他会话。
@@ -353,7 +373,7 @@ export class AndroidBuildController implements vscode.Disposable {
     const busy = !this.stopping && !!this.operation && !this.operation.controller.signal.aborted;
     const gradleLoading = busy && this.operation?.action === 'refresh';
     this.snapshot = { type: 'buildState', projects: projects.map(p => ({ id: p.id, label: p.label })), project: this.projectId,
-      targets, target: this.targetId, targetVariant: target?.variant, targetBuildable: target?.buildable === true, targetDebuggable: target?.debuggable === true, targetInstallable: target?.installable === true, runMode: this.runModeId, runModes: [{ id: 'run', label: applicationLabel, action: 'run' as const }, ...runModes], debugMode: this.debugModeId, activeAction: this.activeAction, busy, stopping: !!this.stopping || this.cleanupPending, gradleLoading, running: !this.stopping && (!!this.launched || !!this.debugSession), status, ...(error ? { error, ...(canEditGradleJavaHome ? { canEditGradleJavaHome: true } : {}) } : {}) };
+      targets, target: this.targetId, targetVariant: target?.variant, targetBuildable: target?.buildable === true, targetDebuggable: target?.debuggable === true, targetInstallable: target?.installable === true, runMode: this.runModeId, runModes: [{ id: 'run', label: applicationLabel, action: 'run' as const }, ...runModes], activeAction: this.activeAction === 'runApp' ? 'run' : this.activeAction, toolbarAction: this.activeAction === 'run' ? undefined : this.activeAction, operationAction: this.operation?.action, busy, stopping: !!this.stopping || this.cleanupPending, cleanupFailed: this.cleanupPending, gradleLoading, running: !this.stopping && (!!this.launched || !!this.debugSession), status, ...(error ? { error, ...(canEditGradleJavaHome ? { canEditGradleJavaHome: true } : {}) } : {}) };
     this.post(this.snapshot);
   }
 
@@ -498,6 +518,7 @@ export class AndroidBuildController implements vscode.Disposable {
     this.check(operation);
     this.projects = projects;
     this.cachedProjects = undefined;
+    for (const project of projects) this.inputTracker.addProject(project.root);
     this.projectId = projects.find(project => project.id === this.selection.project)?.id
       || projects.find(project => project.id === this.projectId)?.id || projects[0]?.id || '';
     this.targetId = this.chooseDefault(projects.find(project => project.id === this.projectId));
@@ -539,14 +560,12 @@ export class AndroidBuildController implements vscode.Disposable {
     return selectAndroidDebugConfiguration(folder, undefined, signal);
   }
 
-  // 功能：按工具栏选择的模式和请求类型取得唯一内置调试配置。
-  // 输入：request 为 launch 或 attach；前置条件是 debugMode 已通过 handle 的白名单校验。
-  // 输出：返回对应的 android-debug 配置，Jvm 模式转换为内部 java；找不到配置时抛出错误。
-  // 验证：node --test tests/android-build.test.js --test-name-pattern="debug toolbar"。
+  // 功能：为工具栏取得默认 Dual 配置，F5 和 Logcat 的模式入口不变。
+  // 输入：Launch 或 Attach 请求；输出：对应的内置配置，缺失时直接报错。
+  // 验证：node --test --test-name-pattern="debug toolbar" tests/android-build.test.js。
   private selectedDebugConfiguration(request: 'launch' | 'attach'): vscode.DebugConfiguration {
-    const configMode = this.debugModeId === 'jvm' ? 'java' : this.debugModeId;
-    const config = getAndroidDebugConfigurations().find(item => item.request === request && item.mode === configMode);
-    if (!config) throw new Error('Invalid debug mode selection');
+    const config = getAndroidDebugConfigurations().find(item => item.request === request && item.mode === 'dual');
+    if (!config) throw new Error('Missing Dual Android debug configuration');
     return config;
   }
 
@@ -641,7 +660,7 @@ export class AndroidBuildController implements vscode.Disposable {
     if (action === 'build') {
       if (!target.buildable) throw new Error('The selected Gradle task has no associated assemble task for Build: ' + target.task);
       this.log('[阶段] 执行 assemble：' + target.assemble + '\n');
-      await this.runGradle(operation, project.wrapper, [target.assemble, '--console=plain'], project.root);
+      await this.inputTracker.runBuild(project.root, target.module + ':' + target.variant, () => this.runGradle(operation, project.wrapper, [target.assemble, '--console=plain'], project.root));
       this.check(operation);
       this.log('[阶段] assemble 完成\n');
       return 'Build succeeded';
@@ -669,8 +688,19 @@ export class AndroidBuildController implements vscode.Disposable {
     if (action === 'install' || effectiveAction === 'run') {
       this.state('Installing selected APK');
       this.log('[阶段] 执行 install（含所需构建）：' + target.install + '\n');
-      await this.runGradle(operation, project.wrapper, [target.install, '--console=plain'], project.root, serial);
-      this.check(operation);
+      const variantKey = target.module + ':' + target.variant;
+      if (target.kind !== 'application' || !target.variant || !this.inputTracker.isCurrent(project.root, variantKey)) {
+        await this.inputTracker.runBuild(project.root, variantKey, () => this.runGradle(operation, project.wrapper, [target.install, '--console=plain'], project.root, serial));
+        this.check(operation);
+      } else {
+        const metadata = apkMetadataFor(project, target);
+        if (!metadata) throw new Error('No APK metadata for ' + target.label);
+        const apk = path.join(project.root, ...target.module.split(':'), 'build', 'outputs', 'apk');
+        const files = collectApks(apk);
+        if (files.length !== 1) throw new Error('Cannot reuse APK without a unique APK output for ' + target.label);
+        await this.run(operation, adbPath(), ['-s', serial, 'install', '-r', files[0]], project.root);
+        this.check(operation);
+      }
       this.log('[阶段] install 完成\n');
       if (action === 'install') return 'Install succeeded';
       const packageName = packageFor(project, target);
@@ -691,12 +721,27 @@ export class AndroidBuildController implements vscode.Disposable {
     if (action === 'debugLaunch') {
       this.state('Building and installing debug APK');
       this.log('[阶段] 执行 install（含所需构建）：' + target.install + '\n');
-      await this.runGradle(operation, project.wrapper, [target.install, '--console=plain'], project.root, serial);
+      const variantKey = target.module + ':' + target.variant;
+      let apkPath: string | undefined;
+      if (target.kind === 'application' && target.variant && this.inputTracker.isCurrent(project.root, variantKey)) {
+        const metadata = apkMetadataFor(project, target);
+        const apkDir = path.join(project.root, ...target.module.split(':'), 'build', 'outputs', 'apk');
+        const files = collectApks(apkDir);
+        if (metadata && files.length === 1) apkPath = files[0];
+      }
+      if (apkPath) {
+        await this.run(operation, adbPath(), ['-s', serial, 'install', '-r', apkPath], project.root);
+      } else {
+        await this.inputTracker.runBuild(project.root, variantKey, () => this.runGradle(operation, project.wrapper, [target.install, '--console=plain'], project.root, serial));
+        this.check(operation);
+      }
       this.check(operation);
       this.log('[阶段] install 完成\n');
       const device = new DebugDevice(serial, project.root);
       this.log('[阶段] 启动 package：' + packageName + '；等待进程 PID\n');
-      const pid = await device.launch(packageName!, debugConfig.launchActivity, undefined, operation.controller.signal);
+      // 启动后等待 PID 期间取消时，Stop 仍可清理本次明确启动的包。
+      const preparedApp = { serial, packageName: packageName!, cwd: project.root };
+      const pid = await device.launch(preparedApp.packageName, debugConfig.launchActivity, undefined, operation.controller.signal, () => { operation.preparedApp = preparedApp; });
       this.check(operation);
       this.log('[阶段] 已获得进程 PID：' + pid + '\n');
       debugConfig = { ...debugConfig, request: 'attach', pid, processId: pid, packageName, androidLaunchPrepared: true };
@@ -711,14 +756,20 @@ export class AndroidBuildController implements vscode.Disposable {
         this.debugSession = undefined;
         this.debugTermination?.dispose();
         this.debugTermination = undefined;
-        if (!this.stopping) this.activeAction = undefined;
-        if (!this.disposed) this.state(this.stopping ? 'Stopping; resources are being released' : 'Stopped');
+        if (!this.stopping && this.activeSessionStop) {
+          void this.stop(false).catch(error => console.warn('W: Android toolbar session cleanup failed', error));
+        } else {
+          if (!this.stopping) this.activeAction = undefined;
+          if (!this.disposed) this.state(this.stopping ? 'Stopping; resources are being released' : 'Stopped');
+        }
       }
     });
     try {
       this.log(builtIn ? '[阶段] 请求启动调试宿主；等待真实 connection（宿主 start 事件不代表连接完成）\n'
         : '[阶段] 请求启动外部调试宿主；连接状态由外部调试器负责\n');
-      const session = await startAndroidDebugging(folder, debugConfig, { serial, ...(packageName ? { packageName } : {}), signal: operation.controller.signal, onStartupCleanup: cleanup => { operation.debugCleanup = cleanup; } });
+      const session = await startAndroidDebugging(folder, debugConfig, { serial, ...(packageName ? { packageName } : {}), signal: operation.controller.signal,
+        onStartupCleanup: cleanup => { operation.debugCleanup = cleanup; },
+        ...(debugRequest ? { onSessionStop: (stop: NonNullable<Operation['stopDebugSession']>) => { operation.stopDebugSession = stop; } } : {}) });
       owned = session;
       if (ended.has(session.id)) throw new Error('Android debug session terminated during startup');
       if (operation.controller.signal.aborted) {
@@ -726,6 +777,8 @@ export class AndroidBuildController implements vscode.Disposable {
         operation.controller.signal.throwIfAborted();
       }
       this.debugSession = session;
+      this.activeSessionStop = operation.stopDebugSession;
+      if (action === 'debugLaunch') this.launched = this.activeSessionStop ? undefined : operation.preparedApp;
       this.debugTermination?.dispose();
       this.debugTermination = termination;
       this.log('[阶段] ' + (builtIn ? 'attached' : '外部调试宿主已启动（连接由外部调试器负责）') + '；session id=' + session.id + '\n');
@@ -735,39 +788,35 @@ export class AndroidBuildController implements vscode.Disposable {
     }
   }
 
-  // 功能：校验动作并独占执行，显式选择与查询共用 operation，sync 只回放快照。
+  // 功能：独占分派面板动作；同一设备栏动作允许停止后重执行，其他并发动作仍拒绝。
   // 输入：面板动作、选择值和设备序列号；相同刷新共享进行中的 Promise。
-  // 输出：通过检查后仅执行类动作自动显示并分隔输出；总耗时止于构建、Run 启动或真实调试连接，失败和取消也只结算一次。
+  // 输出：重执行在旧资源释放后启动，清理失败时保留原状态，不启动新任务。
   // 验证：node --test tests/android-build.test.js，覆盖 operation output、真实模型、选择持久化、互斥、失败传播和取消。
   async handle(message: any, serial?: string): Promise<void> {
     const started = performance.now();
     if (this.disposed) throw new Error('Android build controller is disposed');
-    if (!message || message.type !== 'buildPanel' || !['sync', 'refresh', 'project', 'target', 'build', 'install', 'run', 'runApp', 'runMode', 'debug', 'debugMode', 'debugLaunch', 'debugAttach', 'stop', 'output'].includes(message.action)) throw new Error('Invalid build panel action');
+    if (!message || message.type !== 'buildPanel' || !['sync', 'refresh', 'project', 'target', 'build', 'install', 'run', 'runMode', 'debug', 'stop', 'output', ...TOOLBAR_ACTIONS].includes(message.action)) throw new Error('Invalid build panel action');
     if (message.action === 'sync') {
       if (this.snapshot) { this.post(this.snapshot); return; }
       return this.handle({ type: 'buildPanel', action: 'refresh' });
     }
     if (message.action === 'output') { this.output.show(true); return; }
-    if (message.action === 'stop') { return this.stop(); }
+    if (message.action === 'stop') { this.repeatAction = undefined; return this.stop(); }
     if (message.action === 'refresh' && !this.stopping && !this.operation?.controller.signal.aborted && this.operation?.action === 'refresh') return this.operation.done;
-    if (this.operation || this.stopping || this.cleanupPending) throw new Error('An Android operation is already running');
+    if (this.stopping || this.cleanupPending) throw new Error('An Android operation is already running');
+    const repeat = TOOLBAR_ACTIONS.find(action => action === message.action && (this.operation?.action ?? this.activeAction) === action
+      && (this.operation || this.launched || this.debugSession));
+    if (this.operation && !repeat) throw new Error('An Android operation is already running');
     if (!vscode.workspace.isTrusted) {
       const error = 'Workspace is not trusted';
       this.cachedProjects = undefined; this.projects = []; this.projectId = ''; this.targetId = '';
       this.state('Unavailable', error); throw new Error(error);
     }
-    if ((this.launched || this.debugSession) && ['run', 'runApp', 'debug', 'debugLaunch', 'debugAttach'].includes(message.action)) throw new Error('Stop the current app before starting another run.');
-    // 功能：更新工具栏调试模式并保持当前宿主快照一致。
-    // 输入：message.value 为 dual、jvm 或 native；前置条件是没有活动 Run/Debug 会话。
-    // 输出：保存模式并发布 Ready 快照；非法模式或活动会话直接抛错。
-    // 验证：node --test tests/android-build.test.js --test-name-pattern="debug toolbar"。
-    if (message.action === 'debugMode') {
-      if (this.launched || this.debugSession) throw new Error('Stop the current app before changing debug mode.');
-      if (!['dual', 'jvm', 'native'].includes(message.value)) throw new Error('Invalid debug mode selection');
-      this.debugModeId = message.value;
-      this.state('Ready');
-      return;
+    if (repeat) {
+      this.repeatAction = { message, serial };
+      return this.stop();
     }
+    if ((this.launched || this.debugSession) && ['run', 'debug', ...TOOLBAR_ACTIONS].includes(message.action)) throw new Error('Stop the current app before starting another run.');
     if (message.action === 'runMode') {
       if (this.launched || this.debugSession) throw new Error('Stop the current app before changing run mode.');
       const modes = ['run', ...getAndroidDebugConfigurations().map((_, index) => 'debug-' + index)];
@@ -785,7 +834,8 @@ export class AndroidBuildController implements vscode.Disposable {
       this.log('\n--- 操作开始 ---\naction=' + message.action + ' project=' + (this.projectId || '未选择')
         + ' target=' + (this.targetId || '未选择') + ' device=' + (message.action === 'build' ? '不需要' : serial || '未选择') + '\n');
     }
-    if (message.action === 'run' || message.action === 'runApp' || message.action === 'debugLaunch' || message.action === 'debugAttach') this.activeAction = message.action === 'debugLaunch' ? 'debugLaunch' : message.action === 'debugAttach' ? 'debugAttach' : 'run';
+    const active = activeToolbarAction(message.action);
+    if (active) this.activeAction = active;
     this.state(message.action === 'refresh' ? 'Discovering Gradle tasks' : message.action + ': ' + this.targetId);
     operation.done = (async () => {
       try {
@@ -793,15 +843,20 @@ export class AndroidBuildController implements vscode.Disposable {
         this.check(operation);
         result = status === 'Debug cancelled' ? '已取消' : '成功';
         if (visible) this.log('[结果] ' + status + '\n');
-        if (this.operation === operation) { this.operation = undefined; if (!this.launched && !this.debugSession) this.activeAction = undefined; this.state(status); }
+        if (this.operation === operation) {
+          this.operation = undefined;
+          if (!this.debugSession && !this.launched && !this.stopping) this.activeAction = undefined;
+          this.state(status);
+        }
       } catch (error) {
         const cancelled = operation.controller.signal.aborted || error instanceof Cancelled;
         result = cancelled ? '已取消；资源清理可能仍在进行，以 Stop 结果为准' : '失败';
         if (visible) this.log('[结果] ' + result + '：' + String(error) + '\n');
         if (this.operation === operation) {
+          if (operation.preparedApp && !operation.stopDebugSession) this.launched = operation.preparedApp;
           if (message.action === 'refresh') { this.projects = []; this.cachedProjects = undefined; this.projectId = ''; this.targetId = ''; }
           this.operation = undefined;
-          if (!this.stopping) this.activeAction = undefined;
+          if (!this.stopping && !this.launched && !this.debugSession) this.activeAction = undefined;
           this.state(this.stopping ? 'Stopping; resources are being released' : cancelled ? 'Cancelled' : 'Failed',
             cancelled ? undefined : String(error), !cancelled && error instanceof GradleJdkError);
         }
@@ -814,11 +869,11 @@ export class AndroidBuildController implements vscode.Disposable {
     return operation.done;
   }
 
-  // 功能：立即取消前台操作并等待精确所属资源清理，重复 Stop 共用结果，不误杀外部应用。
-  // 输入：状态按钮或停用请求及本控制器拥有的进程、应用和会话。
-  // 输出：发布真实清理状态；记录 Stop 自身完成或失败及单次耗时，不把取消前台等同全部停止。
-  // 验证：node --test tests/android-build.test.js，覆盖 operation output、取消、真实 close、会话终止及零误杀回归。
-  private stop(): Promise<void> {
+  // 功能：取消前台操作并等待所属资源释放；重执行仅在完整清理成功后启动。
+  // 输入：调试组是否结束应用；重执行请求由 handle 登记，显式 Stop 可撤销；Attach 只断开调试组。
+  // 输出：清理时锁住其他操作；失败保留状态供 Stop 重试；不重执行时发布 Stopped。
+  // 验证：node --test tests/android-build.test.js，覆盖 toolbar repeat、取消、真实 close 和零误杀。
+  private stop(destroy = this.activeAction === 'debugLaunch'): Promise<void> {
     if (this.stopping) return this.stopping;
     const started = performance.now();
     let result = '失败';
@@ -830,9 +885,14 @@ export class AndroidBuildController implements vscode.Disposable {
       if (operation) {
         if (child) await this.terminate(child);
         try { await operation.done; } catch (error) { if (!operation.controller.signal.aborted) throw error; }
+        this.activeSessionStop ??= operation.stopDebugSession;
         await operation.debugCleanup;
       }
-      if (this.debugSession) {
+      if (this.activeSessionStop) {
+        await this.activeSessionStop(destroy);
+        this.activeSessionStop = undefined;
+        this.debugSession = undefined;
+      } else if (this.debugSession) {
         const session = this.debugSession;
         let exited!: () => void;
         const terminated = new Promise<void>(resolve => { exited = resolve; });
@@ -851,21 +911,31 @@ export class AndroidBuildController implements vscode.Disposable {
         await this.run(cleanup, adbPath(), ['-s', app.serial, 'shell', 'am', 'force-stop', app.packageName], app.cwd);
         this.launched = undefined;
       }
-    }).then(() => {
+    }).then(async () => {
       this.stopping = undefined;
       this.cleanupPending = false;
       this.activeAction = undefined;
-      this.state('Stopped');
       result = '完成；所属资源已释放';
       this.log('[结果] Stop ' + result + '\n');
-      this.flushGradleRefresh();
+      this.log('[总耗时] action=stop ' + (performance.now() - started).toFixed(1) + ' ms；' + result + '\n');
+      const repeat = this.repeatAction;
+      this.repeatAction = undefined;
+      if (!repeat || this.disposed) {
+        this.state('Stopped');
+        this.flushGradleRefresh();
+      } else {
+        this.state('Ready');
+        await this.handle(repeat.message, repeat.serial);
+      }
     }, error => {
       this.stopping = undefined;
+      this.repeatAction = undefined;
       this.cleanupPending = true;
       this.state('Stop failed; resources may still be active', String(error));
       this.log('[结果] Stop 失败；资源可能仍在运行：' + String(error) + '\n');
+      this.log('[总耗时] action=stop ' + (performance.now() - started).toFixed(1) + ' ms；' + result + '\n');
       throw error;
-    }).finally(() => { this.log('[总耗时] action=stop ' + (performance.now() - started).toFixed(1) + ' ms；' + result + '\n'); });
+    });
     operation?.controller.abort(new Cancelled());
     this.state('Stopping; resources are being released');
     return this.stopping;
@@ -876,7 +946,7 @@ export class AndroidBuildController implements vscode.Disposable {
     this.disposed = true;
     try { await this.stop(); }
     finally {
-      try { await this.tooling.dispose(); }
+      try { this.inputTracker.dispose(); await this.tooling.dispose(); }
       finally { try { this.flushOutput(); } finally { this.outputClosed = true; this.output.dispose(); } }
     }
   }

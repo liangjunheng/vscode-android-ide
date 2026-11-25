@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { GRADLE_JAVA_HOME_CONFIG, GradleJdkError } from '../../gradleJavaHome';
+import { GRADLE_JAVA_HOME_CONFIG, GradleJdkError } from '../../android-compiler/gradleJavaHome';
 
 const executeJava = promisify(execFile);
 const verified = new Set<string>();

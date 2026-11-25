@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { DeviceExplorerProcesses, ExplorerProcess } from './deviceExplorerProcesses';
 import { selectAndroidDebugConfiguration, startAndroidDebugging } from './android-debugger';
-import type { NativeSourceModule } from './androidProjectModel';
+import type { NativeSourceModule } from './android-compiler/androidProjectModel';
 
 /**
  * 功能：将宿主对话框Promise绑定到调用时捕获的AbortSignal，取消时结束业务等待并继续消费迟到结果。

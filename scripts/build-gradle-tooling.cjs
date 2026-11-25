@@ -7,7 +7,7 @@ const ROOT = path.resolve(__dirname, '..');
 /** 功能：构建通用查询服务并发布完整依赖许可；输入构建 JDK/Maven；输出服务 JAR，不执行目标项目 Gradle。 */
 async function build() {
   const { maven, env } = javaBuildEnvironment();
-  const directory = path.join(ROOT, 'src/gradle-tooling');
+  const directory = path.join(ROOT, 'src/android-compiler/gradle-tooling');
   await run(maven, ['-B', '-f', path.join(directory, 'pom.xml'), 'compile', 'jar:jar', 'shade:shade@default'], directory, env);
   const jar = path.join(directory, 'target/gradle-tooling-server-1.0.0.jar');
   const archive = await require('unzipper').Open.file(jar);
