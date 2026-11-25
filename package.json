@@ -65,12 +65,15 @@
     "onDebugDynamicConfigurations:android-jvm"
   ],
   "scripts": {
-    "compile": "npm run build:jvm && node esbuild.js",
+    "compile": "npm run build:resources && node esbuild.js",
+    "build": "npm run compile",
     "build:jvm": "node scripts/build-jvm-debugger.cjs",
-    "test:jvm": "node scripts/build-jvm-debugger.cjs --test",
-    "watch": "npm run build:jvm && node esbuild.js --watch",
+    "build:gradle-tooling": "node scripts/build-gradle-tooling.cjs",
+    "build:resources": "npm run build:jvm && npm run build:gradle-tooling && node scripts/verify-extension-resources.cjs",
+    "test:jvm": "node scripts/test-jvm-debugger.cjs",
+    "watch": "npm run build:resources && node esbuild.js --watch",
     "typecheck": "tsc -p . --noEmit",
-    "vscode:prepublish": "npm run typecheck && npm run build:jvm && node esbuild.js --production && node scripts/verify-core-runtime.cjs",
+    "vscode:prepublish": "npm run typecheck && npm run build:resources && node esbuild.js --production && node scripts/verify-core-runtime.cjs",
     "package": "vsce package",
     "test": "node --test tests/*.test.js",
     "clean": "rm -rf dist *.vsix"

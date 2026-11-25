@@ -2,6 +2,7 @@ const esbuild = require('esbuild');
 const fs = require('node:fs');
 const path = require('node:path');
 const { buildBundledNotices } = require('./scripts/build-notices.cjs');
+const { verifyExtensionResources } = require('./scripts/verify-extension-resources.cjs');
 const completedMetafiles = new Map();
 
 const production = process.argv.includes('--production');
@@ -45,8 +46,12 @@ function noticesPlugin(entry) {
     },
   };
 }
-// 扩展入口拥有独立构建上下文；compile/watch覆盖扩展及许可文本，任何失败使发布失败。
-Promise.all(builds.map(build => {
-  const complete = { ...build, plugins: [noticesPlugin(build.outfile)] };
-  return watch ? esbuild.context(complete).then(context => context.watch()) : esbuild.build(complete);
-})).catch(error => { console.error(error); process.exit(1); });
+/** 功能：编译前确认运行资源完整，随后构建扩展与许可；缺依赖阻断输出，不运行测试或目标工程。 */
+async function buildExtension() {
+  await verifyExtensionResources();
+  await Promise.all(builds.map(build => {
+    const complete = { ...build, plugins: [noticesPlugin(build.outfile)] };
+    return watch ? esbuild.context(complete).then(context => context.watch()) : esbuild.build(complete);
+  }));
+}
+buildExtension().catch(error => { console.error(error); process.exit(1); });

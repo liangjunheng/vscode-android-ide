@@ -23,7 +23,7 @@ Press **F5** in VS Code ("Run Extension") to open an Extension Development Host.
 
 | Command | Purpose |
 |---|---|
-| `npm run compile` / `npm run watch` | Bundle with esbuild |
+| `npm run compile` / `npm run watch` | 生成必需 Java 运行资源、检查内置依赖并用 esbuild 打包或监听 |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm test` | Unit tests (Node's built-in runner) |
 | `npx vsce package` | Build the `.vsix` (also typechecks and minifies) |
