@@ -394,7 +394,7 @@ test('Device Tools browser clips long device labels', {skip:!enabled,timeout:600
   await page.evaluate('document.body.innerHTML='+JSON.stringify(markup+'<span id="msg"></span><img id="screen"><canvas id="cv"></canvas>')+';document.head.appendChild(Object.assign(document.createElement("style"),{textContent:'+JSON.stringify(css)+'}))');
   for(const theme of ['dark','light'])for(const width of [240,283,480]){
     await page.viewport(width);await page.evaluate('document.body.className='+JSON.stringify('vscode-'+theme)+';document.body.style.setProperty("--vscode-focusBorder","#007acc");document.body.style.setProperty("--vscode-dropdown-border","#555")');
-    for(const devices of [[{serial:'VKH6IFDMBUKJ8XXC',label:'Android development device with a long readable name',state:'device',physical:true}],[],[{serial:'emulator-5554',label:'Android development device with a long readable name',state:'device',physical:false}]]){
+    for(const devices of [[{serial:'fixture-device-with-long-serial',label:'Android development device with a long readable name',state:'device',physical:true}],[],[{serial:'emulator-5554',label:'Android development device with a long readable name',state:'device',physical:false}]]){
       await page.evaluate('(()=>{const dev=document.getElementById("dev"),tdot=document.getElementById("tdot"),msg=document.getElementById("msg"),img=document.getElementById("screen"),cv=document.getElementById("cv"),ctx=cv.getContext("2d");'+render+';renderDevices('+JSON.stringify({devices,serial:devices[0]?.serial})+')})()');await page.frames();
       const b=await page.evaluate('(()=>{const s=document.getElementById("dev"),l=s.querySelector("selectedcontent"),r=s.getBoundingClientRect(),t=l.getBoundingClientRect(),a=getComputedStyle(s,"::picker-icon"),c=getComputedStyle(s);return{count:s.querySelectorAll("selectedcontent").length,text:l.textContent,selected:s.selectedOptions[0].textContent,width:t.width,right:t.right,selectRight:r.right,tabRight:document.getElementById("tab").getBoundingClientRect().right,arrowLeft:r.right-parseFloat(c.paddingRight)-parseFloat(a.width),clip:getComputedStyle(l).overflow,ellipsis:getComputedStyle(l).textOverflow,scroll:l.scrollWidth,client:l.clientWidth}})()');
       assert.equal(b.count,1);assert.equal(b.text,b.selected);assert.ok(b.width>0,JSON.stringify(b));assert.ok(b.selectRight<=b.tabRight,JSON.stringify(b));assert.ok(b.right+7<=b.arrowLeft,JSON.stringify(b));assert.equal(b.clip,'hidden');assert.equal(b.ellipsis,'ellipsis');
@@ -1696,18 +1696,18 @@ test('Logcat real browser regressions',{skip:enabled?false:'Set LOGCAT_BROWSER=1
     await page.post({type:'reset'});await page.evaluate('getSelection().removeAllRanges();document.activeElement.blur()');
   });
 
-  // 用户矩阵日志：原始msg内换行保留记录边界，仅首行有元数据，同毫秒独立记录仍完整显示；复制正文保留所有换行。
+  // 自有矩阵日志 fixture：原始 msg 内换行保留记录边界，仅首行有元数据，同毫秒独立记录仍完整显示；复制正文保留所有换行。
   await t.test('matrix multiline continuations omit metadata without merging independent records',async()=>{
     await page.viewport(1600);await page.post({type:'reset'});
     const lines=['presentTrans:(row0: 1, 0, 0, 0','row1: -0, -1, -0, -0','row2: 0, 0, 1, 0','row3: 0, 0, 0, 1',')'];
-    const record={...item(lines.join(String.fromCharCode(10))),tag:'INK_SDK_JNI',pkg:'com.tcl.ink.demo'};
+    const record={...item(lines.join(String.fromCharCode(10))),tag:'FIXTURE_NATIVE_JNI',pkg:'dev.androidtools.logfixture'};
     await page.post({type:'batch',items:[record,{...record,msg:'independent same header'}]});
     for(const fmt of ['standard','compact']){
       await page.format(fmt);
       const data=await page.evaluate("[...document.querySelectorAll('#win .row')].map(r=>[...r.children].map(n=>n.textContent))");
       assert.equal(data.length,6);assert.equal(data[0].at(-1),lines[0]);assert.equal(data[0][fmt==='standard'?4:1],'I');
       for(let i=1;i<5;i++){assert.equal(data[i].at(-1),lines[i]);assert.ok(data[i].slice(0,-1).every(s=>s===''),JSON.stringify({fmt,i,row:data[i]}));}
-      assert.equal(data[5].at(-1),'independent same header');assert.equal(data[5][fmt==='standard'?4:1],'I');assert.ok(data[5].some(s=>s==='INK_SDK_JNI'));
+      assert.equal(data[5].at(-1),'independent same header');assert.equal(data[5][fmt==='standard'?4:1],'I');assert.ok(data[5].some(s=>s==='FIXTURE_NATIVE_JNI'));
       await page.evaluate("document.querySelectorAll('#win .row .m')[2].dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:80,clientY:140}))");
       await page.evaluate("[...document.querySelectorAll('.menu div')].find(n=>n.textContent==='Copy message').click()");
       assert.deepEqual(await page.evaluate("window.__hostMessages.filter(m=>m.type==='copy').at(-1)"),{type:'copy',text:record.msg});
@@ -1736,8 +1736,8 @@ test('Logcat real browser regressions',{skip:enabled?false:'Set LOGCAT_BROWSER=1
   // 公开协议投递分隔行；真实过滤、暂停/隐藏恢复、两格式、搜索复制和窄屏换行共同验证系统行。
   await t.test('process separators stay plain through filtering pause search and wrap',async()=>{
     await page.post({type:'reset'}); await page.viewport(1440);
-    const start='---------------------------- PROCESS STARTED (25219) for package com.tcl.ink.demo ----------------------------';
-    const end='---------------------------- PROCESS ENDED (25219) for package com.tcl.ink.demo ----------------------------';
+    const start='---------------------------- PROCESS STARTED (25219) for package dev.androidtools.logfixture ----------------------------';
+    const end='---------------------------- PROCESS ENDED (25219) for package dev.androidtools.logfixture ----------------------------';
     await page.post({type:'batch',items:[{...item(start),system:true},item('normal-before')]});
     await page.click('b-pause');
     await page.post({type:'batch',items:[item('normal-paused'),{...item(end),system:true}]});
@@ -1888,8 +1888,8 @@ test('dropdown browser themes native choices and bounded menus', {skip:!enabled,
     const menus=await page.evaluate(`(()=>{const results=[];for(const selector of ['.menu','#menu','.explorer-menu','#sugg']){const menu=document.createElement('div');if(selector[0]==='#')menu.id=selector.slice(1);else menu.className=selector.slice(1);menu.style.cssText='display:block;position:fixed;left:4px;top:80px;width:180px';const row=document.createElement(selector==='.explorer-menu'?'button':'div');if(selector==='#sugg')row.className='si';row.textContent='Available action';menu.append(row);document.body.append(menu);const s=getComputedStyle(menu),r=getComputedStyle(row);results.push({selector,bg:s.backgroundColor,fg:s.color,radius:s.borderRadius,padding:s.padding,maxHeight:parseFloat(s.maxHeight),overflow:s.overflowY,rowHeight:parseFloat(r.minHeight)});menu.remove()}return results})()`);
     for(const menu of menus){assert.equal(menu.bg,bg,menu.selector);assert.equal(menu.fg,fg,menu.selector);assert.equal(menu.radius,'6px');assert.equal(menu.padding,'4px');assert.ok(menu.maxHeight<=320);assert.equal(menu.overflow,'auto');assert.equal(menu.rowHeight,30);}
   }
-  // 目录刷新、断开空态和重连均保留唯一selectedcontent；复现用户设备名，比较实际文本右边界与箭头左边界。
-  for(const list of [[{serial:'short',model:'Pixel',state:'device'}],[],[{serial:'VKH6IFDMBUKJ8XXC',model:'9566X API 35',state:'device'}]]){
+  // 目录刷新、断开空态和重连均保留唯一 selectedcontent；用自有长标签 fixture 比较实际文本与箭头边界。
+  for(const list of [[{serial:'short',model:'Pixel',state:'device'}],[],[{serial:'fixture-device-with-long-serial',model:'Fixture Device API 35',state:'device'}]]){
     await page.viewport(283);
     await page.post({type:'devices',list,serial:list[0]?.serial||''});
     const fresh=await page.evaluate("(()=>{const s=document.getElementById('dev'),label=s.querySelector('selectedcontent'),r=s.getBoundingClientRect(),a=getComputedStyle(s,'::picker-icon'),c=getComputedStyle(s),l=label.getBoundingClientRect();return {count:s.querySelectorAll('selectedcontent').length,width:l.width,right:l.right,arrowLeft:r.right-parseFloat(c.borderRightWidth)-parseFloat(c.paddingRight)-parseFloat(a.width),text:label.textContent,expected:s.selectedOptions[0].textContent}})()");

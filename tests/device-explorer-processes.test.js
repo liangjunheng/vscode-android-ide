@@ -76,16 +76,16 @@ function assertReleased(p) {
   assert.equal(p.owners.size, 0);
 }
 
-// 设备ps快照回退恢复进程名、包名和Android用户，覆盖HELO失败时的关键展示字段。
-test('device ps snapshot restores process identity and user id',()=>{const row=parseProcessSnapshot('PID USER NAME ARGS\n18912 u0_a123 com.tcl.sdk.note.hd com.tcl.sdk.note.hd\n',18912);assert.equal(row.pid,18912);assert.equal(row.name,'com.tcl.sdk.note.hd');assert.equal(row.packageName,'com.tcl.sdk.note.hd');assert.equal(row.userId,0);});
+// 自有进程 fixture 的设备 ps 快照恢复进程名、包名和 Android 用户，覆盖 HELO 失败时的关键展示字段。
+test('device ps snapshot restores process identity and user id',()=>{const row=parseProcessSnapshot('PID USER NAME ARGS\n18912 u0_a123 dev.androidtools.processfixture dev.androidtools.processfixture\n',18912);assert.equal(row.pid,18912);assert.equal(row.name,'dev.androidtools.processfixture');assert.equal(row.packageName,'dev.androidtools.processfixture');assert.equal(row.userId,0);});
 
 // HELO失败时设备侧快照仍恢复完整进程字段，调试错误保持显式。
 test('HELO failure falls back to device process metadata', async () => {
-  const metadata = 'PID USER NAME ARGS\n123 u0_a123 com.tcl.sdk.note.hd com.tcl.sdk.note.hd\n__DEX_EXE__\n123\t/system/bin/app_process64\n__DEX_VM__\n__DEX_ABI64__\narm64-v8a\n__DEX_ABI__\narmeabi-v7a';
+  const metadata = 'PID USER NAME ARGS\n123 u0_a123 dev.androidtools.processfixture dev.androidtools.processfixture\n__DEX_EXE__\n123\t/system/bin/app_process64\n__DEX_VM__\n__DEX_ABI64__\narm64-v8a\n__DEX_ABI__\narmeabi-v7a';
   const p = peer({ metadata, jdwpError: 1, split: false });
   const rows = await new DeviceExplorerProcesses('phone', p.factory).list();
-  assert.equal(rows[0].name, 'com.tcl.sdk.note.hd');
-  assert.equal(rows[0].packageName, 'com.tcl.sdk.note.hd');
+  assert.equal(rows[0].name, 'dev.androidtools.processfixture');
+  assert.equal(rows[0].packageName, 'dev.androidtools.processfixture');
   assert.equal(rows[0].userId, 0);
   assert.equal(rows[0].abi, '64-bit (arm64)');
   assert.equal(rows[0].vm, undefined);
