@@ -34,6 +34,8 @@ export class RunningDeviceView implements vscode.WebviewViewProvider {
   private pending?: { w: number; h: number; data: Uint8Array };
   private viewport = { w: 1080, h: 2200 };
   private mirrorConnection?: { serial: string; controller: AbortController; starting?: Promise<void> };
+  private deviceCatalogOwner?: object;
+  private rebootOwner?: { serial: string; connection?: { serial: string; controller: AbortController; starting?: Promise<void> }; released: boolean };
   private mirrorIdle?: NodeJS.Timeout;
   private readonly mirrorStarts = new Set<Promise<void>>();
   private readonly mirrorReleases = new Set<Promise<void>>();
@@ -71,18 +73,30 @@ export class RunningDeviceView implements vscode.WebviewViewProvider {
     return out;
   }
 
+  // 功能：启动或停止录屏，并在子进程异常时清理状态、通知界面和报告错误。
+  // 输入：目标设备串号；设备必须仍可由ADB访问，停止时复用当前录屏所有者。
+  // 输出：更新录屏状态并在录制完成后导出文件；子进程错误不会泄漏为未处理事件。
+  // 验证：node --test tests/mirror-interaction.test.js。
   async toggleRecording(serial: string) {
     if (this.rec) {
-      this.rec.stopping = true;
-      // SIGINT lets screenrecord finalize the mp4
-      await adb(this.rec.serial, 'shell', 'pkill', '-2', 'screenrecord').catch(() => adb(this.rec!.serial, 'shell', 'killall', '-2', 'screenrecord'));
+      const recording = this.rec;
+      recording.stopping = true;
+      // 中断录屏进程，让 screenrecord 完成 MP4 文件。
+      await adb(recording.serial, 'shell', 'pkill', '-2', 'screenrecord').catch(() => adb(recording.serial, 'shell', 'killall', '-2', 'screenrecord'));
       return;
     }
     const remote = `/sdcard/vscode-rec-${Date.now()}.mp4`;
     const proc = spawn(adbPath(), ['-s', serial, 'shell', 'screenrecord', '--bit-rate', '8000000', '--time-limit', '180', remote], { env: { ...process.env, ANDROID_HOME: sdkRoot() } });
     this.rec = { proc, serial, stopping: false };
     this.post({ type: 'recording', on: true });
+    proc.on('error', (error) => {
+      if (this.rec?.proc !== proc) { return; }
+      this.rec = undefined;
+      this.post({ type: 'recording', on: false });
+      vscode.window.showErrorMessage(`Screen recording failed: ${error.message}`);
+    });
     proc.on('exit', async () => {
+      if (this.rec?.proc !== proc) { return; }
       this.rec = undefined;
       this.post({ type: 'recording', on: false });
       try {
@@ -151,10 +165,14 @@ export class RunningDeviceView implements vscode.WebviewViewProvider {
 
   private post(m: unknown) { this.view?.webview.postMessage(m); }
 
-  // 明确停止/设备切换/销毁立即取消真实连接所有者；view-idle回归验证清计时器及创建中取消不重新泄漏连接。
-  private stop() {
+  // 功能：停止当前投屏连接并取消其异步重启操作。
+  // 输入：preserveReboot 仅供已确认所有权的重启流程释放原连接时使用。
+  // 输出：回收传输、帧队列和计时器；其他停止路径使旧重启任务失效。
+  // 验证：node --test tests/view-idle.test.js tests/mirror-interaction.test.js。
+  private stop(preserveReboot = false) {
     this.cancelMirrorIdle();
     this.mirrorConnection?.controller.abort(new Error('Mirroring connection closed')); this.mirrorConnection = undefined;
+    if (this.rebootOwner && !preserveReboot) { this.rebootOwner.released = true; this.rebootOwner = undefined; }
     if (this.loop) { clearInterval(this.loop); this.loop = undefined; }
     this.continuousCapture = false;
     const nativeSession = this.nativeSession; this.nativeSession = undefined; nativeSession?.stop();
@@ -190,13 +208,20 @@ export class RunningDeviceView implements vscode.WebviewViewProvider {
     if (failures.length) { throw new AggregateError(failures.map(result => result.reason), 'Device view cleanup failed'); }
   }
 
-  // 刷新设备目录并恢复唯一活动视图；device-view-mode与mirror visibility回归断言Files/Processes路由及隐藏零新流。
-  private async restart() {
+  // 功能：刷新设备并恢复当前活动视图，重启操作失去所有权后不再修改连接。
+  // 输入：可选所有权检查函数；普通刷新无需指定，重启恢复期间必须持续有效。
+  // 输出：复用或建立当前设备连接；失权后立即停止后续操作。
+  // 验证：node --test tests/view-idle.test.js tests/mirror-interaction.test.js。
+  private async restart(owns?: () => boolean) {
+    const valid = owns ?? (() => true);
+    if (!valid()) { return; }
     if (!this.view?.visible) { this.idleMirror(); await this.explorer?.setContext(this.serial, false); return; }
-    await this.refreshDevices();
+    await this.refreshDevices(valid);
+    if (!valid()) { return; }
     if (!this.view?.visible) { this.idleMirror(); await this.explorer?.setContext(this.serial, false); return; }
     if (this.mirrorConnection && this.mirrorConnection.serial !== this.serial) { this.stop(); }
     await this.explorer?.setContext(this.serial, this.deviceViewMode === 'explorer' || this.deviceViewMode === 'processes', this.deviceViewMode === 'processes' ? 'processes' : 'files');
+    if (!valid()) { return; }
     if (!this.serial || !this.mirrorVisible || !this.view?.visible) { this.idleMirror(); return; }
     this.cancelMirrorIdle();
     const current = this.mirrorConnection;
@@ -205,9 +230,9 @@ export class RunningDeviceView implements vscode.WebviewViewProvider {
       if (this.continuousCapture && !this.capturing) { void this.capture(true); }
       this.flush(); return;
     }
-    this.stop();
+    this.stop(!!owns);
     if (this.mirrorStarts.size) { await Promise.allSettled([...this.mirrorStarts]); }
-    if (!this.serial || !this.mirrorVisible || !this.view?.visible) { return; }
+    if (!valid() || !this.serial || !this.mirrorVisible || !this.view?.visible) { return; }
     const resumed = this.mirrorConnection;
     if (resumed?.starting) { await resumed.starting; return; }
     if (resumed && !resumed.controller.signal.aborted && this.mirrorConnected()) { return; }
@@ -325,7 +350,7 @@ export class RunningDeviceView implements vscode.WebviewViewProvider {
     this.post({ type: 'rgba', ...f });
   }
 
-  // scrcpy只允许有限视频包进入Webview，待发内容按关键帧优先保留，丢弃delta后等待新的关键帧恢复参考链。
+  // 限制进入 Webview 的在途视频包；解码端请求关键帧后，暂不发送待发增量帧。
   private flushVideo() {
     if (!this.mirrorVisible || !this.view?.visible || this.videoInFlight >= RunningDeviceView.videoWindow) { return; }
     if (this.pendingVideoConfig) {
@@ -342,7 +367,10 @@ export class RunningDeviceView implements vscode.WebviewViewProvider {
     this.post({ type: 'video', kind: packet.kind, data: packet.data });
   }
 
-  // scrcpy创建与回调归单一连接所有者，视频只保留一个在途包和最新待发包；view-idle及mirror-interaction回归验证停止、背压和关键帧优先。
+  // 功能：启动当前连接的 scrcpy 会话，按既有背压策略处理视频包。
+  // 输入：当前设备和连接，以及会话回调收到的配置包、关键帧和增量帧。
+  // 输出：优先发送配置包和关键帧；未等待关键帧时，新的待发增量帧替换旧的待发增量帧。
+  // 验证：node --test tests/mirror-interaction.test.js tests/view-idle.test.js。
   private async startScrcpy() {
     const connection = this.mirrorConnection; if (!connection) { throw new Error('Mirror connection owner is missing'); }
     const serial = this.serial!;
@@ -391,25 +419,40 @@ export class RunningDeviceView implements vscode.WebviewViewProvider {
     if (!continuous) { this.loop = setInterval(() => { void this.capture(); }, every); }
   }
 
-  // 查询全部设备并发布快照；发现期间通知三行加载状态，初次发现选第一台在线设备，断开则清空并同步日志，已清空不自动回退。
-  // 无输入，查询失败向消息入口传播并结束加载；npm test 的 device-selection-sync.test.js 断言重复展开查询、默认选择、断开和错误。
-  private async refreshDevices() {
+  // 功能：查询设备目录并同步选择，异步查询后检查重启操作的所有权。
+  // 输入：可选有效性检查，重启恢复时绑定原设备和连接。
+  // 输出：有效时发布设备快照和皮肤，失权时不修改设备状态。
+  // 验证：node --test tests/view-idle.test.js tests/device-selection-sync.test.js。
+  private async refreshDevices(valid: () => boolean = () => true) {
+    const catalog = {};
+    this.deviceCatalogOwner = catalog;
     this.post({ type: 'deviceLoading', loading: true });
     try {
       const devs = await listDevices();
+      if (this.deviceCatalogOwner !== catalog || !valid()) { return; }
       if (this.serial && !devs.some((d) => d.serial === this.serial && d.state === 'device')) {
         this.serial = undefined; this.stop();
         await this.explorer?.setContext(undefined, false);
+        // 本次有效目录已清空设备；停止投屏不应阻止通知 Logcat。
+        if (this.serial !== undefined) { return; }
         await this.selectionChanged?.(undefined);
-      } else if (this.serial === '') {
-        const first = devs.find((d) => d.state === 'device');
-        if (first) { this.serial = first.serial; await this.selectionChanged?.(this.serial); }
+        if (this.serial !== undefined) { return; }
+      } else {
+        if (this.serial === '') {
+          const first = devs.find((d) => d.state === 'device');
+          if (first) { this.serial = first.serial; await this.selectionChanged?.(this.serial); }
+        }
+        if (!valid()) { return; }
       }
+      if (this.deviceCatalogOwner !== catalog) { return; }
       this.post({ type: 'devices', devices: devs.map((d) => ({ serial: d.serial, label: d.name || d.avdName || d.model || d.serial, state: d.state, physical: !d.serial.startsWith('emulator-') })), serial: this.serial });
       this.skin = skinForAvd(devs.find((d) => d.serial === this.serial)?.avdName);
       this.post({ type: 'skin', skin: this.skin ? this.skinPayload(this.skin) : null });
     } finally {
-      this.post({ type: 'deviceLoading', loading: false });
+      if (this.deviceCatalogOwner === catalog) {
+        this.deviceCatalogOwner = undefined;
+        this.post({ type: 'deviceLoading', loading: false });
+      }
     }
   }
 
@@ -516,16 +559,38 @@ export class RunningDeviceView implements vscode.WebviewViewProvider {
     }
   }
 
+  // 功能：重启指定设备并在其完成启动后恢复原连接所有者的投屏。
+  // 输入：启动时选中的设备串号；异步等待期间设备选择和镜像连接可能变化。
+  // 输出：只在目标串号和原镜像连接仍归属本次操作时停止、轮询和重启投屏。
+  // 验证：node --test tests/mirror-interaction.test.js tests/view-idle.test.js。
   private async reboot(serial: string) {
+    const owner = { serial, connection: this.mirrorConnection, released: false };
+    this.rebootOwner = owner;
+    const owns = () => this.rebootOwner === owner && !owner.released && this.serial === serial && this.mirrorConnection === owner.connection;
     this.post({ type: 'error', text: 'Restarting device…' });
-    await adb(serial, 'reboot');
-    this.stop();
-    for (let i = 0; i < 60; i++) {
-      await new Promise((r) => setTimeout(r, 2000));
-      if ((await listDevices()).some((d) => d.serial === serial && d.state === 'device') && (await adb(serial, 'shell', 'getprop', 'sys.boot_completed').catch(() => '')).trim() === '1') {
-        this.forced = undefined;
-        return this.restart();
+    try {
+      await adb(serial, 'reboot');
+      if (!owns()) { return; }
+      this.stop(true);
+      owner.connection = undefined;
+      for (let i = 0; i < 60; i++) {
+        await new Promise((r) => setTimeout(r, 2000));
+        if (!owns()) { return; }
+        const devices = await listDevices();
+        if (!owns()) { return; }
+        if (!devices.some((d) => d.serial === serial && d.state === 'device')) { continue; }
+        const booted = await adb(serial, 'shell', 'getprop', 'sys.boot_completed').catch(() => '');
+        if (!owns()) { return; }
+        if (booted.trim() === '1') {
+          this.forced = undefined;
+          return await this.restart(owns);
+        }
       }
+    } catch (error) {
+      if (owns()) { throw error; }
+      console.warn(`Device reboot no longer owns ${serial}: ${String(error)}`);
+    } finally {
+      if (this.rebootOwner === owner) { this.rebootOwner = undefined; }
     }
   }
 

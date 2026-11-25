@@ -1,4 +1,4 @@
-// 功能点：视图闲置生命周期；受影响对象：RunningDeviceView、Explorer、Processes及传输资源；复现路径：建立连接后切走、恢复、超过60秒及取消在途创建/截图，并用独立ADB forward/reverse命名空间验证Scrcpy清理；测试范围：现有scrcpy/gRPC路由、独立截图方法、精确期限、异常回收、转发删除成功与失败；执行入口：node --test tests/view-idle.test.js；预期结果：复用存活连接并按所有权释放自身forward，失败不伪报成功；判据：全部时钟、取消、关闭、命名空间及调用次数断言通过。
+// 功能点：视图闲置和投屏重启生命周期；受影响对象：RunningDeviceView、Explorer、Processes及传输资源；复现路径：建立连接后切走、恢复、超过60秒、取消在途创建/截图，以及重启各异步阶段切换设备；测试范围：传输复用、独立截图、精确期限、异常回收、转发清理和重启所有权；执行入口：node --test tests/view-idle.test.js；预期结果：复用存活连接，按所有权释放资源，旧重启不得操作新设备；判据：全部时钟、取消、关闭、命名空间、设备及调用次数断言通过。
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
@@ -73,7 +73,7 @@ function mirror(clock,options={}){
     setViewport(){}
   }
   const catalog=options.catalog||[{serial:'phone',state:'device'},{serial:'two',state:'device'}];
-  const sdk={listDevices:async()=>catalog,grpcSupported:()=>false,grpcPortFor:()=>1,grpcTokenFor:()=>undefined,adbPath:()=> 'adb',runBuffer:async(cmd,args,signal)=>{reads++;return options.read?options.read(signal):Buffer.alloc(0);}};
+  const sdk={listDevices:options.listDevices|| (async()=>catalog),adb:options.adb|| (async()=>''),grpcSupported:()=>false,grpcPortFor:()=>1,grpcTokenFor:()=>undefined,adbPath:()=> 'adb',runBuffer:async(cmd,args,signal)=>{reads++;return options.read?options.read(signal):Buffer.alloc(0);}};
   const vscode={workspace:{getConfiguration:()=>({get:(key,fallback)=>fallback})},commands:{executeCommand:async()=>{}},window:{showErrorMessage:error=>errors.push(error)}};
   const explorer=options.explorer||{setContext:async(...args)=>contexts.push(args),handle:async()=>{}};
   const deps={vscode,'./sdk':sdk,'./scrcpy':{ScrcpySession:Session,bundledJar:()=> 'jar'},'./emulatorGrpc':{EmulatorSession:Session,grpcSupported:()=>false},'./skin':{skinForAvd:()=>undefined}};
@@ -269,6 +269,85 @@ test('leaving Processes cancels pending confirmation while retaining its tracker
 test('mirror reentry after expiry waits for the cancelled startup before reconnecting',async()=>{
   const clock=new Clock(),gate=deferred(),f=mirror(clock,{startGate:gate});try{const first=f.view.restart();await f.created.promise;await f.view.applyDeviceViewMode('explorer');clock.advance(60000);const resumed=f.view.applyDeviceViewMode('mirror');assert.equal(f.records.length,1);gate.resolve();await Promise.all([first,resumed]);assert.equal(f.records.length,2);assert.equal(f.records[0].connected,false);assert.equal(f.records[1].connected,true);}finally{gate.resolve();await f.view.dispose();}
 });
+// 功能：验证重启各异步阶段失去连接所有权后不再触碰新设备。
+// 输入：重启、轮询设备、读取启动属性各阶段的可控异步门及设备切换。
+// 输出：新设备连接始终存活，旧任务不会调用后续属性查询或重连。
+// 验证：node --test tests/view-idle.test.js。
+test('old reboot never stops or restarts a newly selected device',async()=>{
+  for(const phase of ['reboot','timer','list','boot','restart']){
+    const clock=new Clock(),gate=deferred(),entered=deferred(),calls=[];let polling=false,lists=0;
+    const f=mirror(clock,{
+      adb:async(serial,...args)=>{calls.push([serial,...args]);if(args[0]==='reboot'&&phase==='reboot'){entered.resolve();await gate.promise;}if(args[0]==='shell'&&phase==='boot'){entered.resolve();await gate.promise;}return '1';},
+      listDevices:async()=>{if(polling){lists++;if(phase==='list'||(phase==='restart'&&lists===2)){entered.resolve();await gate.promise;}}return [{serial:'phone',state:'device'},{serial:'two',state:'device'}];}
+    });
+    try{
+      await f.view.restart();polling=true;const operation=f.view.reboot('phone');
+      if(phase==='reboot')await entered.promise;
+      else{await new Promise(resolve=>setImmediate(resolve));if(phase==='timer')assert.equal(clock.timers.size,1);else{clock.advance(2000);await entered.promise;}}
+      polling=false;await f.view.select({serial:'two'});const current=f.view.mirrorConnection,session=f.records.at(-1),count=f.records.length;
+      if(phase==='timer')clock.advance(2000);else gate.resolve();
+      await operation;
+      assert.equal(f.view.mirrorConnection,current,phase);assert.equal(session.connected,true,phase);assert.equal(f.records.length,count,phase);
+      if(phase==='list')assert.equal(calls.some(c=>c[1]==='shell'),false);
+    }finally{gate.resolve();await f.view.dispose();}
+  }
+});
+
+/// 功能点：旧重启请求迟到失败隔离。
+/// 受影响对象：RunningDeviceView 的重启和设备目录刷新。
+/// 复现路径：Node>=22，挂起重启命令或恢复时的目录查询，切设备后让旧请求失败。
+/// 测试范围：重启命令拒绝、恢复查询拒绝及其界面消息。
+/// 执行入口：node --test tests/view-idle.test.js。
+/// 预期结果：当前设备保持连接，旧请求不发错误或加载状态。
+/// 判据：旧操作成功收束、当前连接身份不变且消息数不增加。
+test('late reboot failures cannot report into another device',async()=>{
+  for(const phase of ['reboot','restore']){
+    const clock=new Clock(),gate=deferred(),entered=deferred();let lists=0;
+    const catalog=[{serial:'phone',state:'device'},{serial:'two',state:'device'}];
+    const f=mirror(clock,{
+      adb:async(_,command)=>{if(command==='reboot'&&phase==='reboot'){entered.resolve();await gate.promise;}return '1';},
+      listDevices:async()=>{if(++lists===3&&phase==='restore'){entered.resolve();await gate.promise;}return catalog;}
+    });
+    try{
+      await f.view.restart();const operation=f.view.reboot('phone');
+      if(phase==='restore'){await new Promise(resolve=>setImmediate(resolve));clock.advance(2000);}
+      await entered.promise;await f.view.select({serial:'two'});
+      const current=f.view.mirrorConnection,count=f.messages.length;
+      gate.reject(new Error('旧请求失败'));await operation;
+      assert.equal(f.view.mirrorConnection,current);assert.equal(f.messages.length,count);
+    }finally{gate.resolve();await f.view.dispose();}
+  }
+});
+
+/// 功能点：重启恢复时设备再次离线的同步。
+/// 受影响对象：RunningDeviceView 的设备选择、Logcat 选择回调及加载状态。
+/// 复现路径：Node>=22，模拟启动属性已就绪，但恢复刷新时原设备已离线。
+/// 测试范围：二次离线、选择清空通知与加载结算。
+/// 执行入口：node --test tests/view-idle.test.js。
+/// 预期结果：不重建投屏，通知清空选择并结束加载。
+/// 判据：只有原连接，选择为空，通知与结束加载消息均存在。
+test('reboot recovery clears the synced selection when the device disconnects again',async()=>{
+  const clock=new Clock(),selections=[];let lists=0;
+  const f=mirror(clock,{adb:async()=> '1',listDevices:async()=>++lists===3?[]:[{serial:'phone',state:'device'}]});
+  f.view.selectionChanged=serial=>selections.push(serial);
+  try{
+    await f.view.restart();const operation=f.view.reboot('phone');
+    await new Promise(resolve=>setImmediate(resolve));clock.advance(2000);await operation;
+    assert.equal(f.view.serial,undefined);assert.deepEqual(selections,[undefined]);
+    assert.equal(f.records.length,1);assert.equal(f.messages.findLast(m=>m.type==='deviceLoading').loading,false);
+  }finally{await f.view.dispose();}
+});
+
+// 功能：验证重启完成且所有权未变化时恢复原设备投屏。
+// 输入：成功重启、在线设备与 boot_completed=1 的模拟响应。
+// 输出：旧会话关闭一次，重新创建同一设备的有效连接。
+// 验证：node --test tests/view-idle.test.js。
+test('reboot reconnects its original device after boot completes',async()=>{
+  const clock=new Clock(),f=mirror(clock,{adb:async()=> '1'});
+  try{await f.view.restart();const operation=f.view.reboot('phone');await new Promise(resolve=>setImmediate(resolve));clock.advance(2000);await operation;assert.equal(f.records.length,2);assert.equal(f.records[0].connected,false);assert.equal(f.records[1].connected,true);assert.equal(f.records[1].serial,'phone');}
+  finally{await f.view.dispose();}
+});
+
 // 设备从目录消失立即取消旧连接，而不是等闲置计时结束。
 test('device catalog invalidation immediately stops retained mirror resources',async()=>{
   const clock=new Clock(),f=mirror(clock);try{await f.view.restart();await f.view.applyDeviceViewMode('explorer');f.catalog.length=0;await f.view.refreshDevices();assert.equal(f.records[0].connected,false);assert.equal(f.view.mirrorConnection,undefined);assert.equal(clock.timers.size,0);assert.ok(f.contexts.some(c=>c[0]===undefined&&c[1]===false));}finally{await f.view.dispose();}

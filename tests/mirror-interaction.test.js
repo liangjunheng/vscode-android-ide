@@ -13,6 +13,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { transformSync } = require('esbuild');
+const { EventEmitter } = require('node:events');
 const source = fs.readFileSync(path.join(__dirname, '../src/runningDevices.ts'), 'utf8');
 const restartDeviceIcon = fs.readFileSync(path.join(__dirname, '../media/icons/restart-device.svg'), 'utf8');
 const powerDeviceIcon = fs.readFileSync(path.join(__dirname, '../media/icons/power.svg'), 'utf8');
@@ -22,11 +23,11 @@ const powerDeviceIcon = fs.readFileSync(path.join(__dirname, '../media/icons/pow
 // 输出：真实页面、消息入口与 ADB 调用记录，供各交互断言执行。
 // 验证：node --test tests/mirror-interaction.test.js。
 function fixture() {
-  const calls = [], messages = [], module = { exports: {} };
+  const calls = [], messages = [], errors = [], processes = [], module = { exports: {} };
   let receive, failure, packetHandler;
   const receives = [];
-  const sdk = { adb: async (...args) => { calls.push(args); if (failure) throw failure; }, listDevices: async () => [{ serial: 'phone', state: 'device' }], grpcSupported: () => false, grpcPortFor: () => undefined, grpcTokenFor: () => undefined, adbPath: () => 'adb', runBuffer: async () => Buffer.alloc(0) };
-  const vscode = { Uri: { file: p => p, joinPath: (...p) => p.join('/') } };
+  const sdk = { adb: async (...args) => { calls.push(args); if (failure) throw failure; }, listDevices: async () => [{ serial: 'phone', state: 'device' }], grpcSupported: () => false, grpcPortFor: () => undefined, grpcTokenFor: () => undefined, adbPath: () => 'adb', sdkRoot: () => 'sdk', runBuffer: async () => Buffer.alloc(0) };
+  const vscode = { Uri: { file: p => p, joinPath: (...p) => p.join('/') }, window: { showErrorMessage: message => errors.push(message) } };
   class Scrcpy {
     constructor(serial, jar, handlers) { packetHandler = handlers; this.connected = true; this.events = []; }
     async start() {}
@@ -36,7 +37,7 @@ function fixture() {
     key(...args) { this.events.push(['key', ...args]); }
     text(...args) { this.events.push(['text', ...args]); }
   }
-  const dependencies = { vscode, './sdk': sdk, './emulatorGrpc': { grpcSupported: () => false, grpcPortFor: () => undefined }, './scrcpy': { ScrcpySession: Scrcpy, bundledJar: () => 'jar' }, './skin': { skinForAvd: () => undefined } };
+  const dependencies = { vscode, './sdk': sdk, child_process: { spawn: () => { const proc = new EventEmitter(); processes.push(proc); return proc; } }, './emulatorGrpc': { grpcSupported: () => false, grpcPortFor: () => undefined }, './scrcpy': { ScrcpySession: Scrcpy, bundledJar: () => 'jar' }, './skin': { skinForAvd: () => undefined } };
   vm.runInNewContext(transformSync(source, { loader: 'ts', format: 'cjs' }).code, {
     module, exports: module.exports, Buffer, process, console, AbortController,
     require: id => Object.hasOwn(dependencies, id) ? dependencies[id] : require(id),
@@ -44,7 +45,7 @@ function fixture() {
   const mirror = new module.exports.RunningDeviceView(path.join(__dirname, '..'));
   const webview = { cspSource: 'test:', asWebviewUri: p => p, postMessage: m => messages.push(m), onDidReceiveMessage: fn => { receive = fn; receives.push(fn); } };
   mirror.resolveWebviewView({ visible: true, webview, onDidChangeVisibility() {}, onDidDispose() {} });
-  return { mirror, calls, messages, receives, html: webview.html, receive: m => receive(m), fail: e => { failure = e; }, packet: (kind, data) => packetHandler.onPacket(kind, Buffer.from(data)) };
+  return { mirror, calls, messages, errors, processes, sdk, receives, html: webview.html, receive: m => receive(m), fail: e => { failure = e; }, packet: (kind, data) => packetHandler.onPacket(kind, Buffer.from(data)) };
 }
 
 // 读取生产 CSS 的导航参数，供真实 layout 的 getComputedStyle 使用；避免测试仍模拟旧固定栏高。
@@ -146,6 +147,23 @@ test('scrcpy video flow applies latest-frame backpressure', async () => {
   f.packet('delta', [5]);
   await f.receive({ type: 'videoAck' });
   assert.deepEqual(f.messages.map(m => [m.type, m.kind]), [['video', 'config'], ['video', 'delta'], ['video', 'delta'], ['video', 'key'], ['video', 'delta']]);
+});
+
+// 功能：验证录屏进程错误归属，迟到退出不能清除新的录屏状态。
+// 输入：两个录屏子进程及第一个进程的 error、迟到 exit。
+// 输出：关闭录屏界面、显示错误，并保持第二个录屏的所有权。
+// 验证：node --test tests/mirror-interaction.test.js。
+test('recording spawn error clears its state and cannot clear a later recording', async () => {
+  const f = fixture();
+  await f.mirror.toggleRecording('phone');
+  f.processes[0].emit('error', new Error('spawn failed'));
+  assert.equal(f.mirror.rec, undefined);
+  assert.equal(f.messages.at(-1).on, false);
+  assert.match(f.errors[0], /spawn failed/);
+  await f.mirror.toggleRecording('phone');
+  f.processes[0].emit('exit');
+  assert.equal(f.mirror.rec.proc, f.processes[1]);
+  assert.equal(f.messages.at(-1).on, true);
 });
 
 // 执行生成页面的真实 bind/rel 函数；canvas 和 img 分别覆盖主键点击、拖动、右键和释放消息。
