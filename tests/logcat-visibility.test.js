@@ -15,7 +15,7 @@ function deferred() {
 
 // 无硬件装载真实 LogcatView；仅替换宿主、进程和调度器，输出事件/查询/消息记录供 npm test 严格断言。
 function fixture() {
-  const f = { requests: [], streams: [], watches: [], errors: [], selections: [], intervals: new Map() };
+  const f = { requests: [], psRequests: [], streams: [], watches: [], errors: [], selections: [], intervals: new Map() };
   let timerId = 0;
   const vscode = {
     Uri: { file: p => p, joinPath: (...p) => p.join('/') },
@@ -28,7 +28,7 @@ function fixture() {
   };
   const sdk = {
     listDevices: () => { const request = deferred(); f.requests.push(request); return request.promise; },
-    adbPath: () => 'adb', sdkRoot: () => '', adb: async () => '',
+    adbPath: () => 'adb', sdkRoot: () => '', adb: (...args) => f.psHandler ? f.psHandler(...args) : Promise.resolve(''),
   };
   // 输入 adb 参数并输出事件进程；仅记录 spawn/kill，验证真实 start/stopStream 的资源语义。
   const spawn = (exe, args) => {
@@ -82,6 +82,52 @@ function binaryFrame({ pid = 11, tid = 21, sec = 1577836800, nsec = 0, priority 
   const body = Buffer.concat([Buffer.from([priority]), Buffer.from(tag), Buffer.from([0]), Buffer.from(msg), Buffer.from([0])]);
   const frame = Buffer.alloc(20 + body.length); frame.writeUInt16LE(body.length, 0); frame.writeUInt16LE(0, 2); frame.writeInt32LE(pid, 4); frame.writeInt32LE(tid, 8); frame.writeInt32LE(sec, 12); frame.writeInt32LE(nsec, 16); body.copy(frame, 20); return frame;
 }
+
+/**
+ * 功能点：Logcat 包名查询与日志流所有权隔离。
+ * 受影响对象：LogcatView.start、refreshPs、flush、包名缓存、查询状态及 pkgs 消息。
+ * 复现路径：Node >=22 和 esbuild；模拟 A 的 ps 延迟，切换 B 或重启同一设备后启动新查询，再完成或拒绝旧查询。
+ * 测试范围：设备切换、同设备重启、停止流、旧查询成功和失败、新查询成功及限频状态。
+ * 执行入口：node --test tests/logcat-visibility.test.js tests/device-selection-sync.test.js。
+ * 预期结果：仅当前流更新缓存、消息和查询状态，新流不受旧查询影响。
+ * 判据：所有缓存、消息、请求及状态断言通过；任一过期结果生效或新流状态被改变即失败。
+ */
+test('Logcat package lookups belong to their originating stream', async () => {
+  for (const transition of ['switch', 'restart', 'stop']) {
+    for (const reject of [false, true]) {
+      const f = fixture(), host = f.resolve();
+      f.psHandler = (...args) => { const request = deferred(); f.psRequests.push({ args, ...request }); return request.promise; };
+      await f.provider.select('A');
+      const old = f.provider.refreshPs();
+      if (transition === 'switch') await f.provider.select('B');
+      else if (transition === 'restart') await host.view.receive({ type: 'restart' });
+      else await f.provider.stopStream();
+      let current;
+      if (transition !== 'stop') {
+        current = f.provider.refreshPs();
+        assert.equal(f.psRequests.length, 2);
+        assert.equal(f.psRequests[1].args[0], transition === 'switch' ? 'B' : 'A');
+      }
+      const lastPs = f.provider.lastPs, before = host.messages.filter(m => m.type === 'pkgs').length;
+      if (reject) f.psRequests[0].reject(new Error('old failure'));
+      else f.psRequests[0].resolve('PID NAME\n42 old.package:service\n');
+      await old;
+      assert.equal(f.provider.pkgs.has(42), false);
+      assert.equal(host.messages.filter(m => m.type === 'pkgs').length, before);
+      assert.equal(f.provider.lastPs, lastPs);
+      if (current) {
+        assert.equal(f.provider.psBusy, true);
+        f.psRequests[1].resolve('PID NAME\n42 current.package:service\n');
+        await current;
+        assert.equal(f.provider.pkgs.get(42), 'current.package');
+        assert.equal(host.messages.findLast(m => m.type === 'pkgs').map[42], 'current.package');
+        assert.equal(f.provider.psBusy, false);
+        await f.provider.refreshPs(); assert.equal(f.psRequests.length, 2);
+      }
+      host.view.dispose();
+    }
+  }
+});
 
 // 真实后端接收二进制 record：消息内换行保留，同头独立条目不合并，旧 partial 不串入重启后的进程。
 test('Logcat binary records preserve multiline messages and isolate old stream partials', async () => {

@@ -226,7 +226,7 @@ export class LogcatView implements vscode.WebviewViewProvider {
     void this.stopStream().catch(error => vscode.window.showErrorMessage(String(error)));
     const serial = this.serial;
     if (!serial || !this.view?.visible) { return; }
-    this.pkgs.clear(); this.missing.clear(); this.lastPs = 0;
+    this.pkgs.clear(); this.missing.clear(); this.lastPs = 0; this.psBusy = false;
     this.post({ type: 'reset' });
     const proc = spawn(adbPath(), ['-s', serial, 'exec-out', 'logcat', '-B', '-b', 'main', '-b', 'system', '-b', 'crash', '-T', '1000'], { env: { ...process.env, ANDROID_HOME: sdkRoot() } });
     this.proc = proc;
@@ -330,19 +330,31 @@ export class LogcatView implements vscode.WebviewViewProvider {
     // late package resolution: tell the webview which pids are now known
   }
 
+  /**
+   * 功能：为当前日志流查询 PID 对应的包名，过期查询不得影响新流。
+   * 输入：无；前提是存在当前设备和日志流，且未在查询或处于限频期。
+   * 输出：当前流查询成功时更新包名缓存并发送 pkgs，结束时仅释放该流的查询状态。
+   * 验证：node --test tests/logcat-visibility.test.js tests/device-selection-sync.test.js。
+   */
   private async refreshPs() {
     const serial = this.serial;
-    if (!serial || this.psBusy || Date.now() - this.lastPs < 1500) { return; }
+    const proc = this.proc;
+    if (!serial || !proc || this.psBusy || Date.now() - this.lastPs < 1500) { return; }
     this.psBusy = true; this.lastPs = Date.now();
     try {
       const out = await adb(serial, 'shell', 'ps', '-A', '-o', 'PID,NAME');
+      if (this.proc !== proc || this.serial !== serial) { return; }
       const map: Record<number, string> = {};
       for (const l of out.split('\n').slice(1)) {
         const m = /^\s*(\d+)\s+(\S+)/.exec(l);
         if (m) { const name = m[2].split(':')[0]; this.pkgs.set(+m[1], name); map[+m[1]] = name; }
       }
-      if (serial === this.serial) { this.post({ type: 'pkgs', map }); }
-    } catch { /* ignore */ } finally { this.psBusy = false; }
+      this.post({ type: 'pkgs', map });
+    } catch (error) {
+      console.warn(`Logcat 进程包名查询失败 (${serial}): ${String(error)}`);
+    } finally {
+      if (this.proc === proc && this.serial === serial) { this.psBusy = false; }
+    }
   }
 
   private async mine(): Promise<string[]> {
