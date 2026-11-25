@@ -3,7 +3,7 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
 import { DeviceExplorerFiles, ExplorerEntry } from './deviceExplorerFiles';
-import { ProcessesController, type DebugProjectResolver } from './processes';
+import { ProcessesController, cancellableHostPromise, type DebugProjectResolver } from './processes';
 import { readProjectLocalConfig } from './projectLocalConfig';
 
 interface Upload { local: string; remote: string; handle: fs.FileHandle; expected: number; written: number; }
@@ -228,7 +228,7 @@ export class DeviceExplorerController {
       if (!this.applicationIds.length) { throw new Error('No application ID found in workspace'); }
       if (this.applicationIds.length === 1) { packageName = this.applicationIds[0]; }
       else {
-        packageName = await vscode.window.showQuickPick(this.applicationIds, { title: 'Select application to locate', canPickMany: false });
+        packageName = await cancellableHostPromise(scope.controller.signal, () => vscode.window.showQuickPick(this.applicationIds, { title: 'Select application to locate', canPickMany: false }));
         this.check(scope);
         if (packageName === undefined) { return; }
       }
@@ -296,14 +296,14 @@ export class DeviceExplorerController {
     if (message.action === 'copyPath') { await vscode.env.clipboard.writeText(this.paths(message).join('\n')); return; }
     if (message.action === 'newFile' || message.action === 'newDirectory') {
       const parent = remotePath(message.parent || this.paths(message)[0]);
-      const name = await vscode.window.showInputBox({ title: message.action === 'newFile' ? 'New File' : 'New Directory', validateInput: value => !value || /[\/\0]/.test(value) || value === '.' || value === '..' ? 'Enter a single file name' : undefined });
+      const name = await cancellableHostPromise(scope.controller.signal, () => vscode.window.showInputBox({ title: message.action === 'newFile' ? 'New File' : 'New Directory', validateInput: value => !value || /[\/\0]/.test(value) || value === '.' || value === '..' ? 'Enter a single file name' : undefined }));
       this.check(scope); if (name === undefined) { return; }
       if (!name || /[\/\0]/.test(name) || name === '.' || name === '..') { throw new Error('Invalid file name'); }
       const found = await this.access(scope, parent); await found.files.create(path.posix.join(parent, name), message.action === 'newDirectory', scope.controller.signal); await this.list(scope, parent); return;
     }
     if (message.action === 'delete') {
       const paths = this.paths(message);
-      const answer = await vscode.window.showWarningMessage('Delete ' + paths.length + ' selected device item(s)?', { modal: true, detail: paths.join('\n') }, 'Delete');
+      const answer = await cancellableHostPromise(scope.controller.signal, () => vscode.window.showWarningMessage('Delete ' + paths.length + ' selected device item(s)?', { modal: true, detail: paths.join('\n') }, 'Delete'));
       this.check(scope); if (answer !== 'Delete') { return; }
       for (const remote of paths) { if (remote === '/') { throw new Error('Cannot delete device root'); } const found = await this.access(scope, remote); await found.files.remove(remote, scope.controller.signal); }
       await this.list(scope, path.posix.dirname(paths[0])); return;
@@ -311,7 +311,7 @@ export class DeviceExplorerController {
     if (message.action === 'open' || message.action === 'download') { await this.download(scope, this.paths(message), message.action === 'open'); return; }
     if (message.action === 'upload' || message.action === 'uploadUris') {
       const target = remotePath(message.target || message.parent || this.paths(message)[0]);
-      const uris = message.action === 'uploadUris' ? this.sourceUris(message.uris) : await vscode.window.showOpenDialog({ canSelectMany: true, canSelectFiles: true, canSelectFolders: true, title: 'Upload to device' });
+      const uris = message.action === 'uploadUris' ? this.sourceUris(message.uris) : await cancellableHostPromise(scope.controller.signal, () => vscode.window.showOpenDialog({ canSelectMany: true, canSelectFiles: true, canSelectFolders: true, title: 'Upload to device' }));
       this.check(scope); if (!uris) { return; }
       const found = await this.access(scope, target);
       for (const uri of uris) { if (uri.scheme !== 'file') { throw new Error('Uploads require a local file URI'); } this.progress(scope, 'Uploading ' + path.basename(uri.fsPath), true); await found.files.push(uri.fsPath, path.posix.join(target, path.basename(uri.fsPath)), { signal: scope.controller.signal, progress: bytes => this.progress(scope, 'Uploading', true, bytes) }); }
@@ -333,7 +333,7 @@ export class DeviceExplorerController {
     else {
       const configured = readProjectLocalConfig().downloadDirectory ?? '';
       if (configured && !(await fs.stat(configured)).isDirectory()) { throw new Error('Download location must be an existing directory'); }
-      const selected = await vscode.window.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, canSelectMany: false, title: 'Save device files to', defaultUri: vscode.Uri.file(configured || path.join(os.homedir(), 'Downloads')) });
+      const selected = await cancellableHostPromise(scope.controller.signal, () => vscode.window.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, canSelectMany: false, title: 'Save device files to', defaultUri: vscode.Uri.file(configured || path.join(os.homedir(), 'Downloads')) }));
       this.check(scope); directory = selected?.[0]?.fsPath;
     }
     if (!directory) { return; }

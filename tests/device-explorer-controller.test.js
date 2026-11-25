@@ -42,7 +42,7 @@ async function fixture(options = {}) {
     Uri: { file: p => ({ scheme: 'file', fsPath: p, path: p }), parse: value => ({ scheme: value.split(':')[0], fsPath: (value.split('://')[1] || value), path: (value.split('://')[1] || value) }) },
     commands: { executeCommand: async (...args) => calls.push(['command', ...args]) },
     env: { clipboard: { writeText: async value => calls.push(['clipboard', value]) } },
-    window: { showErrorMessage: async message => { calls.push(['errorNotification', message]); }, showInformationMessage: async message => { calls.push(['information', message]); }, showInputBox: async () => options.input, showWarningMessage: async (message, opts, ...items) => options.confirm === undefined ? items.at(-1) : options.confirm, showOpenDialog: async opts => options.openDialog === undefined ? [vscode.Uri.file(temp)] : options.openDialog, showQuickPick: async (list, settings) => { calls.push(['picker', Array.from(list), settings]); return options.quickPick ? options.quickPick(list, settings) : list[0]; } },
+    window: { showErrorMessage: async message => { calls.push(['errorNotification', message]); }, showInformationMessage: async message => { calls.push(['information', message]); }, showInputBox: async (...args) => options.dialogs?.inputBox ? options.dialogs.inputBox(...args) : options.input, showWarningMessage: async (...args) => options.dialogs?.warningMessage ? options.dialogs.warningMessage(...args) : options.confirm === undefined ? args.at(-1) : options.confirm, showOpenDialog: async (...args) => options.dialogs?.openDialog ? options.dialogs.openDialog(...args) : options.openDialog === undefined ? [vscode.Uri.file(temp)] : options.openDialog, showQuickPick: async (list, settings, ...rest) => { calls.push(['picker', Array.from(list), settings]); return options.dialogs?.quickPick ? options.dialogs.quickPick(list, settings, ...rest) : options.quickPick ? options.quickPick(list, settings) : list[0]; } },
     debug: {
       // 功能：登记start监听；输入真实入口监听器；输出集合中的精确注销操作，覆盖并发订阅而非单槽覆盖。
       onDidStartDebugSession(listener) { debugStarts.add(listener); return { dispose: () => debugStarts.delete(listener) }; },
@@ -621,10 +621,16 @@ test('locateApp fallback handles zero one and multiple workspace IDs with single
   }
 });
 
-// fallback单选挂起时切设备/视图必须先取消旧signal；选择返回后零定位list/reveal，且等待期间writer仍拒绝另一写操作。
+/// 功能点：挂起选单时取消旧文件操作。
+/// 受影响对象：DeviceExplorerController 的定位、上下文切换和写操作互斥，以及宿主对话框取消封装。
+/// 复现路径：Node>=22，在宿主替身中挂起包名选择，再切设备或切到 Processes，最后结算旧选单。
+/// 测试范围：切换前拒绝第二项写操作，切换后分别处理迟到成功与拒绝。
+/// 执行入口：node --test tests/device-explorer-controller.test.js。
+/// 预期结果：选单仍挂起时切换先完成，迟到结果无文件操作或定位副作用。
+/// 判据：切换及旧业务操作在选单结算前完成，且没有旧应用目录查询或 reveal。
 test('locateApp fallback picker respects scope cancellation and writer exclusion', async () => {
   for (const view of ['files', 'processes']) {
-    let entered, release; const started = new Promise(resolve => { entered = resolve; }), picked = new Promise(resolve => { release = resolve; });
+    let entered, release, fail; const started = new Promise(resolve => { entered = resolve; }), picked = new Promise((resolve, reject) => { release = resolve; fail = reject; });
     const f = await fixture({ currentApplicationId: () => undefined, workspaceFiles: { '/app/build.gradle': 'applicationId "com.example.app" applicationId "com.example.other"' }, directoryEntries: applicationTree(), quickPick: () => { entered(); return picked; } });
     try {
       await f.controller.setContext('phone', true); await Promise.all([...f.controller.scope.tasks]); f.calls.length = 0; f.posts.length = 0;
@@ -634,9 +640,16 @@ test('locateApp fallback picker respects scope cancellation and writer exclusion
       assert.match(f.posts.findLast(m => m.type !== 'explorerLoading').error, /already running/); assert.equal(f.calls.some(c => c[0] === 'create'), false);
       const old = f.controller.scope, aborted = new Promise(resolve => old.controller.signal.addEventListener('abort', resolve, { once: true }));
       const change = f.controller.setContext(view === 'files' ? 'other' : 'phone', true, view); await aborted;
-      release('com.example.app'); await locate;
-      assert.equal(f.calls.some(c => c[0] === 'list'), false); assert.equal(f.posts.some(m => m.type === 'explorerReveal'), false);
-      await change; await Promise.all([...f.controller.scope.tasks]);
+      let completed = false;
+      const switched = Promise.all([change, locate]).then(() => { completed = true; });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(completed, true, '旧选单仍挂起时，设备或视图切换必须先完成');
+      await switched; await Promise.all([...f.controller.scope.tasks]);
+      const calls = f.calls.length, posts = f.posts.length;
+      if (view === 'files') { release('com.example.app'); } else { fail(new Error('旧选单迟到失败')); }
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(f.calls.length, calls);
+      assert.equal(f.posts.length, posts);
       assert.equal(f.posts.some(m => m.type === 'explorerReveal'), false);
     } finally { release(); await f.close(); }
   }

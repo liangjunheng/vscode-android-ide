@@ -3,6 +3,33 @@ import { DeviceExplorerProcesses, ExplorerProcess } from './deviceExplorerProces
 import { selectAndroidDebugConfiguration, startAndroidDebugging } from './android-debugger';
 import type { NativeSourceModule } from './androidProjectModel';
 
+/**
+ * 功能：将宿主对话框Promise绑定到调用时捕获的AbortSignal，取消时结束业务等待并继续消费迟到结果。
+ * 输入：实际调用signal，以及创建VS Code宿主Promise的函数；函数只在signal未取消时执行。
+ * 输出：正常返回宿主结果，取消返回signal.reason；监听器在任意结算路径移除，迟到成功或失败不会形成未处理拒绝。
+ * 验证：tests/device-explorer-controller.test.js 的宿主对话框取消、迟到成功/失败、视图/设备切换及后端清理栅栏回归。
+ */
+export function cancellableHostPromise<T>(signal: AbortSignal, start: () => Thenable<T> | PromiseLike<T>): Promise<T> {
+  signal.throwIfAborted();
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const finish = (callback: (value: T | any) => void, value: T | any) => {
+      if (settled) { return; }
+      settled = true;
+      signal.removeEventListener('abort', onAbort);
+      callback(value);
+    };
+    const onAbort = () => finish(reject, signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) { onAbort(); return; }
+    let pending: Thenable<T> | PromiseLike<T>;
+    try { pending = start(); }
+    catch (error) { finish(reject, error); return; }
+    // 取消后仍消费宿主Promise的迟到结算，避免宿主失败变成未处理拒绝。
+    Promise.resolve(pending).then(value => finish(resolve, value), error => finish(reject, error));
+  });
+}
+
 /** 保留已有调用方的可选Build项目模型类型；Processes调试不调用该提供方，controller回归断言所有模式均零模型查询。 */
 
 // 独立进程视图负责追踪、包过滤、操作与连接释放，Explorer共享区域管理激活及60秒闲置保留。
@@ -43,7 +70,7 @@ export class ProcessesController {
     if (active) return active;
     if (folders.length === 1) return folders[0];
     if (!folders.length) throw new Error('Select a workspace folder before debugging');
-    const pick = await vscode.window.showQuickPick(folders.map(folder => ({ label: folder.name || folder.uri.fsPath, folder })), { title: 'Select Android workspace' });
+    const pick = await cancellableHostPromise(signal, () => vscode.window.showQuickPick(folders.map(folder => ({ label: folder.name || folder.uri.fsPath, folder })), { title: 'Select Android workspace' }));
     this.check(signal);
     return pick?.folder;
   }
@@ -110,7 +137,7 @@ export class ProcessesController {
       }
       return;
     }
-    const answer = await vscode.window.showWarningMessage(message.action + ' ' + (row.name || row.pid) + '?', { modal: true }, 'Continue');
+    const answer = await cancellableHostPromise(signal, () => vscode.window.showWarningMessage(message.action + ' ' + (row.name || row.pid) + '?', { modal: true }, 'Continue'));
     this.check(signal); if (answer !== 'Continue') { return; }
     if (!this.rows.includes(row)) { throw new Error('Selected process is no longer available'); }
     if (message.action === 'kill') { await this.backend.kill(row.pid, signal); }
