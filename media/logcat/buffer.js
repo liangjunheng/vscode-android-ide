@@ -11,10 +11,21 @@
     return bytes.byteLength <= maxBytes ? value : new TextDecoder().decode(bytes.slice(0, maxBytes), { stream: true });
   };
 
-  // 从队列头部淘汰旧项；输入为数组、字节上限和计量函数，输出为淘汰后的总字节数。
+  /**
+   * 功能：保留队列中字节预算内的最新后缀并一次性移除旧前缀。
+   * 输入：有序队列、字节上限和纯字节计量函数；前置为队列项按接收顺序追加。
+   * 输出：原地更新队列并返回保留后缀的总字节数；最新项本身超限时与旧实现一致返回空队列。
+   * 验证：tests/logcat-buffer.test.js 覆盖正常淘汰、超限项和默认容量下禁止逐项 shift。
+   */
   const trimOldest = (items, maxBytes, sizeOf) => {
-    let total = items.reduce((sum, item) => sum + sizeOf(item), 0);
-    while (total > maxBytes && items.length) { total -= sizeOf(items.shift()); }
+    let total = 0, first = items.length;
+    while (first > 0) {
+      const size = sizeOf(items[first - 1]);
+      if (total + size > maxBytes) { break; }
+      total += size;
+      first--;
+    }
+    items.splice(0, first);
     return total;
   };
 

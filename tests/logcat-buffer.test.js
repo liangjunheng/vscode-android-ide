@@ -1,3 +1,12 @@
+/**
+ * 功能点：Logcat 有界缓冲在高日志量下保持最新记录、可见行和暂停队列一致。
+ * 受影响对象：media/logcat/main.js 的 ingest/trimEntries/pushRows/displayLineCount、media/logcat/buffer.js 的 trimOldest。
+ * 复现路径：Node>=22 执行 npm test；构造默认 1 MiB、524288 条短记录后继续追加 6000 条，并缩小预算触发隐藏、多行、尾部换行和 age: 动态筛选记录淘汰。
+ * 测试范围：正常接收、满缓冲淘汰、暂停队列、超长消息、隐藏记录、多行/终止换行、UTF-8、age: 动态可见性和行身份保持。
+ * 执行入口：node --test tests/logcat-buffer.test.js；完整回归使用 npm test。
+ * 预期结果：只保留字节预算内的最新后缀，行与记录顺序一致，不逐项 shift；静态筛选不重建存活行，age: 动态筛选保留原求值语义。
+ * 判据：内容、字节数、行数和行身份严格匹配；出现旧实现式逐项 shift、超限、丢行或顺序错误即失败。
+ */
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -49,6 +58,92 @@ test('Logcat buffer evicts oldest entries at the byte limit', () => {
   const total = LogcatBuffer.trimOldest(items, 8, (item) => item.size);
   assert.deepEqual(items.map((item) => item.id), [2, 3]);
   assert.equal(total, 8);
+  const oversized = [{ id: 1, size: 4 }, { id: 2, size: 16 }];
+  assert.equal(LogcatBuffer.trimOldest(oversized, 8, (item) => item.size), 0);
+  assert.deepEqual(oversized, []);
+});
+
+// 输入隐藏、多行和终止换行记录，输出仅删除旧前缀对应行；存活行对象与过滤结果必须保持稳定。
+test('Logcat prefix eviction updates visible rows incrementally without re-filtering survivors', () => {
+  const data = main.slice(main.indexOf('  const itemBytes ='), main.indexOf('  function recompile()'));
+  let filterCalls = 0;
+  const ctx = vm.createContext({
+    LogcatBuffer, LogFilter: require('../media/logcat/filter.js'),
+    compiled: { test: entry => { filterCalls++; return entry.tag !== 'hide'; } },
+  });
+  vm.runInContext("let entries=[],rows=[],maxBytes=100,entriesBytes=0,pending=[],pendingBytes=0,pkgMap={};const S={dirty:false};\n" + data, ctx);
+  ctx.initial = [
+    { msg: 'hidden\ncontinued', ts: '1', pid: 1, tid: 1, lv: 'I', tag: 'hide' },
+    { msg: 'kept\ncontinued', ts: '2', pid: 2, tid: 1, lv: 'I', tag: 'keep' },
+    { msg: 'tail\n', ts: '3', pid: 3, tid: 1, lv: 'I', tag: 'tail' },
+  ];
+  vm.runInContext('ingest(initial)', ctx);
+  const originalRows = Array.from(vm.runInContext('rows', ctx));
+  assert.equal(originalRows.length, 3);
+  filterCalls = 0;
+  vm.runInContext('maxBytes=6;trimEntries()', ctx);
+  assert.equal(filterCalls, 0, 'surviving records must not be filtered or rebuilt');
+  assert.equal(vm.runInContext('entriesBytes', ctx), 6);
+  assert.deepEqual(Array.from(vm.runInContext('entries.map(e=>e.tag)', ctx)), ['tail']);
+  const rows = Array.from(vm.runInContext('rows', ctx));
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0], originalRows[2], 'the surviving tail row keeps its identity');
+  assert.equal(vm.runInContext('S.dirty', ctx), true);
+});
+
+// 年龄筛选随时间双向变化；缓冲淘汰后必须重新求值存活项，同时保持最新后缀和字节预算。
+test('Logcat eviction refreshes positive and negative age filters', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const data = main.slice(main.indexOf('  const itemBytes ='), main.indexOf('  function recompile()'));
+  for (const [query, expected] of [['age:1s', ['c']], ['-age:1s', ['b']]]) {
+    const filter = require('../media/logcat/filter.js').compile(query, () => ({ mine: [], matchCase: false }));
+    assert.equal(filter.error, undefined);
+    const ctx = vm.createContext({ LogcatBuffer, LogFilter: require('../media/logcat/filter.js'), compiledFilter: { test: filter.test, toks: filter.toks } });
+    vm.runInContext("let entries=[],rows=[],maxBytes=65536,entriesBytes=0,pending=[],pendingBytes=0,pkgMap={};const S={dirty:false};const compiled=compiledFilter;\n" + data, ctx);
+    now = 1000;
+    ctx.initial = [
+      { msg: '', ts: '1', pid: 1, tid: 1, lv: 'I', tag: 'empty', rx: now },
+      { msg: 'b'.repeat(32767), ts: '2', pid: 2, tid: 1, lv: 'I', tag: 'b', rx: now },
+    ];
+    vm.runInContext('ingest(initial)', ctx);
+    now = 3000;
+    ctx.next = { msg: 'c'.repeat(32767), ts: '3', pid: 3, tid: 1, lv: 'I', tag: 'c', rx: now };
+    vm.runInContext('ingest([next])', ctx);
+    assert.equal(vm.runInContext('entriesBytes', ctx), 65536);
+    assert.deepEqual(Array.from(vm.runInContext('entries.map(e=>e.tag)', ctx)), ['b', 'c']);
+    assert.deepEqual(Array.from(vm.runInContext('rows.map(r=>r.e.tag)', ctx)), expected);
+  }
+});
+
+// 默认容量达到 524288 条后继续追加；禁用逐项 shift，真实 ingest 与暂停淘汰都必须在一次前缀移动内完成。
+test('Logcat default-capacity turnover avoids per-entry front shifts', () => {
+  const data = main.slice(main.indexOf('  const itemBytes ='), main.indexOf('  function recompile()'));
+  const ctx = vm.createContext({ LogcatBuffer, LogFilter: require('../media/logcat/filter.js') });
+  vm.runInContext("let entries=[],rows=[],maxBytes=1048576,entriesBytes=0,pending=[],pendingBytes=0,pkgMap={};const S={};const compiled={test:()=>true};\n" + data, ctx);
+  vm.runInContext(`
+    entries=Array.from({length:524288},(_,pid)=>({ts:'1',pid,tid:1,lv:'I',tag:'t',pkg:'',lines:['x'],bytes:2,rx:pid,vis:true}));
+    rows=entries.map(e=>({e,i:0}));
+    entriesBytes=entries.length*2;
+    Array.prototype.shift=function(){throw new Error('per-entry shift is forbidden');};
+  `, ctx);
+  ctx.batch = Array.from({ length: 6000 }, (_, i) => ({ msg: 'x', ts: '1', pid: 524288 + i, tid: 1, lv: 'I', tag: 't', rx: i }));
+  vm.runInContext('ingest(batch)', ctx);
+  assert.equal(vm.runInContext('entries.length', ctx), 524288);
+  assert.equal(vm.runInContext('entriesBytes', ctx), 1048576);
+  assert.equal(vm.runInContext('entries[0].pid', ctx), 6000);
+  assert.equal(vm.runInContext('entries.at(-1).pid', ctx), 530287);
+  assert.equal(vm.runInContext('rows.length', ctx), 524288);
+  assert.equal(vm.runInContext('rows.every((row,i)=>row.e===entries[i]&&row.i===0)', ctx), true);
+  vm.runInContext(`
+    pending=Array.from({length:530288},(_,pid)=>({msg:'x',pid}));
+    pendingBytes=pending.length*2;
+    trimPending();
+  `, ctx);
+  assert.equal(vm.runInContext('pending.length', ctx), 524288);
+  assert.equal(vm.runInContext('pendingBytes', ctx), 1048576);
+  assert.equal(vm.runInContext('pending[0].pid', ctx), 6000);
+  assert.equal(vm.runInContext('pending.at(-1).pid', ctx), 530287);
 });
 
 // 执行生产 ingest/trimEntries/trimPending；输入批量、多行和超长消息，断言实际保留的最新内容。

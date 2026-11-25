@@ -89,14 +89,26 @@
   // 前置条件是 maxBytes 已由后端限制；回归：tests/logcat-buffer.test.js。
   const normalizeItem = (item) => ({ ...item, msg: LogcatBuffer.truncateUtf8(item.msg, maxBytes - 1) });
 
-  // 淘汰超出预算的完整旧记录；读取 entries/entriesBytes 并重建 rows，保留存活记录与行索引的稳定关系。
-  // 前置条件是 maxBytes 已由后端校验；结果是最旧消息被移除，内存不随时间无限增长。
-  // 回归：tests/logcat-buffer.test.js，npm test 执行真实接收函数并断言多行预算及保留内容。
+  /**
+   * 功能：按字节预算移除最旧记录，并同步维护这些记录产生的可见行。
+   * 输入：当前 entries、rows、entriesBytes 和已校验的 maxBytes；前置为 rows 与 entries 保持相同顺序。
+   * 输出：原地保留最新后缀、更新字节数和行索引；静态筛选不重新求值，age: 筛选保留淘汰后的动态求值语义。
+   * 验证：tests/logcat-buffer.test.js 覆盖默认容量、隐藏/多行记录、行身份和 age: 动态筛选；LOGCAT_BROWSER=1 的满缓冲响应性用例验证真实绘制。
+   */
   function trimEntries() {
-    while (entriesBytes > maxBytes && entries.length) {
-      entriesBytes -= entries.shift().bytes;
+    let remove = 0, removedRows = 0;
+    while (entriesBytes > maxBytes && remove < entries.length) {
+      const entry = entries[remove];
+      entriesBytes -= entry.bytes;
+      if (entry.vis) { removedRows += displayLineCount(entry); }
+      remove++;
     }
-    rebuild();
+    if (remove) {
+      entries.splice(0, remove);
+      if (compiled?.toks?.some(term => term.key === 'age')) { rebuild(); }
+      else { rows.splice(0, removedRows); }
+    }
+    S.dirty = true;
   }
 
   // 暂停时也限制待处理日志；输入为 pending 队列，输出为保留队列的字节数。
@@ -109,11 +121,21 @@
   // 系统分隔行与 Studio 一致无条件可见，普通记录执行过滤；buffer/browser 的 system 回归断言不匹配过滤仍保留分隔行。
   const visible = (e) => e.system || e.local || compiled.test(filterView(e));
 
+  /**
+   * 功能：计算一条记录实际产生的可见行数。
+   * 输入：已按原始消息拆分的记录；前置为 lines 至少包含消息首行。
+   * 输出：不把消息末尾终止换行计为空行，内部空行仍单独计行。
+   * 验证：tests/logcat-buffer.test.js 的终止换行、隐藏记录和增量淘汰用例。
+   */
+  function displayLineCount(e) {
+    return e.lines.length > 1 && e.lines.at(-1) === '' ? e.lines.length - 1 : e.lines.length;
+  }
+
   // 将消息拆成可见行；输入为保留原文的日志记录，输出不渲染末尾终止换行产生的空行。
   // 前置条件是 e.lines 由原始消息 split 得到；内部空行保留，复制仍读取完整 e.lines。
   // 回归：tests/logcat-buffer.test.js 断言末尾换行不增加 rows、内部空行仍保留且 entries 原文不变。
   function pushRows(e) {
-    const count = e.lines.length > 1 && e.lines.at(-1) === '' ? e.lines.length - 1 : e.lines.length;
+    const count = displayLineCount(e);
     for (let i = 0; i < count; i++) { rows.push({ e, i }); }
   }
 
@@ -627,9 +649,12 @@
     }
   }
 
-  // 每次提交前准备可见文档的尾输入记录并迁移Selection，输入无，输出记录身份；历史日志不参与浏览器插入或IME组合。
-  // Studio UserInputHandlers按document.textLength追加，过滤隐藏的原始记录不构成可见换行；不移动缓存中的记录顺序。
-  // 回归：browser filtered background/tail input断言隐藏批次不中断续写、可见新日志正常追加、Enter与IME保留换行。
+  /**
+   * 功能：在可见文档尾部准备本地输入记录，并保留现有选区迁移语义。
+   * 输入：当前 entries、可见性判定和尾部光标状态；前置为日志模型已完成初始化。
+   * 输出：返回可续写的 local 记录，新记录立即建立行索引，旧记录不被设备日志替换。
+   * 验证：LOGCAT_BROWSER=1 的 filtered background/tail input、IME 和多行粘贴回归。
+   */
   function prepareTailInput() {
     getSelection().removeAllRanges();
     let entry;
@@ -637,16 +662,22 @@
     if (!entry?.local) {
       entry = { local: true, ts: '', pid: 0, tid: 0, lv: 'I', lvn: 4, tag: '', pkg: '', lines: [''], bytes: 1, rx: Date.now() };
       entries.push(entry); entriesBytes++;
+      entry.vis = true; pushRows(entry);
     }
     trimEntries(); tailCaret = entry; setFollowing(true); draw();
     return entry;
   }
 
-  // 将键盘或粘贴文字提交到有界文档尾部；输入纯文本，输出本地记录，绝不替换光标下的设备日志。
-  // 本地输入不伪造ADB元数据，输入完成后恢复末尾跟随和真实光标；回归：tests/logcat-browser.test.js 编辑交互。
+  /**
+   * 功能：把键盘或粘贴文本追加到有界文档尾部，绝不替换光标下的设备日志。
+   * 输入：纯文本和已存在的尾部 local 记录；前置为 prepareTailInput 已建立可见尾行。
+   * 输出：更新本地记录、字节预算和尾部行索引，多行文本产生独立续行并恢复末尾跟随。
+   * 验证：LOGCAT_BROWSER=1 的尾部输入、过滤背景、Enter、IME 与多行粘贴回归。
+   */
   function appendInput(text) {
     if (!text) { return; }
     let entry = prepareTailInput();
+    const previousRowCount = displayLineCount(entry);
     const value = LogcatBuffer.truncateUtf8(text.replace(/\r\n?/g, '\n'), maxBytes - 1);
     const combined = entry?.local ? entry.lines.join('\n') + value : value;
     if (entry?.local && LogcatBuffer.utf8Bytes(combined) + 1 <= maxBytes) {
@@ -654,9 +685,12 @@
       const message = combined;
       entry.lines = message.split('\n'); entry.bytes = LogcatBuffer.utf8Bytes(message) + 1; entriesBytes += entry.bytes - old;
       rowHeights.delete(entry);
+      rows.splice(rows.length - previousRowCount, previousRowCount);
+      pushRows(entry);
     } else {
       entry = { local: true, ts: '', pid: 0, tid: 0, lv: 'I', lvn: 4, tag: '', pkg: '', lines: value.split('\n'), bytes: LogcatBuffer.utf8Bytes(value) + 1, rx: Date.now() };
       entries.push(entry); entriesBytes += entry.bytes;
+      entry.vis = true; pushRows(entry);
     }
     if (logSelection()) { getSelection().removeAllRanges(); }
     trimEntries(); tailCaret = entry; setFollowing(true); render();

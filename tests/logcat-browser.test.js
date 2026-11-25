@@ -1770,6 +1770,57 @@ test('Logcat real browser regressions',{skip:enabled?false:'Set LOGCAT_BROWSER=1
   } catch (error) { console.error('Logcat browser failure before cleanup:', error); throw error; }
 });
 
+/**
+ * 功能点：Logcat 默认 1 MiB 缓冲达到上限后，连续短日志批次仍能及时绘制最新内容。
+ * 受影响对象：media/logcat/main.js 的 batch 接收、ingest、trimEntries、可见行和虚拟绘制。
+ * 复现路径：LOGCAT_BROWSER=1 启动真实 Edge，初始化生产 Logcat 页面，连续投递 91 批、每批 6000 条单字符消息。
+ * 测试范围：默认字节上限、524288 条满缓冲、连续前缀淘汰、每批末行视口几何、末尾跟随和页面异常。
+ * 执行入口：LOGCAT_BROWSER=1 node --test --test-name-pattern="default buffer turnover" tests/logcat-browser.test.js。
+ * 预期结果：满缓冲后每批仍保留最新记录并及时完成两帧绘制，每批标识完整位于滚动视口内。
+ * 判据：满缓冲后的三批耗时均小于 1500ms、计数为 524288、三批末行均可见且无页面异常；超时或任一条件失败即回归。
+ */
+test('Logcat default buffer turnover keeps streaming batches responsive', {skip:!enabled,timeout:60000}, async t => {
+  const controller = new AbortController();
+  const deadline = setTimeout(() => controller.abort(new Error('Logcat buffer turnover deadline exceeded')), 45000);
+  t.after(() => clearTimeout(deadline));
+  const page = await browser(t, await fixture(), controller.signal);
+  await page.viewport(1440);
+  await page.format('standard');
+  if (await page.evaluate("document.body.classList.contains('wrap')")) { await page.click('b-wrap'); }
+  await page.evaluate("(()=>{const q=document.getElementById('q');q.value='';q.dispatchEvent(new Event('input',{bubbles:true}));getSelection().removeAllRanges()})()");
+  await page.frames();
+  const timings = await page.evaluate(`new Promise(resolve=>{
+    const values=[];
+    let batch=0;
+    const next=()=>{
+      if(batch===91){resolve(values);return;}
+      const items=Array.from({length:6000},(_,i)=>({ts:'1',pid:batch*6000+i,tid:1,lv:'I',tag:i===5999?'TurnoverLast-'+batch:'t',pkg:'',rx:i,msg:'x'}));
+      const started=performance.now();
+      window.addEventListener('message',function received(event){
+        if(event.data.type!=='batch'){return;}
+        window.removeEventListener('message',received);
+        requestAnimationFrame(()=>requestAnimationFrame(()=>{
+          const marker='TurnoverLast-'+batch;
+          const row=document.querySelector('#win .row:last-child');
+          const box=row?.getBoundingClientRect(),view=document.getElementById('sc').getBoundingClientRect();
+          values.push({ms:performance.now()-started,marker:!!row?.textContent.includes(marker),contained:!!box&&box.top>=view.top-1&&box.bottom<=view.bottom+1});
+          batch++;next();
+        }));
+      });
+      window.postMessage({type:'batch',items},'*');
+    };
+    next();
+  })`);
+  const turnover = timings.slice(88);
+  assert.equal(turnover.length, 3);
+  assert.ok(turnover.every(value => value.ms < 1500), JSON.stringify(turnover));
+  assert.ok(turnover.every(value => value.marker && value.contained), JSON.stringify(turnover));
+  assert.equal(await page.evaluate("document.getElementById('count').textContent"), '524288 / 524288');
+  assert.equal(await page.evaluate("document.querySelector('#win .row:last-child').textContent.includes('TurnoverLast-90')"), true);
+  assert.deepEqual(await page.evaluate('window.__pageErrors'), []);
+  await page.post({type:'reset'});
+});
+
 // LOGCAT_BROWSER=1 node --test --test-name-pattern=dropdown tests/logcat-browser.test.js：真实CSS级联、鼠标展开/键盘选择、主题切换、长文本与滚动上限断言，无ADB设备依赖。
 test('dropdown browser themes native choices and bounded menus', {skip:!enabled,timeout:60000}, async t => {
   const controller=new AbortController();
