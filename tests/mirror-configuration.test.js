@@ -2,7 +2,7 @@
  * 功能点：镜像配置持久化及Build/Explorer接线。
  * 受影响对象：extension.activate、配置监听与延迟项目读取器。
  * 复现路径：Node>=22，加载真实activate，隔离registerAndroidDebugging和registerJvmDebugger。
- * 测试范围：初始化、镜像配置恢复、Gradle JDK 配置事件分流、设置命令与面板诊断、监听释放及项目读取错误传播。
+ * 测试范围：初始化、镜像配置恢复、本机 JSON 三类事件与旧设置隔离、JDK/SDK 菜单根目录及取消/失败、监听释放和项目读取错误传播。
  * 执行入口：node --test tests/mirror-configuration.test.js。
  * 预期结果：配置与只读闭包保持原契约，不加载调试引擎。
  * 判据：既有配置、资源归属、布局和延迟读取断言全部满足。
@@ -17,9 +17,19 @@ const { transformSync } = require('esbuild');
 // 执行真实activate配置及Build/Explorer接线；Node>=22 VM回归断言命名空间读写、恢复、资源归属和只读provider的延迟取值/错误传播。
 class FixtureJdkError extends Error {}
 
+/** 功能：隔离激活宿主和项目路径选择；输入初始化异常；输出可投递文件事件、菜单决定及资源账本；验证：本文件配置接线全部用例。 */
 function fixture(initializeError) {
-  const f = { value: false, workspaceValue: undefined, workspaceMode: undefined, globalMode: undefined, writes: [], applied: [], errors: [], instances: [], subscriptions: [], fail: false, gradleJavaHomeCalls: 0 };
+  const f = { value: false, workspaceValue: undefined, workspaceMode: undefined, globalMode: undefined, writes: [], applied: [], errors: [], instances: [], subscriptions: [], fail: false, gradleJavaHomeCalls: 0, projectRoot: path.resolve('/workspace/selected project'), ensuredRoots: [], gradleSelectionRoots: [], sdkSelectionRoots: [], localConfigRoots: [], watcherCallbacks: {}, watcherSubscriptions: [] };
   const listener = { disposed: false, dispose() { this.disposed = true; } };
+  const watcher = { disposed: false, dispose() { this.disposed = true; } };
+  // 功能：记录三类文件订阅并允许精确释放；输入事件名与回调；输出独立 disposable；验证：文件事件及释放用例。
+  for (const event of ['Create', 'Change', 'Delete']) watcher['onDid' + event] = callback => {
+    f.watcherCallbacks[event] = callback;
+    const subscription = { disposed: false, dispose() { this.disposed = true; } };
+    f.watcherSubscriptions.push(subscription);
+    return subscription;
+  };
+  f.watcher = watcher;
   const vscode = {
     ConfigurationTarget: { Global: 1, Workspace: 2 },
     workspace: {
@@ -30,15 +40,25 @@ function fixture(initializeError) {
         update: async (key, value, target) => { if (f.fail) throw new Error('read-only settings'); f.writes.push({ key, value, target }); if (key === 'mirrorVisible') f.value = value; else if (key === 'deviceViewMode') { if (target === 2) f.workspaceMode = value; else f.globalMode = value; } },
       }); },
       onDidChangeConfiguration: fn => { f.listener = fn; return listener; },
+      createFileSystemWatcher: pattern => { assert.equal(pattern, '**/.vscode/android-ide.local.json'); return watcher; },
     },
     debug: { registerDebugAdapterDescriptorFactory() {} },
-    commands: { registerCommand(id, handler) { if (id === 'android-ide.gradleSetting') f.openGradleSetting = handler; }, async executeCommand() {} }, window: { registerWebviewViewProvider() {}, showErrorMessage: error => f.errors.push(error) },
+    commands: { registerCommand(id, handler) { if (id === 'android-ide.gradleSetting') f.openGradleSetting = handler; if (id === 'android-ide.androidSdkSetting') f.openSdkSetting = handler; }, async executeCommand() {} }, window: { registerWebviewViewProvider() {}, showErrorMessage: error => f.errors.push(error) },
   };
   class Running {
     constructor(ext, action, preference) { this.preference = preference; f.instances.push(this); }
     async applyDeviceViewMode(visible) { if (f.rejectApply) throw new Error('stream failed'); f.applied.push(visible); }
   }
-  const deps = { './android-debugger/debugging': { registerAndroidDebugging: () => ({ async dispose() {} }) }, './android-debugger/jvm-debugger/adapter': { registerJvmDebugger() {} }, './gradleJavaHome': { GRADLE_JAVA_HOME_SETTING: 'android-ide.gradle.java.home', GradleJdkError: FixtureJdkError, async ensureGradleJavaHome(report) { f.gradleJavaHomeCalls++; if (f.missingJdk) report(f.missingJdk); }, async selectGradleJavaHome() { f.gradleSelections = (f.gradleSelections || 0) + 1; if (f.gradleSelectionError) throw f.gradleSelectionError; } }, './deviceExplorer': { DeviceExplorerController: class {
+  const deps = { 'node:path': path, './androidSdkSetting': {
+    // 功能：模拟 SDK 菜单成功、取消或失败；输入当前项目根；输出内存选择账本，不写宿主；验证：菜单分支用例。
+    async selectAndroidSdkRoot(root) { f.sdkSelectionRoots.push(root); if (f.sdkSelectionError) throw f.sdkSelectionError; if (!f.sdkCancelled) (f.sdkSavedRoots ??= []).push(root); },
+  }, './android-debugger/debugging': { registerAndroidDebugging: () => ({ async dispose() {} }) }, './android-debugger/jvm-debugger/adapter': { registerJvmDebugger() {} }, './gradleJavaHome': {
+    GradleJdkError: FixtureJdkError,
+    // 功能：记录启动所选项目并报告受控缺失诊断；输入报告函数与项目根；输出调用账本；验证：启动和诊断用例。
+    async ensureGradleJavaHome(report, root) { f.gradleJavaHomeCalls++; f.ensuredRoots.push(root); if (f.missingJdk) report(f.missingJdk); },
+    // 功能：模拟 JDK 菜单成功、取消或失败；输入当前根；输出内存保存记录；验证：菜单分支及 JDK 诊断用例。
+    async selectGradleJavaHome(root) { f.gradleSelectionRoots.push(root); f.gradleSelections = (f.gradleSelections || 0) + 1; if (f.gradleSelectionError) throw f.gradleSelectionError; if (!f.gradleCancelled) (f.gradleSavedRoots ??= []).push(root); },
+  }, './deviceExplorer': { DeviceExplorerController: class {
     // 保存只读provider但激活时不取值，wiring回归验证Build尚未创建时无访问。
     constructor(post, currentApplicationId, resolveDebugProject) { this.currentApplicationId = currentApplicationId; this.resolveDebugProject = resolveDebugProject; f.explorer = this; }
     async dispose() {}
@@ -46,7 +66,10 @@ function fixture(initializeError) {
     // 记录实例和读取次数，供真实activate的闭包回归检查当前选择与错误不被缓存/吞掉。
     constructor() { f.build = this; this.reads = 0; this.applicationId = 'com.example.app'; }
     async initialize() { this.initialized = true; if (initializeError) throw initializeError; }
-    onGradleJavaHomeChanged() { this.jdkRefreshes = (this.jdkRefreshes ?? 0) + 1; }
+    // 功能：提供菜单执行时的最新根；输入夹具当前选择；输出精确根或 undefined；验证：菜单及启动根断言。
+    currentProjectRoot() { return f.projectRoot; }
+    // 功能：记录本机文件所属根并保留读取异常；输入规范根；输出账本或原错误；验证：文件事件分流及错误用例。
+    onProjectLocalConfigChanged(root) { f.localConfigRoots.push(root); if (f.localConfigError) throw f.localConfigError; }
     reportGradleJdkError(error) { (this.jdkErrors ??= []).push(error); }
     // 返回替身当前ID或抛metadata错误；wiring回归断言调用次数和相同异常。
     currentApplicationId() { this.reads++; if (this.error) throw this.error; return this.applicationId; }
@@ -67,19 +90,45 @@ test('extension starts Gradle initialization during activation and displays init
   assert.doesNotThrow(() => f.activate());
   assert.equal(f.build.initialized, true);
   assert.equal(f.gradleJavaHomeCalls, 1);
+  assert.deepEqual(f.ensuredRoots, [f.projectRoot]);
   assert.ok(f.subscriptions.includes(f.build));
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(f.errors, ['Error: cache read failed']);
 });
 
-// 功能点：Gradle 设置菜单命令；受影响对象：activate 与 JDK 选择器；复现路径：激活后执行命令及模拟保存失败；范围：单次调用和错误提示；入口：本文件；预期：复用选择器且错误可见；判据：次数和消息匹配。
-test('Gradle Setting command opens the picker and displays failures', async () => {
+// 功能点：项目 JDK/SDK 菜单接线；受影响对象：activate 和两个选择器；复现路径：成功、切换根后取消及保存失败；范围：精确调用数、动态根和错误提示；入口：本文件；预期：每次只调用对应选择器且不刷新/写设置；判据：账本、保存数和原错误消息匹配。
+for (const kind of ['gradle', 'sdk']) test(`${kind} Setting command uses the current project for success cancellation and failure`, async () => {
   const f = fixture(); f.activate();
-  await f.openGradleSetting();
-  assert.equal(f.gradleSelections, 1);
-  f.gradleSelectionError = new Error('settings write failed');
-  await f.openGradleSetting();
+  const open = kind === 'gradle' ? f.openGradleSetting : f.openSdkSetting;
+  await open();
+  assert.deepEqual(f[kind + 'SelectionRoots'], [f.projectRoot]);
+  assert.deepEqual(f[kind + 'SavedRoots'], [f.projectRoot]);
+  const initialRoot = f.projectRoot;
+  f.projectRoot = path.resolve('/workspace/other project');
+  f[kind + 'Cancelled'] = true;
+  await open();
+  assert.deepEqual(f[kind + 'SelectionRoots'], [initialRoot, f.projectRoot]);
+  assert.deepEqual(f[kind + 'SavedRoots'], [initialRoot]);
+  f[kind + 'SelectionError'] = new Error('settings write failed');
+  await open();
+  assert.deepEqual(f[kind + 'SelectionRoots'], [initialRoot, f.projectRoot, f.projectRoot]);
   assert.deepEqual(f.errors, ['Error: settings write failed']);
+  assert.deepEqual(kind === 'gradle' ? f.sdkSelectionRoots : f.gradleSelectionRoots, []);
+  assert.deepEqual(f.localConfigRoots, []);
+  assert.deepEqual(f.writes, []);
+});
+
+// 功能点：尚无正式/缓存项目时不猜测其他根；受影响对象：ensure 与两个菜单；复现路径：激活前清空根并依次执行菜单；范围：undefined 精确透传、无文件刷新或设置写入；入口：本文件；预期：交给选择器决定无项目行为；判据：每个边界一次调用且入参为 undefined。
+test('extension passes an absent project root unchanged to setup and both menus', async () => {
+  const f = fixture(); f.projectRoot = undefined; f.activate();
+  await f.openGradleSetting();
+  await f.openSdkSetting();
+  assert.deepEqual(f.ensuredRoots, [undefined]);
+  assert.deepEqual(f.gradleSelectionRoots, [undefined]);
+  assert.deepEqual(f.sdkSelectionRoots, [undefined]);
+  assert.deepEqual(f.localConfigRoots, []);
+  assert.deepEqual(f.writes, []);
+  assert.deepEqual(f.errors, []);
 });
 
 // 功能点：设置和启动的 JDK 错误进入现有面板状态，不弹出配置链接通知。
@@ -100,21 +149,39 @@ test('extension reports JDK setup failures in Device Tools instead of notificati
   assert.deepEqual(f.errors, []);
 });
 
-// 功能点：宿主配置事件仅把 Gradle JDK 改动派给构建控制器。
-// 受影响对象：extension.activate、设置监听、Gradle 刷新入口和镜像配置动作。
-// 复现路径：真实激活后投递无关设置和共享 JDK 设置事件。
-// 测试范围：按精确键匹配、不触发设备刷新或镜像、配置更新由自身选择器完成。
+// 功能点：本机 JSON 三类事件独占路径刷新，旧 VS Code 路径设置不再参与。
+// 受影响对象：activate、文件监听、构建控制器和镜像配置。
+// 复现路径：激活后发送无关/旧设置事件，再发送两个项目的创建、修改、删除事件并释放订阅。
+// 测试范围：精确根、三类回调、错误分流、零配置写回及 watcher 和三个订阅释放。
 // 执行入口：node --test tests/mirror-configuration.test.js。
-// 预期结果：只有共享键事件触发一次 Gradle 模型刷新请求。
-// 判据：调用计数和镜像、配置写入账本满足断言。
-test('extension routes Gradle JDK configuration events only to the Build controller', () => {
+// 预期结果：只有文件事件调用对应项目根；普通错误通知，JDK 错误进入面板。
+// 判据：根顺序、错误身份、订阅归属和释放标志全部匹配。
+test('extension routes local JSON events by project and ignores legacy path settings', () => {
   const f = fixture(); f.activate();
-  f.listener({ affectsConfiguration: key => key === 'unrelated.setting' });
-  assert.equal(f.build.jdkRefreshes, undefined);
-  f.listener({ affectsConfiguration: key => key === 'android-ide.gradle.java.home' });
-  assert.equal(f.build.jdkRefreshes, 1);
+  for (const setting of ['unrelated.setting', 'android-ide.gradle.java.home', 'android-ide.sdkPath']) {
+    f.listener({ affectsConfiguration: key => key === setting });
+    assert.deepEqual(f.localConfigRoots, []);
+  }
+  const roots = [f.projectRoot, path.resolve('/workspace/second project'), f.projectRoot];
+  for (const [index, event] of ['Create', 'Change', 'Delete'].entries()) {
+    f.watcherCallbacks[event]({ fsPath: path.join(roots[index], '.vscode', 'android-ide.local.json') });
+  }
+  assert.deepEqual(f.localConfigRoots, roots);
   assert.deepEqual(f.applied, []);
   assert.deepEqual(f.writes, []);
+  f.localConfigError = new Error('invalid local JSON');
+  f.watcherCallbacks.Change({ fsPath: path.join(f.projectRoot, '.vscode', 'android-ide.local.json') });
+  assert.deepEqual(f.errors, ['Error: invalid local JSON']);
+  f.localConfigError = new FixtureJdkError('Invalid project JDK');
+  f.watcherCallbacks.Delete({ fsPath: path.join(f.projectRoot, '.vscode', 'android-ide.local.json') });
+  assert.deepEqual(Array.from(f.build.jdkErrors), [f.localConfigError]);
+  assert.deepEqual(f.errors, ['Error: invalid local JSON']);
+  assert.equal(f.watcherSubscriptions.length, 3);
+  for (const subscription of [f.watcher, ...f.watcherSubscriptions]) {
+    assert.ok(f.subscriptions.includes(subscription));
+    subscription.dispose();
+    assert.equal(subscription.disposed, true);
+  }
 });
 
 // npm test：按钮默认写用户配置，已有工作区覆盖时只更新覆盖值，配置写入失败向按钮传播。

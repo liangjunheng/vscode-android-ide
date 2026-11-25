@@ -60,7 +60,7 @@ function loadReader(options = {}) {
     require(id) {
       if (id === 'vscode') return vscode;
       if (id === 'node:fs') return localFs;
-      if (id === 'node:path') return path;
+      if (id === 'node:path' || id === 'node:crypto') return require(id);
       return assert.fail('Unexpected dependency: ' + id);
     },
   });
@@ -107,9 +107,9 @@ test('invalid objects and non-string path fields are rejected with field diagnos
   const reader = loadReader();
   const invalid = [null, [], 'sdk', 42, true].map(value => [value, 'config']);
   for (const value of [null, [], 'debugger', 42, false]) invalid.push([{ debugger: value }, 'debugger']);
-  for (const key of ['sdkPath', 'scrcpyPath', 'downloadDirectory', 'adbPath', 'ndkPath']) {
+  for (const key of ['sdkPath', 'gradleJavaHome', 'scrcpyPath', 'downloadDirectory', 'adbPath', 'ndkPath']) {
     for (const value of [null, false, 1, [], {}]) {
-      invalid.push([['sdkPath', 'scrcpyPath', 'downloadDirectory'].includes(key) ? { [key]: value } : { debugger: { [key]: value } }, key]);
+      invalid.push([['sdkPath', 'gradleJavaHome', 'scrcpyPath', 'downloadDirectory'].includes(key) ? { [key]: value } : { debugger: { [key]: value } }, key]);
     }
   }
   for (const [config, field] of invalid) {
@@ -152,9 +152,9 @@ test('relative and absolute paths preserve Unicode and spaces for every supporte
   const relative = '本机 工具/工具 路径';
   const absolute = path.join(p.root, '绝对 工具', '..', '保留 路径');
   for (const value of [relative, absolute, '../共享 工具']) {
-    writeConfig(p, { sdkPath: value, scrcpyPath: value, downloadDirectory: value, debugger: { adbPath: value, ndkPath: value } });
+    writeConfig(p, { sdkPath: value, gradleJavaHome: value, scrcpyPath: value, downloadDirectory: value, debugger: { adbPath: value, ndkPath: value } });
     const expected = path.isAbsolute(value) ? value : path.resolve(p.root, value);
-    assert.deepEqual(reader.read(p.root), { sdkPath: expected, scrcpyPath: expected, downloadDirectory: expected, debugger: { adbPath: expected, ndkPath: expected } });
+    assert.deepEqual(reader.read(p.root), { sdkPath: expected, gradleJavaHome: expected, scrcpyPath: expected, downloadDirectory: expected, debugger: { adbPath: expected, ndkPath: expected } });
   }
   // 不规范化绝对路径中的点段，也不去掉非空路径首尾可能有意义的空格。
   const preserved = p.root + path.sep + '工具' + path.sep + '..' + path.sep + 'adb';
@@ -221,6 +221,37 @@ test('workspace selection supports active, sole, absent, and ambiguous multi-roo
     assert.deepEqual(reader.read(), {});
     assert.deepEqual(reader.reads, []);
   }
+});
+
+/**
+ * 功能点：用户确认路径后的项目 JSON 保存，保留并列字段。
+ * 受影响对象：saveProjectLocalPath、projectLocalRoot、selectProjectLocalRoot。
+ * 复现路径：临时项目写入相对路径与debugger，先后保存SDK/JDK，注入坏JSON/无信任与多根取消。
+ * 测试范围：连续保存不丢字段、同值不重写、坏JSON原文保留、权限边界和取消不写。
+ * 执行入口：node --test tests/project-local-config.test.js。
+ * 预期结果：只改确认字段，不读取VS Code设置；失败不把原文件改成空配置。
+ * 判据：磁盘JSON、原文、根身份与取消结果精确匹配。
+ */
+test('confirmed SDK and JDK saves preserve other raw fields and reject invalid existing JSON', async t => {
+  const p = projectFixture(t);
+  const original = { scrcpyPath: 'relative/scrcpy', downloadDirectory: '../downloads', debugger: { ndkPath: '../ndk', symbolSearchPaths: ['obj'] } };
+  writeConfig(p, original);
+  const module = { exports: {} };
+  const vscode = { workspace: { isTrusted: true, workspaceFolders: [{ name: 'project', uri: { fsPath: p.root } }] }, window: {} };
+  vm.runInNewContext(code, { module, exports: module.exports, require: id => id === 'vscode' ? vscode : require(id) });
+  const api = module.exports;
+  await api.saveProjectLocalPath(p.root, 'sdkPath', path.join(p.root, 'sdk'));
+  await api.saveProjectLocalPath(p.root, 'gradleJavaHome', path.join(p.root, 'jdk'));
+  assert.deepEqual(JSON.parse(fs.readFileSync(p.filename, 'utf8')), { ...original, sdkPath: path.join(p.root, 'sdk'), gradleJavaHome: path.join(p.root, 'jdk') });
+  assert.equal(api.readProjectLocalConfig(p.root).gradleJavaHome, path.join(p.root, 'jdk'));
+  const before = fs.readFileSync(p.filename, 'utf8');
+  await api.saveProjectLocalPath(p.root, 'sdkPath', path.join(p.root, 'sdk'));
+  assert.equal(fs.readFileSync(p.filename, 'utf8'), before);
+  fs.writeFileSync(p.filename, '{ broken');
+  await assert.rejects(api.saveProjectLocalPath(p.root, 'sdkPath', path.join(p.root, 'other')), /invalid JSON/);
+  assert.equal(fs.readFileSync(p.filename, 'utf8'), '{ broken');
+  vscode.workspace.isTrusted = false;
+  await assert.rejects(api.saveProjectLocalPath(p.root, 'sdkPath', path.join(p.root, 'other')), /not trusted/);
 });
 
 // 使用真实目录读取错误和明确EACCES/EIO替身，验证只有ENOENT被当成缺失，其他错误携带cause。

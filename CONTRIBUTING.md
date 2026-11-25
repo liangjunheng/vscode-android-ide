@@ -6,8 +6,8 @@ Thanks for helping! Please read [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) first.
 
 - **Node.js 22+** and npm (`.nvmrc` pins 22; required by `@vscode/vsce` 4).
 - **VS Code 1.85+**.
-- **Android SDK** with `platform-tools`, `emulator`, `cmdline-tools` and at least one system image, to test against real emulators. Set `ANDROID_HOME` or `sdkPath` in the project-local `.vscode/android-ide.local.json`; machine paths are not VS Code settings.
-- **CodeLLDB and an Android NDK** for Native debugger device validation. The extension build and F5 Run Extension do not require Maven or a JVM debug adapter. Android Gradle builds still require the project's JDK.
+- **Android SDK** with `platform-tools`, `emulator`, `cmdline-tools` and at least one system image, to test against real emulators. 在 Device Tools → More → Android SDK Setting 中确认路径后保存项目 `.vscode/android-ide.local.json` 的 `sdkPath`；未配置仍自动发现环境和标准目录。Gradle Setting 将共享 JDK 保存到同文件的 `gradleJavaHome`，未配置使用 `JAVA_HOME`，不写 VS Code 全局路径设置。
+- Native 设备调试需要 **CodeLLDB 与已安装 Android NDK 中对应 ABI 的 lldb-server**；不编译自定义设备程序。`compile`、`watch` 与 F5 预任务会使用 Maven/JDK 构建内置 JVM 和 Gradle Tooling 聚合 JAR，并检查必需资源；构建链不执行或编译测试。
 - Optional: a physical Android device with USB debugging, to test the scrcpy path.
 
 ## Getting started

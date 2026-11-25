@@ -40,8 +40,8 @@ function cachedProject(root, tasks, variants) { return { root, tasks, variants, 
 
 /**
  * 功能：在真实 Build 控制器测试中替换设置读取，保留真实 JDK 错误标记和通知逻辑。
- * 输入：测试宿主及提供当前 JDK 路径的函数；不访问宿主系统 Java。
- * 输出：真实 JDK 错误分类及指定路径的运行时。
+ * 输入：测试宿主及按项目根提供当前 JDK 路径的函数；本机配置模块仅注入只读空对象，不访问宿主系统 Java或真实 vscode。
+ * 输出：真实 JDK 错误分类及指定根路径的运行时，所有项目根原样交给路径读取函数。
  * 验证：node --test tests/android-build.test.js。
  */
 function gradleHomeFixture(vscode, readHome) {
@@ -49,10 +49,10 @@ function gradleHomeFixture(vscode, readHome) {
   const source = fs.readFileSync(path.join(__dirname, '../src/gradleJavaHome.ts'), 'utf8');
   vm.runInNewContext(transformSync(source, { loader: 'ts', format: 'cjs' }).code, {
     module, exports: module.exports, console, Error, process,
-    require: id => id === 'vscode' ? vscode : require(id),
+    require: id => id === 'vscode' ? vscode : id === './projectLocalConfig' ? { readProjectLocalConfig: () => ({}) } : require(id),
   });
-  return { ...module.exports, currentGradleJavaHome: readHome, requireGradleJavaRuntime() {
-    const home = readHome();
+  return { ...module.exports, currentGradleJavaHome: readHome, requireGradleJavaRuntime(projectRoot) {
+    const home = readHome(projectRoot);
     return { home, java: path.join(home, 'bin', process.platform === 'win32' ? 'java.exe' : 'java') };
   } };
 }
@@ -132,7 +132,7 @@ function fixture(t, platform = 'linux') {
         f.debugCalls.push(args);
         if (f.debugResult) {
           const config = args[1];
-          const session = { id: 'debug-' + f.debugCalls.length, configuration: { ...config, type: config.type === 'android-debug' ? (config.mode === 'java' ? 'android-jvm' : 'android-tools') : config.type, ...(f.resolvedPackage ? { packageName: f.resolvedPackage } : {}) } };
+          const session = { id: 'debug-' + f.debugCalls.length, configuration: { ...config, type: config.type === 'android-debug' ? (config.mode === 'native' ? 'lldb' : 'android-jvm') : config.type, ...(f.resolvedPackage ? { packageName: f.resolvedPackage } : {}) } };
           startup.reportDebugConnection(session.configuration, f.connection ?? Promise.resolve());
           f.session = session;
           for (const listener of [...f.debugStartListeners]) listener(session);
@@ -146,9 +146,19 @@ function fixture(t, platform = 'linux') {
   };
   f.vscode = vscode;
   f.javaHome = path.join(root, 'jdk');
+  f.sdk = undefined;
+  f.javaHomes = new Map(); f.sdks = new Map();
+  f.runtimeRoots = []; f.homeRoots = []; f.sdkRoots = [];
+  f.env = {};
   f.jdkNotifications = [];
   f.gradleQueries = [];
-  const gradleHome = gradleHomeFixture(vscode, () => f.javaHome);
+  // 功能：按根读取受控路径并记录实际输入；输入生产项目根；输出该根 JDK，未覆盖根使用夹具明确默认值；验证：项目隔离和刷新用例。
+  const readHome = projectRoot => f.javaHomes.has(projectRoot) ? f.javaHomes.get(projectRoot) : f.javaHome;
+  const gradleHome = gradleHomeFixture(vscode, readHome);
+  const runtime = gradleHome.requireGradleJavaRuntime;
+  // 功能：记录两个路径边界的项目根；输入生产调用的根；输出受控配置或运行时；验证：多根模型和 Wrapper 隔离用例。
+  gradleHome.currentGradleJavaHome = projectRoot => { f.homeRoots.push(projectRoot); return readHome(projectRoot); };
+  gradleHome.requireGradleJavaRuntime = projectRoot => { f.runtimeRoots.push(projectRoot); return runtime(projectRoot); };
   const modelModule = { exports: {} };
   vm.runInNewContext(transformSync(fs.readFileSync(path.join(__dirname, '../src/androidProjectModel.ts'), 'utf8'), { loader: 'ts', format: 'cjs' }).code, { module: modelModule, exports: modelModule.exports, require, AbortController });
   f.realDiscoverSources = modelModule.exports.discoverVariantSources;
@@ -169,21 +179,21 @@ function fixture(t, platform = 'linux') {
   const module = { exports: {} };
   vm.runInNewContext(transformSync(source, { loader: 'ts', format: 'cjs' }).code, {
     module, exports: module.exports, Buffer, AbortController, console, Error,
-    process: { platform, env: {}, kill: pid => { assert.equal(pid, -f.held.pid); if (f.closeOnKill) f.held.finish(null, 'SIGTERM'); } },
+    process: { platform, env: f.env, kill: pid => { assert.equal(pid, -f.held.pid); if (f.closeOnKill) f.held.finish(null, 'SIGTERM'); } },
     // 功能：隔离时间和设备启动边界，JDK 分类仍使用完整真实模块。
     // 输入：生产模块导入、夹具单调时间和 PID 门闩。
     // 输出：可控时钟及启动结果，其他依赖保持原精确注入，不吞真实错误。
     // 验证：operation output、JDK 原始故障及取消回归。
-    require: id => id === 'node:perf_hooks' ? { performance: { now: () => f.now } } : id === './gradleJavaHome' ? gradleHome : id === 'vscode' ? vscode : id === 'child_process' ? cp : id === './sdk' ? { adbPath: () => 'sdk adb' } : id === './android-debugger/device' ? { DebugDevice: class { constructor(serial, projectRoot) { this.serial = serial; this.projectRoot = projectRoot; }
+    require: id => id === 'node:perf_hooks' ? { performance: { now: () => f.now } } : id === './gradleJavaHome' ? gradleHome : id === 'vscode' ? vscode : id === 'child_process' ? cp : id === './sdk' ? { adbPath: () => 'sdk adb', sdkRoot: projectRoot => { f.sdkRoots.push(projectRoot); if (f.sdkError) throw f.sdkError; return f.sdks.has(projectRoot) ? f.sdks.get(projectRoot) : f.sdk; } } : id === './android-debugger/device' ? { DebugDevice: class { constructor(serial, projectRoot) { this.serial = serial; this.projectRoot = projectRoot; }
       // 功能：在安装后挂起真实启动阶段的测试边界。
       // 输入：夹具 PID 门闩，默认立即获得 PID。
       // 输出：记录启动调用并在门闩结算后返回 PID。
       // 验证：operation output 的 Launch 顺序及原六模式回归。
       async launch() { f.calls.push({ command: 'prepared-launch' }); f.launchEntered?.(); return f.launchPid ?? 777; } } } : id === './android-debugger' ? debugApi : id === './autoConfig' || id === './android-debugger/autoConfig' ? autoApi : id === './androidProjectModel' ? projectModel : id === './gradleTooling' ? { validateAndroidVariants: toolingApi().validateAndroidVariants, validateVariantTasks: toolingApi().validateVariantTasks, GradleToolingClient: class {
-      // 功能：返回受控任务和独立指定的 AGP 能力；输入根目录和信号；输出同次模型，绝不从名称猜 debuggable。
-      // 验证：本文件缓存、反名称能力及控制器操作用例。
-      async query(root, signal, runtime) {
-        f.gradleQueries.push(runtime);
+      // 功能：返回受控任务和独立指定的 AGP 能力；输入根、信号、该根 JDK/SDK；输出同次模型与精确调用记录，不猜能力。
+      // 验证：本文件缓存、项目工具路径隔离、反名称能力及控制器操作用例。
+      async query(root, signal, runtime, sdk) {
+        f.gradleQueries.push({ ...runtime, root, signal, sdk });
         const tasks = f.toolingTasks || f.parse(await f.controller.run({ controller: { signal } }, 'tooling-api', ['tasks'], root));
         const variants = structuredClone(f.variants);
         return { tasks, variants, variantTasks: f.variantTasks === undefined ? taskMetadata(tasks, variants) : structuredClone(f.variantTasks) };
@@ -277,6 +287,7 @@ test('android-build selection restarts on nondefault project Release while cache
   const startup = f.controller.initialize();
   assert.equal(f.controller.initialize(), startup);
   assert.equal(f.last().project, other);
+  assert.equal(f.controller.currentProjectRoot(), other);
   assert.equal(f.last().target, ':app:assembleRelease');
   assert.equal(f.last().busy, true);
   assert.equal(f.last().gradleLoading, true);
@@ -1030,7 +1041,7 @@ test('android-build actual Tooling API discovers the selected project variants',
   const gradleHome = gradleHomeFixture(vscode, () => process.env.JAVA_HOME);
   const module = { exports: {} };
   vm.runInNewContext(transformSync(source, { loader: 'ts', format: 'cjs' }).code, { module, exports: module.exports, Buffer, process, AbortController,
-    require: id => id === './gradleJavaHome' ? gradleHome : id === 'vscode' ? vscode : id === './gradleTooling' ? toolingModule.exports : id === './android-debugger/device' ? { DebugDevice: class { constructor(serial, projectRoot) { this.serial = serial; this.projectRoot = projectRoot; } async launch() { return 777; } } } : id === './android-debugger' ? { getAndroidDebugConfigurations: () => [] } : id === './autoConfig' || id === './android-debugger/autoConfig' ? autoApi : id === './sdk' || id === './androidProjectModel' ? {} : require(id) });
+    require: id => id === './gradleJavaHome' ? gradleHome : id === 'vscode' ? vscode : id === './gradleTooling' ? toolingModule.exports : id === './android-debugger/device' ? { DebugDevice: class { constructor(serial, projectRoot) { this.serial = serial; this.projectRoot = projectRoot; } async launch() { return 777; } } } : id === './android-debugger' ? { getAndroidDebugConfigurations: () => [] } : id === './autoConfig' || id === './android-debugger/autoConfig' ? autoApi : id === './sdk' ? { sdkRoot: () => undefined } : id === './androidProjectModel' ? {} : require(id) });
   const controller = new module.exports.AndroidBuildController(state => states.push(state), path.resolve(__dirname, '..'));
   t.after(() => controller.dispose());
   const times = [];
@@ -1060,28 +1071,118 @@ test('android-build concurrent refreshes share the active discovery', async t =>
   await f.controller.dispose();
 });
 
-// 功能点：生效的 JDK 改动自动刷新 Gradle 项目，不中断已开始的操作。
-// 受影响对象：onGradleJavaHomeChanged、flushGradleRefresh、GradleToolingClient.query 和面板快照。
-// 复现路径：空闲重复同值事件、挂起旧查询后连续修改路径、取消中修改以及停用后通知。
-// 测试范围：合并、最新路径、真实 close 屏障、Busy/Ready 与取消、不重复前台动作。
+// 功能点：项目生效 JDK/SDK 改动自动刷新模型，不中断或重跑已有动作。
+// 受影响对象：onProjectLocalConfigChanged、currentProjectRoot、flushGradleRefresh、query 和 Wrapper 环境。
+// 复现路径：先发现模型建立路径基线，再投递同值/变更事件；挂起查询或构建后连续修改，最后结算或停止。
+// 测试范围：按根隔离、SDK 单独变更、忙碌合并、最新路径、Busy/Ready、取消和停用，以及宿主/ADB 环境隔离。
 // 执行入口：node --test tests/android-build.test.js。
-// 预期结果：只用最终生效路径刷新，等待前一操作与释放完成；停用后不启动查询。
-// 判据：查询记录、前台命令与完成状态严格匹配，没有并发进程或额外重试。
+// 预期结果：每根传入自身 JDK/SDK，只刷新最终路径；原任务只执行一次，宿主和设备命令不继承项目覆盖。
+// 判据：精确根、路径、环境、查询和前台命令次数均匹配；服务真实 close 屏障另由 gradle-tooling.test.js 覆盖。
 test('android-build refreshes an idle model only for a changed JDK', async t => {
   const f = fixture(t);
-  f.controller.onGradleJavaHomeChanged();
-  assert.deepEqual(f.gradleQueries, []);
+  f.vscode.workspace.isTrusted = false;
+  f.controller.onProjectLocalConfigChanged(f.root);
+  assert.deepEqual(f.homeRoots, []);
+  assert.deepEqual(f.sdkRoots, []);
+  assert.equal(f.gradleQueries.length, 0);
+  f.vscode.workspace.isTrusted = true;
+  assert.equal(f.controller.currentProjectRoot(), undefined);
+  await f.action('refresh');
+  const original = f.javaHome;
+  assert.equal(f.controller.currentProjectRoot(), f.root);
+  f.controller.onProjectLocalConfigChanged(f.root);
+  assert.deepEqual(f.gradleQueries.map(runtime => runtime.home), [original]);
   f.javaHome = path.join(f.root, 'new jdk');
-  f.controller.onGradleJavaHomeChanged();
-  f.controller.onGradleJavaHomeChanged();
+  f.controller.onProjectLocalConfigChanged(f.root);
+  f.controller.onProjectLocalConfigChanged(f.root);
   assert.equal(f.controller.operation?.action, 'refresh');
   await f.controller.operation.done;
-  assert.deepEqual(f.gradleQueries.map(runtime => runtime.home), [f.javaHome]);
+  assert.deepEqual(f.gradleQueries.map(runtime => runtime.home), [original, f.javaHome]);
   assert.equal(f.last().status, 'Ready');
   await f.controller.dispose();
   f.javaHome += '-after-dispose';
-  f.controller.onGradleJavaHomeChanged();
+  f.controller.onProjectLocalConfigChanged(f.root);
+  assert.equal(f.gradleQueries.length, 2);
+});
+
+test('android-build isolates model and Wrapper JDK SDK paths between project roots', async t => {
+  const f = fixture(t), other = secondProject(f);
+  const hostBefore = { ...process.env };
+  const inherited = { JAVA_HOME: 'host jdk', ANDROID_HOME: 'host sdk', ANDROID_SDK_ROOT: 'host sdk root', KEEP: 'unchanged' };
+  Object.assign(f.env, inherited);
+  for (const root of f.roots) {
+    f.javaHomes.set(root, path.join(root, 'local jdk'));
+    f.sdks.set(root, path.join(root, 'local sdk'));
+  }
+  await f.action('refresh');
+  assert.deepEqual(f.runtimeRoots, [f.root, other]);
+  assert.deepEqual(f.homeRoots, [f.root, other]);
+  assert.deepEqual(f.sdkRoots, [f.root, other]);
+  assert.deepEqual(f.gradleQueries.map(({ root, home, java, sdk }) => ({ root, home, java, sdk })), f.roots.map(root => ({
+    root, home: f.javaHomes.get(root), java: path.join(f.javaHomes.get(root), 'bin', process.platform === 'win32' ? 'java.exe' : 'java'), sdk: f.sdks.get(root),
+  })));
+  for (const root of f.roots) {
+    await f.action('project', root);
+    assert.equal(f.controller.currentProjectRoot(), root);
+    await f.action('install', undefined, 'phone');
+    const wrapper = f.calls.findLast(call => call.options?.cwd === root && call.args.includes(':app:installDebug'));
+    assert.equal(wrapper.options.env.JAVA_HOME, f.javaHomes.get(root));
+    assert.equal(wrapper.options.env.ANDROID_HOME, f.sdks.get(root));
+    assert.equal(wrapper.options.env.ANDROID_SDK_ROOT, f.sdks.get(root));
+    assert.equal(wrapper.options.env.ANDROID_SERIAL, 'phone');
+    assert.equal(wrapper.options.env.KEEP, inherited.KEEP);
+    assert.deepEqual(f.calls.findLast(call => call.command === 'sdk adb').options.env, inherited);
+  }
+  assert.deepEqual(f.env, inherited);
+  assert.deepEqual({ ...process.env }, hostBefore);
+  const queries = f.gradleQueries.length;
+  f.controller.onProjectLocalConfigChanged(f.root);
+  f.controller.onProjectLocalConfigChanged(other);
+  assert.equal(f.gradleQueries.length, queries);
+  f.sdks.set(other, path.join(other, 'changed sdk'));
+  f.controller.onProjectLocalConfigChanged(other);
+  const refreshing = f.controller.operation.done;
+  f.controller.onProjectLocalConfigChanged(other);
+  await refreshing;
+  assert.deepEqual(f.gradleQueries.slice(queries).map(({ root, home, sdk }) => ({ root, home, sdk })), f.roots.map(root => ({ root, home: f.javaHomes.get(root), sdk: f.sdks.get(root) })));
+  assert.equal(f.last().project, other);
+  f.sdkError = new Error('invalid project configuration');
+  assert.throws(() => f.controller.onProjectLocalConfigChanged(other), error => error === f.sdkError);
+  assert.equal(f.gradleQueries.length, queries + 2);
+  await f.controller.dispose();
+});
+
+test('android-build keeps inherited SDK environment when the project has no SDK', async t => {
+  const f = fixture(t);
+  Object.assign(f.env, { ANDROID_HOME: 'inherited home', ANDROID_SDK_ROOT: 'inherited root' });
+  await f.action('refresh');
+  await f.action('build');
+  assert.equal(f.gradleQueries[0].sdk, undefined);
+  assert.equal(f.calls.at(-1).options.env.ANDROID_HOME, 'inherited home');
+  assert.equal(f.calls.at(-1).options.env.ANDROID_SDK_ROOT, 'inherited root');
+  assert.deepEqual(f.env, { ANDROID_HOME: 'inherited home', ANDROID_SDK_ROOT: 'inherited root' });
+  await f.controller.dispose();
+});
+
+test('android-build merges SDK changes while busy without rerunning the original build', async t => {
+  const f = fixture(t);
+  await f.action('refresh');
+  f.hold = true;
+  const building = f.action('build');
+  f.sdk = path.join(f.root, 'intermediate sdk');
+  f.controller.onProjectLocalConfigChanged(f.root);
+  f.sdk = path.join(f.root, 'final sdk');
+  f.controller.onProjectLocalConfigChanged(f.root);
+  f.controller.onProjectLocalConfigChanged(f.root);
   assert.equal(f.gradleQueries.length, 1);
+  f.hold = false; f.held.finish();
+  await building;
+  assert.equal(f.controller.operation?.action, 'refresh');
+  await f.controller.operation.done;
+  assert.deepEqual(f.gradleQueries.map(query => query.sdk), [undefined, f.sdk]);
+  assert.equal(f.calls.filter(call => call.args?.includes(':app:assembleDebug')).length, 1);
+  assert.equal(f.last().status, 'Ready');
+  await f.controller.dispose();
 });
 
 test('android-build reruns model discovery with the newest JDK after the old query settles', async t => {
@@ -1092,9 +1193,9 @@ test('android-build reruns model discovery with the newest JDK after the old que
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(f.gradleQueries.map(runtime => runtime.home), [original]);
   f.javaHome = path.join(f.root, 'intermediate');
-  f.controller.onGradleJavaHomeChanged();
+  f.controller.onProjectLocalConfigChanged(f.root);
   f.javaHome = path.join(f.root, 'final');
-  f.controller.onGradleJavaHomeChanged();
+  f.controller.onProjectLocalConfigChanged(f.root);
   assert.equal(f.gradleQueries.length, 1);
   f.hold = false;
   f.held.stdout.emit('data', Buffer.from(tasks));
@@ -1114,7 +1215,7 @@ test('android-build waits for stop cleanup before the requested JDK refresh', as
   const rejected = assert.rejects(f.action('build'), /cancelled/);
   const stopped = f.action('stop');
   f.javaHome = path.join(f.root, 'jdk after stop');
-  f.controller.onGradleJavaHomeChanged();
+  f.controller.onProjectLocalConfigChanged(f.root);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.gradleQueries.length, 1);
   f.hold = false;
@@ -1526,12 +1627,12 @@ test('android-build all six built-in configurations debug without Gradle install
   await f.controller.dispose();
 });
 
-// 显式配置不被metadata覆盖，缺metadata也可启动；立即终止和启动取消不留下所属会话或监听。
+// 显式配置不被metadata覆盖，缺metadata也可启动；只覆盖当前真实 Android 类型与外部类型，不重新引入已删除的 Native 根类型。
 test('android-build preserves explicit Android and external options without model discovery', async t => {
   const f = fixture(t); await f.action('refresh');
-  for (const type of ['android-debug', 'android-tools', 'android-jvm', 'third-party']) {
+  for (const type of ['android-debug', 'android-jvm', 'third-party']) {
     const selected = { name: 'Android: Native Debug Launch', type, request: 'launch', ...(type === 'android-jvm' ? { android: true } : {}),
-      mode: type === 'android-tools' ? 'native' : 'dual', packageName: 'com.user.chosen', target: 'explicit-target', serial: 'explicit-serial',
+      mode: type === 'android-jvm' ? 'java' : 'dual', packageName: 'com.user.chosen', target: 'explicit-target', serial: 'explicit-serial',
       apkPath: '/explicit/app.apk', androidProjectRoot: '/explicit/root', preLaunchTask: 'user task', sourcePaths: ['top-src'],
       java: { type: 'android-jvm', sourcePaths: ['java-src'] }, native: { abi: 'x86', symbolSearchPaths: ['symbols'] } };
     f.configs = [selected]; fs.writeFileSync(f.metadata, '{invalid metadata must not be read');
@@ -1846,7 +1947,7 @@ test('android-build real Windows source runner preserves generated init path wit
   fs.writeFileSync(path.join(root, 'gradlew.bat'), '@echo off\r\necho FIRST=%1\r\necho SECOND=%~2\r\nif not exist "%~2" exit /b 91\r\nif not "%~3"==":app:__dshSourceIndex" exit /b 92\r\n');
   const module = { exports: {} }, channel = { append() {}, replace() {}, show() {}, dispose() {} };
   const gradleHome = gradleHomeFixture({}, () => path.join(root, 'jdk'));
-  vm.runInNewContext(transformSync(source, { loader: 'ts', format: 'cjs' }).code, { module, exports: module.exports, process, Buffer, AbortController, appVariants, require: id => id === './gradleJavaHome' ? gradleHome : id === 'vscode' ? { workspace: { isTrusted: true }, window: { createOutputChannel: () => channel } } : id === './android-debugger/device' ? { DebugDevice: class { constructor(serial, projectRoot) { this.serial = serial; this.projectRoot = projectRoot; } async launch() { return 777; } } } : id === './android-debugger' ? { getAndroidDebugConfigurations: () => [] } : id === './autoConfig' || id === './android-debugger/autoConfig' ? autoApi : id === './gradleTooling' ? { GradleToolingClient: class { async dispose() {} } } : id === './sdk' || id === './androidProjectModel' ? {} : require(id) });
+  vm.runInNewContext(transformSync(source, { loader: 'ts', format: 'cjs' }).code, { module, exports: module.exports, process, Buffer, AbortController, appVariants, require: id => id === './gradleJavaHome' ? gradleHome : id === 'vscode' ? { workspace: { isTrusted: true }, window: { createOutputChannel: () => channel } } : id === './android-debugger/device' ? { DebugDevice: class { constructor(serial, projectRoot) { this.serial = serial; this.projectRoot = projectRoot; } async launch() { return 777; } } } : id === './android-debugger' ? { getAndroidDebugConfigurations: () => [] } : id === './autoConfig' || id === './android-debugger/autoConfig' ? autoApi : id === './gradleTooling' ? { GradleToolingClient: class { async dispose() {} } } : id === './sdk' ? { sdkRoot: () => undefined } : id === './androidProjectModel' ? {} : require(id) });
   const controller = new module.exports.AndroidBuildController(() => {});
   const text = await controller.run({ controller: new AbortController() }, path.join(root, 'gradlew.bat'), ['--init-script', script, ':app:__dshSourceIndex'], root, process.env, script);
   assert.ok(text.includes('FIRST=--init-script')); assert.ok(text.includes('SECOND=' + script), JSON.stringify({ text, script })); await controller.dispose();
@@ -2058,7 +2159,7 @@ test('android-build real Windows Run stop kills only its owned child', { skip: p
     } };
     const api = loadTs('androidBuild.ts', {
       './gradleJavaHome': gradleHomeFixture(vscode, () => path.join(root, 'jdk')),
-      vscode, child_process: { spawn }, './sdk': { adbPath: () => 'sdk-adb' },
+      vscode, child_process: { spawn }, './sdk': { adbPath: () => 'sdk-adb', sdkRoot: () => undefined },
       './android-debugger': debugApi, './android-debugger/autoConfig': autoApi,
       './androidProjectModel': projectModel, './gradleTooling': tooling,
     });
@@ -2501,7 +2602,7 @@ test('android-build real Windows wrapper executes in a path with spaces', { skip
   const vscode = { workspace: { isTrusted: true, findFiles: async () => [{ fsPath: path.join(root, 'gradlew.bat') }] }, window: { createOutputChannel: () => channel } };
   const gradleHome = gradleHomeFixture(vscode, () => path.join(root, 'jdk'));
   const module = { exports: {} };
-  vm.runInNewContext(transformSync(source, { loader: 'ts', format: 'cjs' }).code, { module, exports: module.exports, process, Buffer, AbortController, appVariants, require: id => id === './gradleJavaHome' ? gradleHome : id === 'vscode' ? vscode : id === './sdk' ? {} : id === './android-debugger/device' ? { DebugDevice: class { constructor(serial, projectRoot) { this.serial = serial; this.projectRoot = projectRoot; } async launch() { return 777; } } } : id === './android-debugger' ? { getAndroidDebugConfigurations: () => [] } : id === './autoConfig' || id === './android-debugger/autoConfig' ? autoApi : id === './androidProjectModel' ? {} : id === './gradleTooling' ? { validateAndroidVariants: toolingApi().validateAndroidVariants, validateVariantTasks: toolingApi().validateVariantTasks, GradleToolingClient: class { async query() { return cachedProject(root, [':app:assembleDebug', ':app:installDebug'], [variant(':app', 'debug', true)]); } async dispose() {} } } : require(id) });
+  vm.runInNewContext(transformSync(source, { loader: 'ts', format: 'cjs' }).code, { module, exports: module.exports, process, Buffer, AbortController, appVariants, require: id => id === './gradleJavaHome' ? gradleHome : id === 'vscode' ? vscode : id === './sdk' ? { sdkRoot: () => undefined } : id === './android-debugger/device' ? { DebugDevice: class { constructor(serial, projectRoot) { this.serial = serial; this.projectRoot = projectRoot; } async launch() { return 777; } } } : id === './android-debugger' ? { getAndroidDebugConfigurations: () => [] } : id === './autoConfig' || id === './android-debugger/autoConfig' ? autoApi : id === './androidProjectModel' ? {} : id === './gradleTooling' ? { validateAndroidVariants: toolingApi().validateAndroidVariants, validateVariantTasks: toolingApi().validateVariantTasks, GradleToolingClient: class { async query() { return cachedProject(root, [':app:assembleDebug', ':app:installDebug'], [variant(':app', 'debug', true)]); } async dispose() {} } } : require(id) });
   const states = [], controller = new module.exports.AndroidBuildController(m => states.push(m));
   await controller.handle({ type: 'buildPanel', action: 'refresh' });
   assert.equal(states.at(-1).target, ':app:assembleDebug');

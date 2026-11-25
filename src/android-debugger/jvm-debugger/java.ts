@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { GRADLE_JAVA_HOME_SETTING, GradleJdkError } from '../../gradleJavaHome';
+import { GRADLE_JAVA_HOME_CONFIG, GradleJdkError } from '../../gradleJavaHome';
 
 const executeJava = promisify(execFile);
 const verified = new Set<string>();
@@ -30,11 +30,11 @@ export async function verifyDebuggerJava(java: string): Promise<void> {
   try {
     const version = await executeJava(java, ['-version'], options);
     if (parseJavaVersion(version.stdout + version.stderr) < 17) {
-      throw new GradleJdkError(`The Kotlin debug adapter requires JDK 17 or newer. Check ${GRADLE_JAVA_HOME_SETTING}: ${java}`);
+      throw new GradleJdkError(`The Kotlin debug adapter requires JDK 17 or newer. Check ${GRADLE_JAVA_HOME_CONFIG}: ${java}`);
     }
     const modules = await executeJava(java, ['--list-modules'], options);
     if (!/^jdk\.jdi@/m.test(modules.stdout)) {
-      throw new GradleJdkError(`The Kotlin debug adapter requires jdk.jdi. Check ${GRADLE_JAVA_HOME_SETTING}: ${java}`);
+      throw new GradleJdkError(`The Kotlin debug adapter requires jdk.jdi. Check ${GRADLE_JAVA_HOME_CONFIG}: ${java}`);
     }
     verified.add(java);
   } catch (error) {

@@ -92,6 +92,7 @@ function decodeField(field: string): string {
 interface Pending { resolve: (line: string) => void; reject: (error: Error) => void; }
 interface Session {
   java: string;
+  sdk?: string;
   child: ChildProcessWithoutNullStreams;
   reader: readline.Interface;
   closed: Promise<void>;
@@ -108,22 +109,22 @@ export class GradleToolingClient implements Disposable {
   constructor(private readonly extensionPath: string) {}
 
   /// 功能：以共享 JDK 查询真实任务、应用/库变体与独立完整变体任务；更换 JDK 时先关闭旧服务。
-  /// 输入：现有项目根、操作信号及已解析的运行时；以规范根核对响应，四字段协议元数据必须含 variants/variantTasks。
+  /// 输入：现有项目根、操作信号、项目 JDK 与 SDK；任一路径变化先关闭旧服务，以规范根核对四字段响应。
   /// 输出：严格校验的 GradleProjectModel；拒绝旧数组协议，取消等待所属请求或旧服务完成，不启动额外进程。
   /// 验证：node --test tests/gradle-tooling.test.js，覆盖复用、JDK 切换、取消、异常及实际工程。
-  async query(root: string, signal: AbortSignal, { java }: GradleJavaRuntime): Promise<GradleProjectModel> {
+  async query(root: string, signal: AbortSignal, { java }: GradleJavaRuntime, sdk?: string): Promise<GradleProjectModel> {
     if (this.disposed) throw new Error('Gradle Tooling API client is disposed');
     signal.throwIfAborted();
     const previous = this.session;
     if (previous?.pending || this.switching) throw new Error('A Gradle Tooling API query is already running');
     const canonicalRoot = fs.realpathSync.native(root);
-    if (previous && previous.java !== java) {
+    if (previous && (previous.java !== java || previous.sdk !== sdk)) {
       this.switching = true;
       try { await this.closeSession(previous); } finally { this.switching = false; }
       if (this.disposed) throw new Error('Gradle Tooling API client is disposed');
       signal.throwIfAborted();
     }
-    const session = this.session ?? this.start(java);
+    const session = this.session ?? this.start(java, sdk);
     return new Promise<GradleProjectModel>((resolve, reject) => {
       const abort = () => { session.child.stdin.write('C\n'); };
       const finish = () => { signal.removeEventListener('abort', abort); session.pending = undefined; };
@@ -173,16 +174,17 @@ export class GradleToolingClient implements Disposable {
     return session.closed;
   }
 
-  /// 功能：用指定 Java 启动内置服务并绑定会话所有权。
-  /// 输入：共享设置解析出的绝对 Java 路径。
-  /// 输出：记录所用 Java 和实际退出的会话；启动、管道及进程错误交给当前请求。
-  /// 验证：node --test tests/gradle-tooling.test.js 的精确路径、异常和实际服务用例。
-  private start(java: string): Session {
+  /// 功能：用项目指定 Java 与 SDK 环境启动内置服务并绑定会话所有权。
+  /// 输入：项目本机配置解析的绝对 Java 路径与已配置或自动发现的 SDK。
+  /// 输出：记录运行路径和实际退出的会话；SDK 仅影响本子进程，不更改宿主环境。
+  /// 验证：tests/gradle-tooling.test.js 的精确路径、项目切换、环境隔离与异常用例。
+  private start(java: string, sdk?: string): Session {
     const jar = path.join(this.extensionPath, 'resources', 'gradle-tooling-server.jar');
     if (!fs.statSync(jar).isFile()) throw new Error('Gradle Tooling API server is not a file: ' + jar);
-    const child = spawn(java, ['-jar', jar], { stdio: 'pipe', windowsHide: true });
+    const child = spawn(java, ['-jar', jar], { stdio: 'pipe', windowsHide: true,
+      ...(sdk ? { env: { ...process.env, ANDROID_HOME: sdk, ANDROID_SDK_ROOT: sdk } } : {}) });
     const reader = readline.createInterface({ input: child.stdout });
-    const session: Session = { java, child, reader, closed: Promise.resolve(), stderr: '' };
+    const session: Session = { java, sdk, child, reader, closed: Promise.resolve(), stderr: '' };
     session.closed = new Promise<void>(resolve => child.once('close', code => {
       session.pending?.reject(new Error('Gradle Tooling API server exited (' + code + '): ' + session.stderr));
       reader.close();

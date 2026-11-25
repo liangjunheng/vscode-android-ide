@@ -12,11 +12,21 @@ const { performance } = require('node:perf_hooks');
 // 功能点：同次 Tooling API 模型的任务与真实应用/库变体能力传输，禁止名称猜测和协议降级。
 // 受影响对象：GradleToolingServer.query/readVariants、GradleToolingClient.query、VariantTask、validateAndroidVariants/validateVariantTasks 及缓存使用者。
 // 复现路径：安装项目依赖；单元入口替换 Java 进程，真实入口额外提供已打包 JAR、JDK 和下述环境变量。
-// 测试范围：共享 JDK 的精确进程路径和关闭屏障、刷新、大包分片、取消、变体/完整任务能力、签名依赖闭包、严格协议与真实 Gradle JVM。
+// 测试范围：项目 JDK/SDK 的精确进程路径、子进程环境隔离及切换关闭屏障、刷新、大包分片、取消、变体/完整任务能力、签名依赖闭包、严格协议与真实 Gradle JVM。
 // 自检入口：node --check tests/gradle-tooling.test.js、esbuild.transformSync 解析 src/gradleTooling.ts 与 git diff --check；只检查语法与差异，不执行测试或落盘。
 // 执行入口：npm test（package.json 声明的测试入口）；真实环境配置见各可选入口。
 // 预期结果：能力布尔值与模型完全一致，目标标记唯一，失败不返回空模型或执行回落。
 // 判据：断言全部通过才成功；真实入口跳过不代表真实 Gradle/AGP 验证通过。
+
+/**
+ * 功能：核对 Tooling action 显式接收服务进程的项目 SDK 环境。
+ * 输入：当前 Java 服务源码；输出缺少环境传递时拒绝，防止只给宿主服务设置而漏给 Gradle。
+ * 验证：本文件定向入口；此静态断言不替代真实 Gradle 环境验证。
+ */
+test('Tooling action passes the service project environment to Gradle', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../src/gradle-tooling/GradleToolingServer.java'), 'utf8');
+  assert.match(source, /\.setJavaHome\(new File\(System\.getProperty\("java\.home"\)\)\)\s*\.setEnvironmentVariables\(System\.getenv\(\)\)/);
+});
 
 /// 功能：加载当前生产客户端及共享校验器，不复制协议实现。
 /// 输入：可选依赖替换表，未替换依赖直接使用当前 Node.js 模块。
@@ -80,8 +90,8 @@ function fixture(canonicalize = root => root) {
   // 功能：发送合法结构的模型；输入允许空任务或空变体，输出交给真实客户端校验。
   const reply = (root, tasks, variants = [], variantTasks = []) => children.at(-1).stdout.write(response(root, tasks, JSON.stringify({ variants, variantTasks })));
   const runtime = { home: path.resolve('/selected jdk'), java: path.resolve('/selected jdk/bin/java') };
-  // 功能：使用夹具的选定路径发起生产查询；允许更换路径；验证：复用、关闭及切换用例。
-  const query = (root, signal, selected = runtime) => client.query(root, signal, selected);
+  // 功能：以精确 JDK 和可选 SDK 发起生产查询；输入根、信号和路径；输出模型 Promise；验证：复用、环境隔离及关闭屏障用例。
+  const query = (root, signal, selected = runtime, sdk) => client.query(root, signal, selected, sdk);
   return { client, query, runtime, children, writes, reply, validateAndroidVariants: exports.validateAndroidVariants };
 }
 
@@ -125,28 +135,69 @@ test('Tooling API reuses one process and requests a fresh model on every query',
   await assert.rejects(f.query('/project', new AbortController().signal), /disposed/);
 });
 
-// 功能点：JDK 变化时先关闭旧 Tooling 服务，再用新路径启动下一次查询。
-// 受影响对象：GradleToolingClient.query、closeSession、dispose 和服务子进程。
-// 复现路径：完成第一次查询，挂起旧进程 close，发起不同 JDK 的请求。
-// 测试范围：进程路径、禁止并行启动、取消及停用时不创建替换进程。
+// 功能点：项目 SDK 只覆盖所属 Tooling 子进程环境，未指定 SDK 保持原 spawn 选项。
+// 受影响对象：GradleToolingClient.query/start、process.env 和子进程 options。
+// 复现路径：分别使用未提供、空字符串和含空格 SDK 查询，再用相同路径查询另一根。
+// 测试范围：两个 Android 环境变量、继承变量、无 SDK 不新增 env、同路径复用及宿主不变。
 // 执行入口：node --test tests/gradle-tooling.test.js。
-// 预期结果：旧服务真实 close 以后才启动新 Java，提前取消或停用则不启动。
-// 判据：查询结果、EOF、启动次数、退出等待及错误与输入一致。
-for (const mode of ['switch', 'cancel', 'dispose']) test(`Tooling API waits for the old JDK service before ${mode}`, async () => {
+// 预期结果：项目覆盖仅存在于独立 env 对象，相同 JDK/SDK 跨根复用一个服务。
+// 判据：完整环境、options 自有字段、进程/请求次数和原宿主环境均精确匹配。
+for (const sdk of [undefined, '', path.resolve('/project sdk with spaces')]) test(`Tooling API isolates the child SDK environment for ${sdk === undefined ? 'unset' : sdk === '' ? 'empty' : 'configured'} SDK`, async () => {
+  const inherited = { ...process.env };
   const f = fixture();
-  const first = f.query('/project', new AbortController().signal);
+  const first = f.query('/first-project', new AbortController().signal, f.runtime, sdk);
+  f.reply('/first-project', [':help']); await first;
+  const options = f.children[0].args[2];
+  assert.equal(options.stdio, 'pipe');
+  assert.equal(options.windowsHide, true);
+  if (sdk) {
+    assert.notEqual(options.env, process.env);
+    assert.deepEqual({ ...options.env }, { ...inherited, ANDROID_HOME: sdk, ANDROID_SDK_ROOT: sdk });
+  } else {
+    assert.deepEqual(Object.keys(options).sort(), ['stdio', 'windowsHide']);
+    assert.equal(Object.hasOwn(options, 'env'), false);
+  }
+  const second = f.query('/second-project', new AbortController().signal, f.runtime, sdk);
+  f.reply('/second-project', [':other']);
+  assert.deepEqual(Array.from((await second).tasks), [':other']);
+  assert.equal(f.children.length, 1);
+  assert.equal(f.writes.filter(line => line.startsWith('Q\t')).length, 2);
+  assert.deepEqual({ ...process.env }, inherited);
+  const closing = f.client.dispose(); f.children[0].finish(); await closing;
+});
+
+// 功能点：JDK 或 SDK 变化时先关闭旧 Tooling 服务，再用项目新路径启动下一次查询。
+// 受影响对象：GradleToolingClient.query、closeSession、dispose 和服务子进程。
+// 复现路径：完成第一次查询，挂起旧进程 close，发起 JDK 切换或 SDK 新增/切换/移除请求。
+// 测试范围：Java 路径、SDK 环境、真实 close 前禁止启动或写新请求，取消及停用不创建替换进程。
+// 执行入口：node --test tests/gradle-tooling.test.js。
+// 预期结果：收到旧服务 close 后才启动新服务，提前取消或停用则不启动。
+// 判据：查询结果、EOF、启动/请求次数、环境、退出等待和错误均与输入一致。
+for (const change of ['JDK', 'SDK-add', 'SDK-switch', 'SDK-remove']) for (const mode of ['switch', 'cancel', 'dispose']) test(`Tooling API waits for the old ${change} service before ${mode}`, async () => {
+  const inherited = { ...process.env };
+  const f = fixture();
+  const sdk = change === 'SDK-switch' || change === 'SDK-remove' ? path.resolve('/old sdk') : undefined;
+  const nextSdk = change === 'JDK' || change === 'SDK-remove' ? undefined : path.resolve('/new sdk');
+  const first = f.query('/project', new AbortController().signal, f.runtime, sdk);
   f.reply('/project', [':help']); await first;
-  const next = { home: path.resolve('/new jdk'), java: path.resolve('/new jdk/bin/java') };
+  const next = change === 'JDK' ? { home: path.resolve('/new jdk'), java: path.resolve('/new jdk/bin/java') } : f.runtime;
   const controller = new AbortController();
-  const waiting = f.query('/project', controller.signal, next);
+  const waiting = f.query('/project', controller.signal, next, nextSdk);
   assert.equal(f.children.length, 1);
   assert.equal(f.children[0].stdin.writableEnded, true);
-  await assert.rejects(f.query('/project', new AbortController().signal, next), /already running/);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.children.length, 1);
+  assert.equal(f.writes.filter(line => line.startsWith('Q\t')).length, 1);
+  await assert.rejects(f.query('/project', new AbortController().signal, next, nextSdk), /already running/);
   if (mode === 'switch') {
     f.children[0].finish(); await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.children.length, 2);
     assert.equal(f.children[1].args[0], next.java);
+    if (nextSdk) assert.deepEqual({ ...f.children[1].args[2].env }, { ...inherited, ANDROID_HOME: nextSdk, ANDROID_SDK_ROOT: nextSdk });
+    else assert.equal(Object.hasOwn(f.children[1].args[2], 'env'), false);
     f.reply('/project', [':newTask']);
     assert.deepEqual(Array.from((await waiting).tasks), [':newTask']);
+    assert.equal(f.writes.filter(line => line.startsWith('Q\t')).length, 2);
     const closing = f.client.dispose(); f.children[1].finish(); await closing;
   } else {
     const rejected = assert.rejects(waiting, mode === 'cancel' ? /cancelled/ : /disposed/);
@@ -154,8 +205,10 @@ for (const mode of ['switch', 'cancel', 'dispose']) test(`Tooling API waits for 
     const closing = mode === 'dispose' ? f.client.dispose() : undefined;
     f.children[0].finish(); await rejected; await closing;
     assert.equal(f.children.length, 1);
+    assert.equal(f.writes.filter(line => line.startsWith('Q\t')).length, 1);
     await f.client.dispose();
   }
+  assert.deepEqual({ ...process.env }, inherited);
 });
 
 // 功能点：能力不依据 debug/release 名称推断，并以 canonical root 核对响应。

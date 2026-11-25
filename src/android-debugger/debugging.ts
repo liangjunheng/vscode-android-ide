@@ -174,6 +174,7 @@ class DebugRun {
       serial: this.device.serial, pid: this.pid, processId: this.pid, packageName: this.config.packageName,
       port: external ? port : this.forward!.port, hostName: external ? java.hostName ?? '127.0.0.1' : '127.0.0.1',
       projectRoot: java.projectRoot ?? this.config.projectRoot ?? this.config.androidProjectRoot,
+      androidProjectRoot: this.config.androidProjectRoot,
       postDebugTask: java.postDebugTask ?? this.config.postDebugTask,
       sourcePaths: java.sourcePaths ?? this.config.sourcePaths ?? this.config.androidSourceRoots };
   }

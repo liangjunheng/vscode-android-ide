@@ -3,12 +3,12 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { ChildProcess, spawn } from 'child_process';
 import { performance } from 'node:perf_hooks';
-import { adbPath } from './sdk';
+import { adbPath, sdkRoot } from './sdk';
 import { DebugDevice } from './android-debugger/device';
 import { getAndroidDebugConfigurations, selectAndroidDebugConfiguration, startAndroidDebugging } from './android-debugger';
 import { discoverVariantSources, NativeSourceModule } from './androidProjectModel';
 import { AndroidVariant, GradleToolingClient, validateAndroidVariants, validateVariantTasks, VariantTask } from './gradleTooling';
-import { classifyGradleJdkError, currentGradleJavaHome, GradleJavaRuntime, GradleJdkError, requireGradleJavaRuntime } from './gradleJavaHome';
+import { classifyGradleJdkError, currentGradleJavaHome, GradleJdkError, requireGradleJavaRuntime } from './gradleJavaHome';
 import { omitAuto } from './android-debugger/autoConfig';
 
 interface Project { id: string; label: string; root: string; wrapper: string; tasks: string[]; variants: AndroidVariant[]; variantTasks: VariantTask[]; }
@@ -195,7 +195,7 @@ export class AndroidBuildController implements vscode.Disposable {
   private projects: Project[] = [];
   private cachedProjects?: Project[];
   private initialization?: Promise<void>;
-  private gradleJavaHome = currentGradleJavaHome();
+  private readonly projectToolPaths = new Map<string, string>();
   private gradleRefreshPending = false;
   private projectId = '';
   private targetId = '';
@@ -232,15 +232,23 @@ export class AndroidBuildController implements vscode.Disposable {
     return this.initialization ??= this.restoreAndRefresh();
   }
 
-  /// 功能：请求用新 JDK 重新加载 Gradle，无需刷新设备或重启已有调试会话。
-  /// 输入：宿主配置变化事件；仅比较当前实际生效的 JDK 路径。
-  /// 输出：空闲时启动查询；忙碌时合并变化到所属操作结束后；停用和同值事件不产生查询。
-  /// 验证：node --test tests/android-build.test.js tests/mirror-configuration.test.js。
-  onGradleJavaHomeChanged(): void {
-    if (this.disposed) return;
-    const home = currentGradleJavaHome();
-    if (Object.is(this.gradleJavaHome, home)) return;
-    this.gradleJavaHome = home;
+  /** 功能：取得面板当前项目根；输入正式或缓存选择；输出明确项目根，尚未发现时不猜其他项目；验证：android-build.test.js。 */
+  currentProjectRoot(): string | undefined {
+    return (this.cachedProjects ?? this.projects).find(project => project.id === this.projectId)?.root;
+  }
+
+  /**
+   * 功能：按项目合并本机 JDK/SDK 路径变更，保持忙碌操作和活动调试会话的资源归属。
+   * 输入：本机 JSON 所属项目根；读取该项目的有效 JDK 与自动发现的 SDK。
+   * 输出：只有有效路径变化才排队刷新模型，不重跑原任务；文件读取错误直接传播。
+   * 验证：tests/android-build.test.js、tests/mirror-configuration.test.js 的项目隔离、同值、忙碌及文件事件用例。
+   */
+  onProjectLocalConfigChanged(projectRoot: string): void {
+    if (this.disposed || !vscode.workspace.isTrusted) return;
+    const root = path.resolve(projectRoot);
+    const paths = JSON.stringify([currentGradleJavaHome(root), sdkRoot(root)]);
+    if (this.projectToolPaths.get(root) === paths) return;
+    this.projectToolPaths.set(root, paths);
     this.gradleRefreshPending = true;
     this.flushGradleRefresh();
   }
@@ -253,7 +261,7 @@ export class AndroidBuildController implements vscode.Disposable {
     if (!this.gradleRefreshPending || this.disposed || this.operation || this.stopping || this.cleanupPending) return;
     this.gradleRefreshPending = false;
     void this.handle({ type: 'buildPanel', action: 'refresh' }).catch(error => {
-      if (!(error instanceof Cancelled)) console.warn('W: Gradle refresh after JDK change failed', error);
+      if (!(error instanceof Cancelled)) console.warn('W: Gradle refresh after project path change failed', error);
     });
   }
 
@@ -383,16 +391,17 @@ export class AndroidBuildController implements vscode.Disposable {
   }
 
   /**
-   * 功能：用共享 JDK 执行本扩展发起的 Gradle Wrapper，不改宿主的环境。
-   * 输入：所属操作、Wrapper 命令、任务参数、项目根，以及可选设备与生成脚本。
-   * 输出：向该子进程传入所选 JAVA_HOME 与 Gradle JVM 参数，保留所属设备和原有进程清理语义。
+   * 功能：用项目本机 JDK 与手动或自动发现的 SDK 执行 Gradle Wrapper，不改宿主环境。
+   * 输入：所属操作、Wrapper 命令、任务参数、明确项目根，以及可选设备与生成脚本。
+   * 输出：仅向该子进程传入所选 JAVA_HOME、SDK 环境与 Gradle JVM 参数，保留原有取消和清理语义。
    * 验证：node --test tests/android-build.test.js，覆盖含空格路径、模型和 Wrapper 同源、以及 ADB 环境隔离。
    */
   private async runGradle(operation: Operation, wrapper: string, args: string[], cwd: string, serial?: string, generatedInitScript?: string): Promise<string> {
     this.check(operation);
-    const { home } = requireGradleJavaRuntime();
+    const { home } = requireGradleJavaRuntime(cwd);
+    const sdk = sdkRoot(cwd);
     const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== 'JAVA_HOME')),
-      JAVA_HOME: home, ...(serial ? { ANDROID_SERIAL: serial } : {}) };
+      JAVA_HOME: home, ...(sdk ? { ANDROID_HOME: sdk, ANDROID_SDK_ROOT: sdk } : {}), ...(serial ? { ANDROID_SERIAL: serial } : {}) };
     try {
       return await this.run(operation, wrapper, args, cwd, env, generatedInitScript, home);
     } catch (error) {
@@ -459,19 +468,20 @@ export class AndroidBuildController implements vscode.Disposable {
 
   // 功能：使用当前共享 JDK 通过长驻 Tooling API 刷新真实任务和能力。
   // 输入：所属操作、按根隔离的选择记忆和当前正式模型；发现有效 Wrapper 后才读取 JDK。
-  // 输出：持久化成功后替换模型和校验选择；多根查询始终使用本次同一 JDK。
+  // 输出：持久化成功后替换模型和校验选择；各项目读取自身本机 JSON，JDK/SDK 不跨根共用。
   // 验证：node --test tests/android-build.test.js tests/gradle-tooling.test.js，覆盖 JDK、未签名 Release、缓存和取消。
   private async discover(operation: Operation): Promise<void> {
     const files = await vscode.workspace.findFiles('**/{settings.gradle,settings.gradle.kts,gradlew,gradlew.bat}', '**/{node_modules,.git,.gradle,build}/**');
     this.check(operation);
     const roots = [...new Set(files.map(uri => path.dirname(uri.fsPath)))].sort();
     const projects: Project[] = [];
-    let javaRuntime: GradleJavaRuntime | undefined;
     for (const root of roots) {
       const wrapper = path.join(root, process.platform === 'win32' ? 'gradlew.bat' : 'gradlew');
       try {
         if (!fs.existsSync(wrapper)) throw new Error('No Gradle Wrapper in ' + root);
-        const model = await this.tooling.query(root, operation.controller.signal, javaRuntime ??= requireGradleJavaRuntime());
+        const sdk = sdkRoot(root);
+        this.projectToolPaths.set(path.resolve(root), JSON.stringify([currentGradleJavaHome(root), sdk]));
+        const model = await this.tooling.query(root, operation.controller.signal, requireGradleJavaRuntime(root), sdk);
         this.check(operation);
         const project = { id: root, label: path.basename(root), root, wrapper, tasks: model.tasks, variants: model.variants, variantTasks: model.variantTasks };
         buildTargets(project);

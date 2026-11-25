@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import * as path from 'node:path';
 import { registerDeviceManager } from './deviceManager';
 import { RunningDeviceView, DeviceViewMode } from './runningDevices';
 import { DeviceExplorerController } from './deviceExplorer';
@@ -8,7 +9,8 @@ import { AndroidBuildController } from './androidBuild';
 import { registerAndroidDebugging } from './android-debugger/debugging';
 import { initializeRuntimeContext, resetRuntimeContext } from './runtimeContext';
 import { registerJvmDebugger } from './android-debugger/jvm-debugger/adapter';
-import { ensureGradleJavaHome, GRADLE_JAVA_HOME_SETTING, GradleJdkError, selectGradleJavaHome } from './gradleJavaHome';
+import { ensureGradleJavaHome, GradleJdkError, selectGradleJavaHome } from './gradleJavaHome';
+import { selectAndroidSdkRoot } from './androidSdkSetting';
 
 let closeDebuggers: (() => Promise<void>) | undefined;
 
@@ -74,11 +76,21 @@ export function activate(ctx: vscode.ExtensionContext) {
   const debugging = registerAndroidDebugging(ctx, folder => folder ? build.currentNativeDebugMetadata(folder.uri.fsPath) : undefined);
   registerJvmDebugger(ctx, error => build.reportGradleJdkError(error), (session, message) => debugging.diagnostic(session, message), (session, error) => debugging.startupFailed(session, error));
   closeDebuggers = () => debugging.dispose();
+  /**
+   * 功能：监听项目本机 JSON 的创建、修改和删除，把路径变化交给同一构建所有者。
+   * 输入：准确配置文件 URI；输出所属项目的模型刷新请求，不迁移旧 VS Code 路径设置。
+   * 验证：tests/mirror-configuration.test.js 的项目文件事件、错误传播与释放用例。
+   */
+  const localSettings = vscode.workspace.createFileSystemWatcher('**/.vscode/android-ide.local.json');
+  const localSettingsChanged = (uri: vscode.Uri): void => {
+    try { build.onProjectLocalConfigChanged(path.dirname(path.dirname(uri.fsPath))); }
+    catch (error) { reportGradleFailure(error); }
+  };
   ctx.subscriptions.push(
-    build, explorer, running,
-    // 配置监听只派发变化；mirror-configuration 回归验证镜像配置与 Gradle JDK 严格分流。
+    build, explorer, running, localSettings,
+    localSettings.onDidCreate(localSettingsChanged), localSettings.onDidChange(localSettingsChanged), localSettings.onDidDelete(localSettingsChanged),
+    // 普通 VS Code 配置监听只负责镜像选项；本机路径由精确文件事件更新。
     vscode.workspace.onDidChangeConfiguration(event => {
-      if (event.affectsConfiguration(GRADLE_JAVA_HOME_SETTING)) build.onGradleJavaHomeChanged();
       if (event.affectsConfiguration('android-ide.deviceViewMode') || event.affectsConfiguration('android-ide.mirrorVisible')) {
         running.applyDeviceViewMode(readMode()).catch(error => vscode.window.showErrorMessage(String(error)));
       }
@@ -90,16 +102,17 @@ export function activate(ctx: vscode.ExtensionContext) {
     vscode.commands.registerCommand('android-ide.screenshot', (arg: any) => arg?.serial && running.screenshot(arg.serial)),
     vscode.commands.registerCommand('android-ide.screenRecord', (arg: any) => arg?.serial && running.toggleRecording(arg.serial)),
     vscode.commands.registerCommand('android-ide.refresh', refresh),
-    vscode.commands.registerCommand('android-ide.gradleSetting', () => selectGradleJavaHome().catch(reportGradleFailure)),
+    vscode.commands.registerCommand('android-ide.gradleSetting', () => selectGradleJavaHome(build.currentProjectRoot()).catch(reportGradleFailure)),
+    vscode.commands.registerCommand('android-ide.androidSdkSetting', () => selectAndroidSdkRoot(build.currentProjectRoot()).catch(reportGradleFailure)),
     vscode.commands.registerCommand('android-ide.mirroredSerial', () => running.mirroredSerial()),
     vscode.commands.registerCommand('android-ide.stopMirror', () => running.stopMirroring()),
     vscode.commands.registerCommand('android-ide.selectDevice', (device: any) => running.select(device)),
     vscode.commands.registerCommand('android-ide.mirrorDevice', (arg: any) => running.show(arg?.kind === 'avd' ? arg.running : arg)),
   );
   registerDeviceManager(ctx, () => {});
-  // 工程激活即预查询；面板晚打开也能拿到保存的 JDK 诊断。配置保存后沿用设置监听刷新。
+  // 工程激活即预查询；面板晚打开也能拿到 JDK 诊断，本机配置保存通过文件监听刷新。
   void build.initialize().catch(error => { if (!(error instanceof GradleJdkError)) reportGradleFailure(error); });
-  void ensureGradleJavaHome(error => build.reportGradleJdkError(error)).catch(reportGradleFailure);
+  void ensureGradleJavaHome(error => build.reportGradleJdkError(error), build.currentProjectRoot()).catch(reportGradleFailure);
 }
 
 /** 功能：停用时等待当前调试连接清理；输入扩展生命周期；输出资源结算结果。 */

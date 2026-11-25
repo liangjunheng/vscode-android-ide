@@ -53,7 +53,7 @@ export function registerJvmDebugger(context: vscode.ExtensionContext, reportJdkE
         if (typeof logLevel !== 'string' || !['ERROR', 'WARN', 'INFO', 'DEBUG', 'TRACE'].includes(logLevel)) throw new TypeError('logLevel 必须是 ERROR、WARN、INFO、DEBUG 或 TRACE');
         const jar = vscode.Uri.joinPath(context.extensionUri, 'resources', 'jvm-debugger', 'kotlin-debug-adapter.jar').fsPath;
         if (!fs.existsSync(jar)) throw new Error('JVM 调试引擎 JAR 不存在：' + jar);
-        const { java } = requireGradleJavaRuntime();
+        const { java } = requireGradleJavaRuntime(session.configuration.androidProjectRoot ?? session.workspaceFolder?.uri.fsPath);
         report('所选 Java：' + java);
         await verifyDebuggerJava(java);
         fs.mkdirSync(context.logUri.fsPath, { recursive: true });

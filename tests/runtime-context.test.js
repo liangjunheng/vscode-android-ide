@@ -126,6 +126,60 @@ test('SDK consumers share bundled paths and fallback from an incomplete SDK', t 
   assert.equal(sdk.avdmanagerPath(), avd);
 });
 
+/**
+ * 功能点：项目手动 SDK 与既有自动发现严格分流，读取过程零写入。
+ * 受影响对象：sdk.sdkRoot、runtimeContext.discoverSdkRoot 与项目本机配置输入。
+ * 复现路径：真实转译 SDK 模块；只隔离路径配置、环境和文件状态，按项目根调用。
+ * 测试范围：手动优先、未配置的环境顺序/标准目录、显式目录失效与权限错误。
+ * 执行入口：node --test tests/runtime-context.test.js。
+ * 预期结果：手动失效直接报错；仅无手动值时自动发现，不调用任何保存 API。
+ * 判据：精确路径和调用范围断言成立；本入口未执行不代表通过。
+ */
+test('SDK manual project paths precede automatic discovery without writing configuration', () => {
+  const manual = path.resolve('manual-sdk'), environment = path.resolve('environment-sdk'), secondary = path.resolve('secondary-sdk');
+  const home = path.resolve('sdk-test-home'), local = path.resolve('sdk-test-local');
+  const standard = path.join(home, 'Android', 'Sdk');
+  const env = { ANDROID_HOME: environment, ANDROID_SDK_ROOT: secondary, LOCALAPPDATA: local };
+  const roots = new Set([manual, environment, secondary, standard]);
+  let configured = manual, denied;
+  const reads = [], runtimeReads = [];
+  const disk = { statSync(filename) {
+    reads.push(filename);
+    if (filename === denied) throw Object.assign(new Error('SDK access denied'), { code: 'EACCES' });
+    if (!roots.has(filename)) throw Object.assign(new Error('SDK missing'), { code: 'ENOENT' });
+    return { isDirectory: () => true };
+  } };
+  const runtimeModule = { exports: {} };
+  new Function('module', 'exports', 'require', 'process', compiled)(runtimeModule, runtimeModule.exports, id => {
+    if (id === 'node:fs') return { statSync: filename => { runtimeReads.push(filename); return disk.statSync(filename); } };
+    if (id === 'node:os') return { homedir: () => home };
+    return require(id);
+  }, { platform: process.platform, arch: process.arch, env });
+  const sdkModule = { exports: {} };
+  const sdkCode = transformSync(fs.readFileSync(path.join(__dirname, '../src/sdk.ts'), 'utf8'), { loader: 'ts', format: 'cjs' }).code;
+  new Function('module', 'exports', 'require', sdkCode)(sdkModule, sdkModule.exports, id => {
+    if (id === './runtimeContext') return runtimeModule.exports;
+    if (id === './projectLocalConfig') return { readProjectLocalConfig: root => { assert.equal(root, '/selected-project'); return { sdkPath: configured }; } };
+    if (id === 'fs') return disk;
+    return require(id);
+  });
+  const read = () => sdkModule.exports.sdkRoot('/selected-project');
+  assert.equal(read(), manual);
+  assert.deepEqual(runtimeReads, []);
+  configured = undefined;
+  assert.equal(read(), environment);
+  roots.delete(environment);
+  assert.equal(read(), secondary);
+  roots.delete(secondary);
+  assert.equal(read(), standard);
+  configured = manual;
+  roots.delete(manual);
+  assert.throws(read, { code: 'ENOENT' });
+  denied = manual;
+  assert.throws(read, { code: 'EACCES' });
+  assert.equal(reads.at(-1), manual);
+});
+
 // lldb-server 按设备 ABI 从 resources/lldb-server/<host>/<abi> 解析，越界链接和目录均不视为成功。
 test('resolves ABI-specific bundled lldb-server safely', t => {
   const f = fixture(t);

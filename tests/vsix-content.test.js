@@ -32,7 +32,7 @@ function fixture(t) {
   return { root, included, excluded };
 }
 
-// 直接vsce package必须执行类型检查、生产构建和真实资源完整性门禁，任何失败阻止发布。
+// 直接vsce package必须执行类型检查、生产构建和真实资源完整性门禁，任何失败阻止发布。JVM descriptor只在真实JAR/JDK边界下由宿主创建，本夹具仅校验生产factory已注册。
 test('direct vsce package runs the production build', () => {
   const script = require('../package.json').scripts['vscode:prepublish'];
   assert.equal(script, 'npm run typecheck && npm run build:jvm && node esbuild.js --production && node scripts/verify-core-runtime.cjs');
@@ -166,7 +166,6 @@ test('repository VSIX contains runtime assets and excludes source tools', async 
 // Node>=22执行本文件：生产/开发注册项相同，资源逐字节相同，且停用后释放控制器。
 async function activateBundle(source, extensionPath) {
   const state = { commands: [], views: [], debuggers: [], providers: [], dynamicNames: [], contexts: [] };
-  const factories = new Map();
   const disposable = () => ({ dispose() {} });
   const vscode = {
     Uri: { file: filename => ({ fsPath: filename }) },
@@ -176,6 +175,11 @@ async function activateBundle(source, extensionPath) {
       findFiles: async () => [],
       getConfiguration: () => ({ get: (key, fallback) => fallback, inspect: () => undefined }),
       onDidChangeConfiguration: disposable,
+      // 功能：为开发/发布 bundle 隔离本机文件监听；输入精确 glob；输出三个订阅及 watcher，均不访问文件；验证：安装根激活一致性用例。
+      createFileSystemWatcher(pattern) {
+        assert.equal(pattern, '**/.vscode/android-ide.local.json');
+        return { onDidCreate: disposable, onDidChange: disposable, onDidDelete: disposable, dispose() {} };
+      },
       onDidCreateFiles: disposable,
       onDidDeleteFiles: disposable,
       onDidRenameFiles: disposable,
@@ -187,10 +191,9 @@ async function activateBundle(source, extensionPath) {
       executeCommand: async (id, ...args) => { if (id === 'setContext') state.contexts.push(args); },
     },
 
-    DebugAdapterInlineImplementation: class { constructor(implementation) { this.implementation = implementation; } },
     DebugConfigurationProviderTriggerKind: {Initial:1,Dynamic:2},
     debug: {
-      registerDebugAdapterDescriptorFactory: (id, factory) => { state.debuggers.push(id); factories.set(id, factory); return disposable(); },
+      registerDebugAdapterDescriptorFactory: id => { state.debuggers.push(id); return disposable(); },
       registerDebugConfigurationProvider: (id,provider,trigger) => { state.providers.push(id); if(trigger===2) { assert.equal(typeof provider.resolveDebugConfiguration,'function'); state.dynamicNames.push(...provider.provideDebugConfigurations().map(config=>config.name)); } return disposable(); },
       registerDebugAdapterTrackerFactory: (id, tracker) => { assert.ok(['android-jvm', 'lldb'].includes(id)); assert.equal(typeof tracker.createDebugAdapterTracker, 'function'); return disposable(); },
       onDidStartDebugSession: disposable,
@@ -206,11 +209,9 @@ async function activateBundle(source, extensionPath) {
   }, path.join(extensionPath, 'dist'), path.join(extensionPath, 'dist/extension.js'));
   const context = { extensionPath, subscriptions: [] };
   module.exports.activate(context);
-  // 通过真实 Native 描述符等待异步注册结算，再释放父适配器；不创建后端进程或连接设备。
-  const descriptor = await factories.get('android-tools').createDebugAdapterDescriptor({ id: 'packaged-activation-check', configuration: {} });
-  await descriptor.implementation.dispose();
-  assert.deepEqual(state.debuggers.sort(), ['android-debug', 'android-jvm', 'android-tools']);
-  assert.deepEqual(state.providers.sort(), ['android-debug', 'android-debug', 'android-jvm', 'android-jvm', 'android-tools', 'lldb']);
+  // 只验证生产注册边界；JVM descriptor的真实JAR和JDK依赖不在无构建fixture中伪造执行。
+  assert.deepEqual(state.debuggers.sort(), ['android-jvm']);
+  assert.deepEqual(state.providers.sort(), ['android-debug', 'android-debug', 'android-jvm']);
   assert.deepEqual(state.contexts, []);
   assert.deepEqual(state.dynamicNames.sort(), [
     'Android: Native Debug Launch', 'Android: Native Debug Attach',

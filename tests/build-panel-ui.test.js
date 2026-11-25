@@ -859,16 +859,32 @@ test('build panel integration owns controller and connects both directions', asy
   class FixtureJdkError extends Error {}
   let running, build, logcat, finishDisposal;
   class Running { constructor(ext, action) { running = this; this.action = action; } publishBuildState(m) { calls.push(m); } }
-  // 模拟当前Gradle包信息，供调试注册按工作区延迟读取；本用例断言调用时序。
-  class Build { constructor(post, ext, cache) { build = this; this.post = post; this.cache = cache; } async initialize() { calls.push(['initialize']); } async handle(m, serial) { calls.push([m.action, serial]); if (this.actionError) throw this.actionError; } currentApplicationId() { return this.applicationId; } currentNativeDebugMetadata(workspaceRoot) { calls.push(['selected-package', workspaceRoot]); if (this.metadataError) throw this.metadataError; return this.applicationId ? { packageName: this.applicationId } : undefined; } dispose() {} }
+  // 模拟当前 Gradle 包信息和无项目根；调试读取保持延迟，本机事件不访问真实设置；本用例断言调用时序，文件分流由 mirror-configuration.test.js 覆盖。
+  class Build {
+    constructor(post, ext, cache) { build = this; this.post = post; this.cache = cache; }
+    async initialize() { calls.push(['initialize']); }
+    async handle(m, serial) { calls.push([m.action, serial]); if (this.actionError) throw this.actionError; }
+    // 功能：提供尚未选择项目时的根；输入无；输出 undefined，不读取宿主配置；验证：本用例激活接线。
+    currentProjectRoot() { return undefined; }
+    // 功能：隔离未投递的文件事件；输入项目根；输出无副作用；验证：事件和错误分流由 mirror-configuration.test.js 覆盖。
+    onProjectLocalConfigChanged() {}
+    currentApplicationId() { return this.applicationId; }
+    currentNativeDebugMetadata(workspaceRoot) { calls.push(['selected-package', workspaceRoot]); if (this.metadataError) throw this.metadataError; return this.applicationId ? { packageName: this.applicationId } : undefined; }
+    dispose() {}
+  }
   const jvmRegistrations = [], debuggingContexts = [], packageResolvers = [];
   const extensionContext = { extensionPath: 'extension-root', subscriptions, workspaceState: { get() {}, async update() {} } };
   // 返回可控释放结果；停用必须调用返回对象并等待其完成，不启动调试引擎。
   const debugging = { dispose() { calls.push(['dispose-debugging', this]); return new Promise(resolve => { finishDisposal = resolve; }); } };
   const vscode = { workspace: { getConfiguration: () => ({ get: (key, fallback) => fallback, inspect: () => undefined }), onDidChangeConfiguration: () => ({ dispose() {} }) }, commands: { registerCommand(name) { commandNames.push(name); } }, window: { registerWebviewViewProvider() {} } };
   Object.assign(vscode.workspace, { findFiles: async () => [], onDidCreateFiles: () => ({ dispose() {} }), onDidDeleteFiles: () => ({ dispose() {} }), onDidRenameFiles: () => ({ dispose() {} }), onDidChangeWorkspaceFolders: () => ({ dispose() {} }) });
+  // 功能：隔离本机配置 watcher；输入精确文件 glob；输出可释放的三个订阅；验证：真实激活和资源接线用例，不读取宿主配置。
+  vscode.workspace.createFileSystemWatcher = pattern => {
+    assert.equal(pattern, '**/.vscode/android-ide.local.json');
+    return { onDidCreate: () => ({ dispose() {} }), onDidChange: () => ({ dispose() {} }), onDidDelete: () => ({ dispose() {} }), dispose() {} };
+  };
   vscode.commands.executeCommand = async () => {};
-  const deps = { './deviceExplorer': { DeviceExplorerController: class { async setContext() {} async handle() {} async dispose() {} } }, vscode, './androidBuild': { AndroidBuildController: Build }, './runningDevices': { RunningDeviceView: Running }, './deviceManager': { registerDeviceManager() {} }, './logcat': { LogcatView: class { constructor(ext, selection, action) { logcat = this; this.action = action; } publishBuildState(message) { this.message = message; } } }, './extendedControls': {}, './android-debugger/debugging': { registerAndroidDebugging: (context, selectedPackage) => { debuggingContexts.push(context); packageResolvers.push(selectedPackage); return debugging; } }, './android-debugger/jvm-debugger/adapter': { registerJvmDebugger: context => { jvmRegistrations.push(context); } }, './gradleJavaHome': { ensureGradleJavaHome: async () => {}, GradleJdkError: FixtureJdkError } };
+  const deps = { 'node:path': path, './androidSdkSetting': { async selectAndroidSdkRoot() {} }, './deviceExplorer': { DeviceExplorerController: class { async setContext() {} async handle() {} async dispose() {} } }, vscode, './androidBuild': { AndroidBuildController: Build }, './runningDevices': { RunningDeviceView: Running }, './deviceManager': { registerDeviceManager() {} }, './logcat': { LogcatView: class { constructor(ext, selection, action) { logcat = this; this.action = action; } publishBuildState(message) { this.message = message; } } }, './extendedControls': {}, './android-debugger/debugging': { registerAndroidDebugging: (context, selectedPackage) => { debuggingContexts.push(context); packageResolvers.push(selectedPackage); return debugging; } }, './android-debugger/jvm-debugger/adapter': { registerJvmDebugger: context => { jvmRegistrations.push(context); } }, './gradleJavaHome': { ensureGradleJavaHome: async () => {}, selectGradleJavaHome: async () => {}, GradleJdkError: FixtureJdkError } };
   const source = fs.readFileSync(path.join(__dirname, '../src/extension.ts'), 'utf8');
   vm.runInNewContext(transformSync(source, { loader: 'ts', format: 'cjs' }).code, { module, exports: module.exports, require: id => id === './runtimeContext' ? require('./runtime-context-loader.cjs')() : deps[id] });
   module.exports.activate(extensionContext);

@@ -2,7 +2,7 @@
  * 功能点：原生根目录激活及配置、命令和视图前缀。
  * 受影响对象：清单、extension.activate、设备命令与配置读取。
  * 复现路径：Node>=22，加载真实入口，隔离registerAndroidDebugging和registerJvmDebugger。
- * 测试范围：六项根目录及七项调试激活、无手写显示控制、编译输入、前缀一致性、本地配置与截图间隔。
+ * 测试范围：六项根目录及四项正式调试激活、无手写显示控制、编译输入、前缀一致性、本地配置与截图间隔。
  * 执行入口：node --test tests/configuration-prefix.test.js。
  * 预期结果：注册和配置符合清单，不加载调试引擎。
  * 判据：既有激活、配置、命令和视图断言全部满足。
@@ -16,8 +16,8 @@ const { transformSync } = require('esbuild');
 
 // 功能点：根目录及调试按需激活；受影响对象：清单、工具视图及调试配置提供方。
 // 复现路径：根目录含六种入口之一，或未激活时直接解析/选择动态调试配置。
-// 测试范围：六项根目录事件与七项调试事件，不递归、无全局或手写检测。
-// 执行入口：node --test tests/configuration-prefix.test.js；预期结果及判据：十三项原生事件精确一致且无重复。
+// 测试范围：六项根目录事件与四项正式调试事件，不激活旧 android-tools 或外部 lldb。
+// 执行入口：node --test tests/configuration-prefix.test.js；预期结果及判据：十项原生事件精确一致且无重复。
 test('extension uses native root and debug activation events', () => {
   assert.deepEqual(require('../package.json').activationEvents, [
     'workspaceContains:gradlew',
@@ -26,11 +26,8 @@ test('extension uses native root and debug activation events', () => {
     'workspaceContains:settings.gradle',
     'workspaceContains:build.gradle.kts',
     'workspaceContains:settings.gradle.kts',
-    'onDebugResolve:android-tools',
-    'onDebugDynamicConfigurations:android-tools',
     'onDebugResolve:android-debug',
     'onDebugDynamicConfigurations:android-debug',
-    'onDebugResolve:lldb',
     'onDebugResolve:android-jvm',
     'onDebugDynamicConfigurations:android-jvm',
   ]);
@@ -70,7 +67,7 @@ test('android-ide configuration schema replaces command and view identities', ()
   assert.deepEqual(Object.keys(properties).filter(key => key.startsWith('android-ide.')).sort(), [
     'android-ide.deviceViewMode', 'android-ide.embeddedEmulator', 'android-ide.explorer.packageFilter',
     'android-ide.fixSoftwareRendering', 'android-ide.logcat.maxBytes', 'android-ide.mirrorIntervalMs', 'android-ide.mirrorVisible', 'android-ide.nativeMirror',
-    'android-ide.gradle.java.home', 'android-ide.jvmDebugger.adapterJvmArgs', 'android-ide.jvmDebugger.traceProtocol', 'android-ide.jvmDebugger.logLevel',
+    'android-ide.jvmDebugger.adapterJvmArgs', 'android-ide.jvmDebugger.traceProtocol', 'android-ide.jvmDebugger.logLevel',
   ].sort());
   const declaredSettings = new Set();
   for (const key of Object.keys(properties).filter(key => key.startsWith('android-debug.'))) assert.equal(declaredSettings.has(key), true, key);
@@ -91,7 +88,7 @@ test('machine specific paths are absent from VSCode settings', () => {
   assert.ok(validation.some(item => item.fileMatch.includes('/.vscode/android-ide.local.json') && item.url === './schemas/android-ide.local.schema.json'));
   const schema = require('../schemas/android-ide.local.schema.json');
   assert.equal(schema.additionalProperties, false);
-  assert.deepEqual(Object.keys(schema.properties).sort(), ['debugger', 'downloadDirectory', 'scrcpyPath', 'sdkPath']);
+  assert.deepEqual(Object.keys(schema.properties).sort(), ['debugger', 'downloadDirectory', 'gradleJavaHome', 'scrcpyPath', 'sdkPath']);
   assert.deepEqual(Object.keys(schema.properties.debugger.properties).sort(), ['adbPath', 'ndkPath', 'symbolSearchPaths']);
   for (const document of ['README.md', 'CONTRIBUTING.md']) {
     const text = fs.readFileSync(path.join(__dirname, '..', document), 'utf8');
@@ -111,6 +108,7 @@ test('runtime registers only android-ide commands and views', () => {
       },
       onDidChangeWorkspaceFolders: () => ({ dispose() {} }),
       onDidChangeConfiguration: () => ({ dispose() {} }),
+      createFileSystemWatcher: () => ({ dispose() {}, onDidCreate: () => ({ dispose() {} }), onDidChange: () => ({ dispose() {} }), onDidDelete: () => ({ dispose() {} }) }),
     },
     commands: {
       registerCommand: (id, handler) => { assert.equal(typeof handler, 'function'); assert.ok(!commands.has(id)); commands.add(id); return { dispose() {} }; },
@@ -126,13 +124,13 @@ test('runtime registers only android-ide commands and views', () => {
       { module, exports: module.exports, require: id => id === './runtimeContext' ? require('./runtime-context-loader.cjs')() : Object.hasOwn(deps, id) ? deps[id] : require(id) });
     return module.exports;
   }
-  class Provider { async initialize() {} }
+  class Provider { async initialize() {} currentProjectRoot() { return undefined; } }
   const deviceManager = load('deviceManager.ts', { vscode, './sdk': {} });
   const extension = load('extension.ts', {
     vscode, './android-debugger/debugging': { registerAndroidDebugging: () => ({ async dispose() {} }) }, './deviceManager': deviceManager,
     './runningDevices': { RunningDeviceView: Provider }, './deviceExplorer': { DeviceExplorerController: Provider },
     './androidBuild': { AndroidBuildController: Provider }, './logcat': { LogcatView: Provider },
-    './extendedControls': {}, './gradleJavaHome': { async ensureGradleJavaHome() {} }, './android-debugger/jvm-debugger/adapter': { registerJvmDebugger() {} },
+    './extendedControls': {}, './androidSdkSetting': { async selectAndroidSdkRoot() {} }, './gradleJavaHome': { async ensureGradleJavaHome() {} }, './android-debugger/jvm-debugger/adapter': { registerJvmDebugger() {} },
   });
   extension.activate({ extensionPath: '', subscriptions: [] });
   assert.deepEqual(contexts, []);
@@ -146,7 +144,9 @@ test('runtime registers only android-ide commands and views', () => {
   assert.equal(more.group, 'navigation@4');
   assert.equal(p.contributes.menus['view/title'].find(menu => menu.command === 'android-ide.refresh').group, 'navigation@3');
   assert.equal(p.contributes.submenus.find(menu => menu.id === more.submenu).icon, '$(ellipsis)');
-  assert.deepEqual(p.contributes.menus[more.submenu].map(menu => menu.command), ['android-ide.gradleSetting']);
+  assert.deepEqual(p.contributes.menus[more.submenu].map(menu => menu.command), ['android-ide.gradleSetting', 'android-ide.androidSdkSetting']);
+  assert.deepEqual(p.contributes.menus[more.submenu].map(menu => menu.group), ['settings@1', 'settings@2']);
+  assert.equal(p.contributes.commands.find(command => command.command === 'android-ide.androidSdkSetting').title, 'Android SDK Setting');
   for (const menu of p.contributes.menus['view/title']) {
     if (menu.command) assert.ok(commands.has(menu.command));
     else assert.ok(p.contributes.submenus.some(submenu => submenu.id === menu.submenu));

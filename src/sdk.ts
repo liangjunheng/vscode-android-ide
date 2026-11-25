@@ -6,9 +6,19 @@ import * as path from 'path';
 import * as net from 'net';
 import { execFile, spawn } from 'child_process';
 
-// 从项目本机 JSON 的 sdkPath 和标准环境候选中选择首个存在的 SDK 路径；可显式传入项目根，缺失时返回空串。回归：node --test tests/device-manager-ui.test.js。
+/**
+ * 功能：优先使用项目明确配置的 SDK，未配置时保持环境变量及标准目录自动发现。
+ * 输入：可选项目根；输出 SDK 目录或自动发现为空时的空串，不写入配置。
+ * 显式路径失效直接报错，不把用户选择静默替换为另一 SDK。
+ * 验证：tests/runtime-context.test.js、tests/android-sdk-setting.test.js、tests/device-manager-ui.test.js。
+ */
 export function sdkRoot(projectRoot?: string): string {
-  return discoverSdkRoot(readProjectLocalConfig(projectRoot).sdkPath);
+  const configured = readProjectLocalConfig(projectRoot).sdkPath;
+  if (configured !== undefined) {
+    if (!fs.statSync(configured).isDirectory()) throw new Error('Invalid Android SDK directory: ' + configured);
+    return configured;
+  }
+  return discoverSdkRoot();
 }
 
 const exe = (n: string) => (process.platform === 'win32' ? n + '.exe' : n);

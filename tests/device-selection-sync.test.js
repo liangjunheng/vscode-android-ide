@@ -25,6 +25,11 @@ function fixture() {
     commands: { registerCommand: (id, fn) => { f.handlers[id] = fn; }, executeCommand: async (id, arg) => { if (id !== 'setContext') f.commands.push([id, arg]); return f.handlers[id]?.(arg); } },
     window: { registerWebviewViewProvider: (id, view) => { f.views[id] = view; }, showErrorMessage: e => f.errors.push(e) },
   };
+  // 功能：为真实激活提供内存文件监听；输入配置 glob；输出三个可释放订阅，不访问磁盘；验证：本文件双视图选择全部用例。
+  vscode.workspace.createFileSystemWatcher = pattern => {
+    assert.equal(pattern, '**/.vscode/android-ide.local.json');
+    return { onDidCreate: () => ({ dispose() {} }), onDidChange: () => ({ dispose() {} }), onDidDelete: () => ({ dispose() {} }), dispose() {} };
+  };
   let timerId = 0;
   const sdk = { listDevices: async () => { f.discoveries = (f.discoveries || 0) + 1; if (f.failure) throw f.failure; return f.devices; }, skinForAvd: () => undefined, adbPath: () => 'adb', sdkRoot: () => '' };
   const spawn = (exe, args) => {
@@ -45,8 +50,14 @@ function fixture() {
   // tracker 是独立传输依赖；选择测试仍执行真实 LogcatView 的启动、停止和消息处理。
   const parserModule = load('logcatParser', {});
   const logcat = load('logcat', { vscode, './sdk': sdk, './logcatParser': parserModule, child_process: { spawn }, './deviceExplorerProcesses': { DeviceExplorerProcesses: class { watch() { return async () => {}; } } } });
-  // 仅隔离两个调试注册边界；仍执行真实activate和双侧选择，不加载调试会话。
-  load('extension', { './android-debugger/debugging': { registerAndroidDebugging: () => ({ async dispose() {} }) }, './android-debugger/jvm-debugger/adapter': { registerJvmDebugger() {} }, './deviceExplorer': { DeviceExplorerController: class { async setContext() {} async handle() {} async dispose() {} } }, vscode, './runningDevices': running, './logcat': logcat, './androidBuild': { AndroidBuildController: class { async initialize() {} dispose() {} currentNativeDebugMetadata() {} } }, './deviceManager': { registerDeviceManager() {} }, './extendedControls': {}, './gradleJavaHome': { async ensureGradleJavaHome() {} } }).activate({ extensionPath: path.join(__dirname, '..'), subscriptions: [] });
+  // 隔离调试注册、项目路径选择和写入边界；仍执行真实 activate 与双侧设备选择。
+  load('extension', { 'node:path': path, './androidSdkSetting': { async selectAndroidSdkRoot() {} }, './android-debugger/debugging': { registerAndroidDebugging: () => ({ async dispose() {} }) }, './android-debugger/jvm-debugger/adapter': { registerJvmDebugger() {} }, './deviceExplorer': { DeviceExplorerController: class { async setContext() {} async handle() {} async dispose() {} } }, vscode, './runningDevices': running, './logcat': logcat, './androidBuild': { AndroidBuildController: class {
+    // 功能：在无项目选择场景提供激活所需边界；输入无；输出未选择根，不触发真实配置读取；验证：本文件选择同步用例。
+    currentProjectRoot() { return undefined; }
+    // 功能：隔离未投递的本机事件；输入项目根；输出无副作用；验证：事件接线本身由 mirror-configuration.test.js 覆盖。
+    onProjectLocalConfigChanged() {}
+    async initialize() {} dispose() {} currentNativeDebugMetadata() {}
+  } }, './deviceManager': { registerDeviceManager() {} }, './extendedControls': {}, './gradleJavaHome': { GradleJdkError: class extends Error {}, async ensureGradleJavaHome() {}, async selectGradleJavaHome() {} } }).activate({ extensionPath: path.join(__dirname, '..'), subscriptions: [] });
   f.running = f.views['android-ide.runningDevice']; f.logcat = f.views['android-ide.logcat'];
   f.running.pickMode = () => 'scrcpy';
   f.running.startScrcpy = () => { f.mirrors.push(f.running.serial); f.running.loop = {}; };

@@ -867,6 +867,17 @@ scenario('同身份原始配置再次启动必须拒绝，不能重复管理应�
 });
 
 /** 功能：解析现役字段及相对源码路径；输入 mode、packageName、串号字符串 target 和数字字符串 PID；输出原配置不变的 JVM 目标；验证：本场景的身份、路径和启动次数断言。 */
+/** 功能：保留 Android 工具链所属根，避免独立源码根改变 JVM 的项目 JDK；输入分离的 Android/源码根；输出两根分别传给引擎；验证：本场景。 */
+scenario('JVM 源码根与 Android 本机 JDK 配置根分别保留', async h => {
+  const androidRoot = path.join(root, 'android-project');
+  const sourceRoot = path.join(root, 'separate-sources');
+  const engine = await h.resolve(config('java', 'attach', { androidProjectRoot: androidRoot, projectRoot: sourceRoot }));
+  assert.equal(engine.androidProjectRoot, androidRoot);
+  assert.equal(engine.projectRoot, sourceRoot);
+  assert.equal(h.entries('device.new')[0].args[1], androidRoot);
+  assert.equal(h.count('native.prepare'), 0);
+});
+
 scenario('配置 canonical mode、package、target 字符串与相对路径通过真实解析，原始配置不变', async h => {
   const input = config('java', 'attach', {
     serial: 'auto', target: serial, mode: 'java',

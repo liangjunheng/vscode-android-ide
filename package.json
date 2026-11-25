@@ -177,6 +177,10 @@
       {
         "command": "android-ide.gradleSetting",
         "title": "Gradle Setting"
+      },
+      {
+        "command": "android-ide.androidSdkSetting",
+        "title": "Android SDK Setting"
       }
     ],
     "menus": {
@@ -205,7 +209,13 @@
       "android-ide.more": [
         {
           "command": "android-ide.gradleSetting",
-          "when": "view == android-ide.runningDevice"
+          "when": "view == android-ide.runningDevice",
+          "group": "settings@1"
+        },
+        {
+          "command": "android-ide.androidSdkSetting",
+          "when": "view == android-ide.runningDevice",
+          "group": "settings@2"
         }
       ]
     },
@@ -353,12 +363,6 @@
     "configuration": {
       "title": "VSCode Android IDE",
       "properties": {
-        "android-ide.gradle.java.home": {
-          "type": "string",
-          "scope": "machine-overridable",
-          "default": "",
-          "description": "JDK home for Gradle and the bundled Kotlin/Java debugger. When empty, use JAVA_HOME inherited by VS Code. The debugger requires JDK 17 or later with jdk.jdi."
-        },
         "android-ide.jvmDebugger.adapterJvmArgs": { "type": "array", "items": { "type": "string" }, "default": ["-Xmx512m"] },
         "android-ide.jvmDebugger.traceProtocol": { "type": "boolean", "default": false, "description": "Trace JVM DAP messages in the shared Android Attach output channel." },
         "android-ide.jvmDebugger.logLevel": { "type": "string", "enum": ["ERROR", "WARN", "INFO", "DEBUG", "TRACE"], "default": "INFO" },

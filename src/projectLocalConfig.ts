@@ -1,10 +1,12 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { randomUUID } from 'node:crypto';
 
 /** 项目本机路径配置；仅来自项目内 JSON，不读取或同步 VS Code 设置。 */
 export interface ProjectLocalConfig {
   sdkPath?: string;
+  gradleJavaHome?: string;
   scrcpyPath?: string;
   downloadDirectory?: string;
   debugger?: {
@@ -38,6 +40,57 @@ function configPath(value: unknown, root: string, filename: string, field: strin
   return path.isAbsolute(value) ? value : path.resolve(root, value);
 }
 
+/** 功能：确定本机配置所属根；输入显式根或宿主工作区；输出唯一归属，不在多根时猜首项；验证：project-local-config.test.js。 */
+export function projectLocalRoot(projectRoot?: string): string | undefined {
+  if (projectRoot !== undefined) return projectRoot;
+  const editor = vscode.window?.activeTextEditor;
+  const active = editor ? vscode.workspace?.getWorkspaceFolder(editor.document.uri) : undefined;
+  const folders = vscode.workspace?.workspaceFolders;
+  return active?.uri.fsPath ?? (folders?.length === 1 ? folders[0].uri.fsPath : undefined);
+}
+
+/** 功能：为菜单绑定唯一项目根；输入可选面板项目；输出明确根或用户取消，无工作区/不受信任报错；验证：project-local-config.test.js。 */
+export async function selectProjectLocalRoot(projectRoot?: string): Promise<string | undefined> {
+  if (!vscode.workspace.isTrusted) throw new Error('Workspace is not trusted');
+  const root = projectLocalRoot(projectRoot);
+  if (root !== undefined) return root;
+  const folders = vscode.workspace.workspaceFolders ?? [];
+  if (!folders.length) throw new Error('Open a project folder before configuring local tool paths');
+  return (await vscode.window.showQuickPick(folders.map(folder => ({ label: folder.name, description: folder.uri.fsPath, root: folder.uri.fsPath })), { title: 'Select the project for local settings' }))?.root;
+}
+
+/**
+ * 功能：只在用户确认后更新单个本机路径，保留原 JSON 其他字段及相对路径。
+ * 输入：明确项目根、受支持字段和绝对路径；输出同步读改写并原子替换，坏配置或写入错误不截断原文件。
+ * 验证：project-local-config.test.js 的保留字段、取消、连续更新、坏 JSON 和写入错误用例。
+ */
+export async function saveProjectLocalPath(root: string, key: 'sdkPath' | 'gradleJavaHome', value: string): Promise<void> {
+  if (!vscode.workspace.isTrusted) throw new Error('Workspace is not trusted');
+  if (!path.isAbsolute(root) || !path.isAbsolute(value) || /[\x00-\x1f\x7f]/.test(value)) throw new Error('Local tool paths must be absolute');
+  if (key !== 'sdkPath' && key !== 'gradleJavaHome') throw new Error('Unsupported local path field');
+  const current = readProjectLocalConfig(root);
+  if (current[key] === value) return;
+  const filename = path.join(root, '.vscode', 'android-ide.local.json');
+  let original: Record<string, unknown> = {};
+  try { original = JSON.parse(fs.readFileSync(filename, 'utf8')); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  original[key] = value;
+  fs.mkdirSync(path.dirname(filename), { recursive: true });
+  const temporary = filename + '.' + randomUUID() + '.tmp';
+  let written = false;
+  try {
+    fs.writeFileSync(temporary, JSON.stringify(original, null, 2) + '\n', { encoding: 'utf8', flag: 'wx' });
+    written = true;
+    fs.renameSync(temporary, filename);
+  } catch (error) {
+    if (written) {
+      try { fs.unlinkSync(temporary); }
+      catch (cleanup) { throw new AggregateError([error, cleanup], 'Project local configuration save and cleanup failed'); }
+    }
+    throw error;
+  }
+}
+
 /**
  * 只读项目根下 .vscode/android-ide.local.json 并返回已校验的本机路径，不写文件也不读取全局设置。
  * 显式根优先；否则选活动编辑器所属工作区，再选唯一工作区，多根无活动归属或无工作区返回空对象。
@@ -46,13 +99,7 @@ function configPath(value: unknown, root: string, filename: string, field: strin
  * 工作区选择、严格校验、错误传播及不访问设置/不写配置，测试成功以全部断言通过为准。
  */
 export function readProjectLocalConfig(projectRoot?: string): ProjectLocalConfig {
-  let root = projectRoot;
-  if (root === undefined) {
-    const editor = vscode.window?.activeTextEditor;
-    const activeFolder = editor ? vscode.workspace?.getWorkspaceFolder(editor.document.uri) : undefined;
-    const folders = vscode.workspace?.workspaceFolders;
-    root = activeFolder?.uri.fsPath ?? (folders?.length === 1 ? folders[0].uri.fsPath : undefined);
-  }
+  const root = projectLocalRoot(projectRoot);
   if (root === undefined) return {};
 
   const filename = path.join(root, '.vscode', 'android-ide.local.json');
@@ -70,9 +117,9 @@ export function readProjectLocalConfig(projectRoot?: string): ProjectLocalConfig
   } catch (error) {
     throw new Error(`${filename}: invalid JSON: ${String(error)}`, { cause: error });
   }
-  const config = configObject(parsed, ['sdkPath', 'scrcpyPath', 'downloadDirectory', 'debugger'], filename, 'config');
+  const config = configObject(parsed, ['sdkPath', 'gradleJavaHome', 'scrcpyPath', 'downloadDirectory', 'debugger'], filename, 'config');
   const result: ProjectLocalConfig = {};
-  for (const key of ['sdkPath', 'scrcpyPath', 'downloadDirectory'] as const) {
+  for (const key of ['sdkPath', 'gradleJavaHome', 'scrcpyPath', 'downloadDirectory'] as const) {
     if (Object.hasOwn(config, key)) {
       const value = configPath(config[key], root, filename, key);
       if (value !== undefined) result[key] = value;

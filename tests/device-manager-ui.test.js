@@ -2,7 +2,7 @@
  * 功能点：设备选择器、镜像与标题栏UI契约。
  * 受影响对象：RunningDeviceView、设备命令、SDK发现及extension.activate。
  * 复现路径：Node>=22，加载真实入口与页面片段，隔离设备和调试注册边界。
- * 测试范围：选择、掉线、错误传播、布局、刷新及两个调试注册入口参数。
+ * 测试范围：选择、掉线、错误传播、布局、刷新、两个调试注册入口参数及清单不暴露旧调试命令。
  * 执行入口：node --test tests/device-manager-ui.test.js。
  * 预期结果：UI行为和布局不变，仅调用registerAndroidDebugging与registerJvmDebugger。
  * 判据：既有UI断言及注册边界断言全部满足，不加载原生适配器。
@@ -90,13 +90,16 @@ test('title selector replaces device list and registers only the mirror view', a
   const dropdowns = fs.readFileSync(path.join(__dirname, '../media/dropdowns.css'), 'utf8');
   assert.match(dropdowns, /select::picker\(select\)\{[^}]*min-width:anchor-size\(width\)/);
   const handlers = {}, views = [], errors = [], debuggingRegistrations = [], jvmRegistrations = [], buildActions = [];
-  const vscode = { workspace: { findFiles: async () => [], getConfiguration: () => ({ get: (key, fallback) => fallback, inspect: () => undefined }), onDidChangeConfiguration: () => ({ dispose() {} }), onDidCreateFiles: () => ({ dispose() {} }), onDidDeleteFiles: () => ({ dispose() {} }), onDidRenameFiles: () => ({ dispose() {} }), onDidChangeWorkspaceFolders: () => ({ dispose() {} }) }, commands: { registerCommand: (id, fn) => { handlers[id] = fn; }, executeCommand: async () => undefined }, window: { registerWebviewViewProvider: id => views.push(id), showErrorMessage: e => errors.push(e) } };
+  const vscode = { workspace: { findFiles: async () => [], getConfiguration: () => ({ get: (key, fallback) => fallback, inspect: () => undefined }), onDidChangeConfiguration: () => ({ dispose() {} }), createFileSystemWatcher: () => ({ dispose() {}, onDidCreate: () => ({ dispose() {} }), onDidChange: () => ({ dispose() {} }), onDidDelete: () => ({ dispose() {} }) }), onDidCreateFiles: () => ({ dispose() {} }), onDidDeleteFiles: () => ({ dispose() {} }), onDidRenameFiles: () => ({ dispose() {} }), onDidChangeWorkspaceFolders: () => ({ dispose() {} }) }, commands: { registerCommand: (id, fn) => { handlers[id] = fn; }, executeCommand: async () => undefined }, window: { registerWebviewViewProvider: id => views.push(id), showErrorMessage: e => errors.push(e) } };
   class Running { async refresh() { throw new Error('adb unavailable'); } }
   const context = { extensionPath: '', subscriptions: [] };
   // UI只观察注册边界；公开配置和引擎连接交调试模块独立覆盖，不加载原生适配器。
   const debugging = { registerAndroidDebugging: (ctx, selectedPackage) => { debuggingRegistrations.push([ctx, selectedPackage]); return { async dispose() {} }; } };
-  load('extension', { './deviceExplorer': { DeviceExplorerController: class { async setContext() {} async handle() {} async dispose() {} } }, './androidBuild': { AndroidBuildController: class { constructor() { this.refreshes = 0; } async initialize() {} async handle(message) { buildActions.push(message.action); if (message.action === 'refresh') this.refreshes++; } dispose() {} currentNativeDebugMetadata() {} } }, vscode, './android-debugger/debugging': debugging, './android-debugger/jvm-debugger/adapter': { registerJvmDebugger: ctx => { jvmRegistrations.push(ctx); } }, './deviceManager': { registerDeviceManager() {} }, './runningDevices': { RunningDeviceView: Running }, './logcat': { LogcatView: class {} }, './extendedControls': {}, './gradleJavaHome': { async ensureGradleJavaHome() {}, async selectGradleJavaHome() {}, GradleJdkError: class extends Error {} } }).activate(context);
+  load('extension', { './deviceExplorer': { DeviceExplorerController: class { async setContext() {} async handle() {} async dispose() {} } }, './androidBuild': { AndroidBuildController: class { constructor() { this.refreshes = 0; } async initialize() {} async handle(message) { buildActions.push(message.action); if (message.action === 'refresh') this.refreshes++; } dispose() {} currentNativeDebugMetadata() {} currentProjectRoot() { return undefined; } } }, vscode, './android-debugger/debugging': debugging, './android-debugger/jvm-debugger/adapter': { registerJvmDebugger: ctx => { jvmRegistrations.push(ctx); } }, './deviceManager': { registerDeviceManager() {} }, './runningDevices': { RunningDeviceView: Running }, './logcat': { LogcatView: class {} }, './extendedControls': {}, './androidSdkSetting': { async selectAndroidSdkRoot() {} }, './gradleJavaHome': { async ensureGradleJavaHome() {}, async selectGradleJavaHome() {}, GradleJdkError: class extends Error {} } }).activate(context);
   assert.deepEqual(views, ['android-ide.runningDevice', 'android-ide.logcat']);
+  assert.deepEqual(pkg.contributes.debuggers.map(debuggerContribution => debuggerContribution.type), ['android-jvm', 'android-debug']);
+  for (const command of pkg.contributes.commands) assert.ok(!command.command.startsWith('android-tools.'), command.command);
+  assert.ok(Object.keys(handlers).every(command => !command.startsWith('android-tools.')));
   assert.equal(debuggingRegistrations.length, 1);
   assert.equal(debuggingRegistrations[0][0], context);
   assert.equal(typeof debuggingRegistrations[0][1], 'function');

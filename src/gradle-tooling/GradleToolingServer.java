@@ -235,8 +235,8 @@ public final class GradleToolingServer {
     }
 
     /// 功能：复用 canonical root 连接，在同一次模型请求中取得通用任务、应用/库变体及独立完整变体任务，结束后删除临时脚本。
-    /// 输入：含 Wrapper 的项目目录、本次取消源及用于启动此服务的 JDK。
-    /// 输出：用同一 JDK 请求模型，返回四字段成功协议或异常协议；原始异常及清理错误写入日志。
+    /// 输入：含 Wrapper 的项目目录、本次取消源及用于启动此服务的 JDK/项目 SDK 环境。
+    /// 输出：用同一 JDK 与显式进程环境请求模型，返回四字段成功协议或异常协议；原始异常及清理错误写入日志。
     /// 验证：tests/gradle-tooling.test.js 的真实模型刷新、buildSrc 隔离、取消、失败恢复及 Android 工程入口。
     private void query(String root, CancellationTokenSource source) {
         String response;
@@ -257,6 +257,7 @@ public final class GradleToolingServer {
                 try {
                     model = connection.action(new QueryAction())
                             .setJavaHome(new File(System.getProperty("java.home")))
+                            .setEnvironmentVariables(System.getenv())
                             .withArguments("--init-script", script.toString())
                             .withCancellationToken(source.token())
                             .setStandardOutput(captured).setStandardError(System.err).run();
