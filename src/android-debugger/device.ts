@@ -40,10 +40,14 @@ function component(packageName: string, activity: string): string {
 }
 
 // 功能：以参数数组调用ADB并保留退出错误；输入参数与可选信号；输出标准输出；验证：模拟设备命令用例。
-function adb(args: string[], signal?: AbortSignal): Promise<string> {
+/** 功能：使用指定项目根解析 ADB 客户端并执行参数数组。
+ * 输入：ADB 参数、取消信号和可选项目根；输出标准输出，非零退出直接传播。
+ * 验证：android-device.test.js 的项目 SDK 路径和错误传播用例。
+ */
+function adb(args: string[], signal?: AbortSignal, projectRoot?: string): Promise<string> {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
-    execFile(adbPath(), args, { encoding: 'utf8', signal }, (error, stdout, stderr) => {
+    execFile(adbPath(projectRoot), args, { encoding: 'utf8', signal }, (error, stdout, stderr) => {
       if (signal?.aborted) { reject(abortError(signal)); }
       else if (error) { reject(new Error(String(stderr || stdout || error.message).trim(), { cause: error })); }
       else { resolve(String(stdout)); }
@@ -103,12 +107,16 @@ function watch(serial: string, signal?: AbortSignal) {
 
 // 功能：提供简单Debug和Attach设备操作；输入设备身份；输出不依赖会话协调器的设备API；验证：七项模拟设备测试。
 export class DebugDevice {
+  private readonly adbPath: string;
+
   // 功能：保存安全设备身份；输入串号及可选项目根；输出设备对象；验证：模拟设备注入用例。
   constructor(readonly serial: string, readonly projectRoot?: string) {
+    this.adbPath = adbPath(projectRoot);
     if (!serial || /[\s\x00-\x1f\x7f]/.test(serial) || serial.startsWith('-')) { throw new Error('非法设备串号'); }
   }
 
   // 功能：读取全部连接状态并准确传播取消；输入可选信号；输出串号和状态；验证：模拟设备枚举及取消用例。
+  // 设备枚举使用当前 ADB server；项目级可执行文件用于本会话的命令调用，避免把 SDK 路径误当成设备串号。
   static async devices(signal?: AbortSignal): Promise<{ serial: string; state: string }[]> {
     signal?.throwIfAborted();
     let text: string;
@@ -157,7 +165,7 @@ export class DebugDevice {
     signal.throwIfAborted();
     await this.shell('am force-stop ' + packageName, signal);
     if (apkPath !== undefined) {
-      const output = await adb(['-s', this.serial, 'install', '-r', apkPath], signal);
+      const output = await adb(['-s', this.serial, 'install', '-r', apkPath], signal, this.projectRoot);
       if (!/^Success\s*$/m.test(output) || /\b(?:Failure|Error|Exception)\b/i.test(output)) { throw new Error('安装失败: ' + output.trim()); }
     }
     if (target === undefined) {
@@ -200,13 +208,13 @@ export class DebugDevice {
   async forward(pid: number, signal: AbortSignal): Promise<{ port: number; close(): Promise<void> }> {
     checkPid(pid); signal.throwIfAborted();
     // 分配不杀子进程，确保取消竞态仍能取得端口；未知结果绝不批量删除。
-    const output = (await adb(['-s', this.serial, 'forward', 'tcp:0', 'jdwp:' + pid])).trim();
+    const output = (await adb(['-s', this.serial, 'forward', 'tcp:0', 'jdwp:' + pid], undefined, this.projectRoot)).trim();
     if (!/^\d+$/.test(output) || Number(output) < 1 || Number(output) > 65535) { throw new Error('非法ADB转发端口: ' + output); }
     const port = Number(output);
     let closing: Promise<void> | undefined;
     const lease = { port,
       // 功能：幂等移除唯一自有端口；输入租约；输出删除完成；验证：模拟设备转发清理用例。
-      close: () => closing ??= adb(['-s', this.serial, 'forward', '--remove', 'tcp:' + port]).then(() => undefined),
+      close: () => closing ??= adb(['-s', this.serial, 'forward', '--remove', 'tcp:' + port], undefined, this.projectRoot).then(() => undefined),
     };
     if (signal.aborted) { return failed(abortError(signal), lease); }
     return lease;

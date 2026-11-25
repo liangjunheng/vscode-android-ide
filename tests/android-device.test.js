@@ -141,7 +141,7 @@ function fixture(options = {}) {
     const localRequire = id => {
       if (id === 'node:net' || id === 'net') { return net; }
       if (id === 'node:child_process' || id === 'child_process') { return { execFile }; }
-      if (/^(?:\.\/|\.\.\/)sdk$/.test(id)) { return { adbPath: () => 'mock-adb' }; }
+      if (/^(?:\.\/|\.\.\/)sdk$/.test(id)) { return { adbPath: projectRoot => { calls.push({ kind: 'adbPath', projectRoot }); return projectRoot ? path.join(projectRoot, 'platform-tools', 'adb') : 'mock-adb'; } }; }
       if (id === '../adbSmartSocket') {
         const actual = load(path.join(root, 'src', 'adbSmartSocket.ts'));
         return { ...actual, AdbSmartSocket: MockAdbSmartSocket };
@@ -161,8 +161,18 @@ function fixture(options = {}) {
   }
   const { DebugDevice } = load(path.join(root, 'src', 'android-debugger', 'device.ts'));
   return { DebugDevice, device: new DebugDevice('serial-1'), calls, trackers, sockets, lifecycle,
+    projectDevice: new DebugDevice('serial-1', path.resolve('/project-sdk')),
     tracked, connected, handshake, removed, closed: () => trackerClosed };
 }
+
+// 功能：项目 DebugDevice 使用项目根解析 ADB；输入项目根和安装/forward边界；输出确切adbPath且不改全局环境；验证：此测试入口。
+test('项目 DebugDevice 使用项目根解析 ADB', async () => {
+  const f = fixture();
+  await f.projectDevice.forward(42, new AbortController().signal);
+  const paths = f.calls.filter(call => call.kind === 'adbPath').map(call => call.projectRoot);
+  assert.ok(paths.includes(path.resolve('/project-sdk')));
+  assert.ok(!paths.includes(undefined));
+});
 
 // 功能：验证枚举协议和取消原因；输入设备行及边界错误；输出严格列表或原错误；验证：此测试入口。
 test('设备枚举保留全部状态并拒绝畸形输出，取消不被包装', async () => {

@@ -12,8 +12,8 @@ export function getDeviceAdb(device: Device, toolchain: NativeToolchain): ADB {
 }
 
 /** 功能：读取显式 APK 的真实包名；输入 APK 路径；输出包名，解析错误直接传播，不要求无关的 NDK。 */
-export async function getPackageNameFromApk(apkPath: string): Promise<string> {
-  const backend = new ADB({ executable: { path: adbPath(), defaultArgs: [] } });
+export async function getPackageNameFromApk(apkPath: string, projectRoot?: string): Promise<string> {
+  const backend = new ADB({ executable: { path: adbPath(projectRoot), defaultArgs: [] } });
   const info = await backend.getApkInfo(apkPath);
   if (!('name' in info) || typeof info.name !== 'string') throw new Error('APK package name is missing: ' + apkPath);
   return info.name;
