@@ -95,7 +95,7 @@ export async function ensureGradleJavaHome(reportMissing: (error: GradleJdkError
 /**
  * 功能：打开 Gradle JDK 选择器，供用户查看或更改本扩展的设置。
  * 输入：当前项目根；未明确时先选择唯一工作区。
- * 输出：当前路径为首项并标记；确认后保存本机 JSON，取消不写入。
+ * 输出：手动输入在首项，当前路径带靶子图标；确认有效路径后保存本机 JSON 并作为当前路径，取消不写入。
  * 验证：node --test tests/gradle-java-home.test.js tests/mirror-configuration.test.js；隔离 VS Code 菜单用例。
  */
 export async function selectGradleJavaHome(projectRoot?: string): Promise<void> {
@@ -131,15 +131,15 @@ function effectiveJavaHome(projectRoot?: string): JavaHomeSelection | undefined 
 
 /**
  * 功能：从 .jdks 一级子目录和手动输入项中选择 Gradle JDK。
- * 输入：JDK 根目录，目录不存在时按无自动候选处理，其他读取错误继续抛出。
- * 输出：当前路径在首位，description 标记当前使用、detail 标明来源；返回用户选择的 JDK 目录，取消或输入空值时返回 undefined。
- * 验证：node --test tests/gradle-java-home.test.js 的当前路径首项、候选排序、macOS bundle、手动输入和取消场景。
+ * 输入：JDK 根目录和可选当前 JDK；目录不存在时按无自动候选处理，其他读取错误继续抛出。
+ * 输出：手动输入在首项，当前路径紧随其后，带靶子图标、当前描述和来源详情；列表或输入框失焦时按 VS Code 的 closeOnFocusLost 设置关闭，输入空值时返回 undefined。
+ * 验证：node --test tests/gradle-java-home.test.js 的手动输入置顶、当前标记、候选排序、失焦配置和取消场景。
  */
 async function pickJavaHome(jdksDirectory: string, current?: JavaHomeSelection): Promise<string | undefined> {
-  const candidates: JdkPickItem[] = [];
+  const candidates: JdkPickItem[] = [{ label: 'Enter a JDK path manually', description: 'Enter the local JDK home directory' }];
   if (typeof current?.home === 'string') {
     candidates.push({
-      label: current.home,
+      label: `$(target) ${current.home}`,
       description: 'Current active path',
       detail: current.source === 'JAVA_HOME' ? 'Source: JAVA_HOME' : 'Source: .vscode/android-ide.local.json · gradleJavaHome',
       javaHome: current.home,
@@ -157,15 +157,14 @@ async function pickJavaHome(jdksDirectory: string, current?: JavaHomeSelection):
     }
   }
 
-  candidates.push({ label: 'Enter a JDK path manually', description: 'Enter the local JDK home directory' });
-  const picked = await vscode.window.showQuickPick(candidates, { title: 'Select the JDK for Gradle', placeHolder: 'Select a JDK from ~/.jdks or enter a path manually' });
+  const picked = await vscode.window.showQuickPick(candidates, { title: 'Select the JDK for Gradle', placeHolder: 'Select a JDK from ~/.jdks or enter a path manually', ignoreFocusOut: false });
   if (!picked) {
     return undefined;
   }
   if (picked.javaHome) {
     return picked.javaHome;
   }
-  const input = await vscode.window.showInputBox({ title: 'Enter a JDK path', prompt: 'Enter the JDK home directory path', placeHolder: 'For example, C:\\Program Files\\Java\\jdk-17', ignoreFocusOut: true });
+  const input = await vscode.window.showInputBox({ title: 'Enter a JDK path', prompt: 'Enter the JDK home directory path', placeHolder: 'For example, C:\\Program Files\\Java\\jdk-17', ignoreFocusOut: false });
   const trimmed = input?.trim();
   return trimmed || undefined;
 }

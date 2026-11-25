@@ -22,9 +22,10 @@ function validateSdk(value: string): string {
 
 /**
  * 功能：展示所有可用来源的 SDK 候选及当前路径，确认后保存项目 sdkPath。
- * 输入：可选面板项目根；输出当前项在首位，description 标记当前使用、detail 列出来源，重复路径合并；自动发现、取消不写配置。
+ * 输入：可选面板项目根；按既有优先级找出项目当前使用的 SDK。
+ * 输出：手动输入在首项，当前项紧随其后并带靶子图标、当前描述和来源详情；确认有效路径后保存为当前项，列表或输入框失焦时按 VS Code 的 closeOnFocusLost 设置关闭，取消不写配置。
  * 来源：项目 JSON、ANDROID_HOME、ANDROID_SDK_ROOT、系统标准目录；另列项目 sdk.dir 供显式选择，不改变通用自动发现顺序。
- * 验证：tests/android-sdk-setting.test.js 的来源全集、当前标记、去重、浏览/输入、取消、无效目录与项目隔离。
+ * 验证：node --test tests/android-sdk-setting.test.js 的来源、去重、当前标记、浏览/输入、失焦配置、取消与无效路径场景。
  */
 export async function selectAndroidSdkRoot(projectRoot?: string): Promise<void> {
   const root = await selectProjectLocalRoot(projectRoot);
@@ -58,18 +59,19 @@ export async function selectAndroidSdkRoot(projectRoot?: string): Promise<void> 
   const current = local.sdkPath ? all[0] : all.find(item => item.automatic);
   const ordered = current ? [current, ...all.filter(item => item !== current)] : all;
   const items: SdkItem[] = ordered.map(item => ({
-    label: item.value,
+    label: item === current ? `$(target) ${item.value}` : item.value,
     ...(item === current
       ? { description: 'Current active path', detail: 'Source: ' + item.sources.join(' · ') }
       : { description: item.sources.join(' · ') }),
     sdkPath: item.value,
   }));
-  items.push({ label: 'Browse for an Android SDK folder', action: 'browse' }, { label: 'Enter an Android SDK path manually', action: 'input' });
-  const picked = await vscode.window.showQuickPick(items, { title: 'Select the Android SDK', placeHolder: 'Current SDK and detected sources; confirm a path to save it for this project', ignoreFocusOut: true });
+  items.unshift({ label: 'Enter an Android SDK path manually', action: 'input' });
+  items.push({ label: 'Browse for an Android SDK folder', action: 'browse' });
+  const picked = await vscode.window.showQuickPick(items, { title: 'Select the Android SDK', placeHolder: 'Current SDK and detected sources; confirm a path to save it for this project', ignoreFocusOut: false });
   if (!picked) return;
   let selected = picked.sdkPath;
   if (picked.action === 'browse') selected = (await vscode.window.showOpenDialog({ title: 'Select the Android SDK directory', canSelectFiles: false, canSelectFolders: true, canSelectMany: false, defaultUri: current ? vscode.Uri.file(current.value) : undefined }))?.[0]?.fsPath;
-  if (picked.action === 'input') selected = (await vscode.window.showInputBox({ title: 'Enter an Android SDK path', value: current?.value, prompt: 'Enter the Android SDK directory containing platform-tools', ignoreFocusOut: true }))?.trim();
+  if (picked.action === 'input') selected = (await vscode.window.showInputBox({ title: 'Enter an Android SDK path', value: current?.value, prompt: 'Enter the Android SDK directory containing platform-tools', ignoreFocusOut: false }))?.trim();
   if (!selected) return;
   await saveProjectLocalPath(root, 'sdkPath', validateSdk(selected));
 }
