@@ -2,7 +2,7 @@
  * 功能点：Android 真实调试会话的配置转换、tracker 就绪与资源所有权单元测试。
  * 受影响对象：debugging.ts、device.ts 的设备边界、index.ts、autoConfig.ts、startup.ts 和 NativeConnection 边界。
  * 复现路径：Node>=22、已安装 esbuild；内存加载当前生产模块，注册真实 provider/tracker，手动发送宿主会话事件及 DAP 观测。
- * 测试范围：六模式、Launch/Attach、initialize/attach/configurationDone/continued、取消和迟到资源、root/child termination、destroy/detach、幂等停止、外部端口、别名与非法输入、改写重入、公开启动完成时机；不覆盖设备协议或真实引擎实现。
+ * 测试范围：canonical 配置与字符串 target、两种根 provider/只读 LLDB tracker、六模式、JVM 根/Native 子、并行准备门闩、真实双端就绪、暂停与 stopOnEntry、失败取消、重复断开、迟到资源及并行停止后的退出屏障。
  * 执行入口：node --test tests/android-debugging.test.js；完整回归使用npm test，不连接设备。
  * 预期结果：所有业务流程执行真实函数，仅替换 DebugDevice、NativeConnection、APK 元数据查询和 vscode 宿主边界，无 DAP 代理。
  * 判据：逐项严格断言配置、事件时序、资源账本和 termination 等待；当前缺陷保持失败，不使用 skip、todo 或放宽断言。
@@ -13,6 +13,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { Module } = require('node:module');
 const { transformSync } = require('esbuild');
+const { bounded } = require('./fixture/android-public.cjs');
 
 const root = path.resolve(__dirname, '..');
 const sourceRoot = path.join(root, 'src', 'android-debugger');
@@ -88,12 +89,14 @@ function fixture(t) {
   const vscode = {
     DebugConfigurationProviderTriggerKind: { Dynamic: 2 },
     workspace: { isTrusted: true, getConfiguration: () => ({ get: (_key, fallback) => fallback }) },
-    commands: { registerCommand: () => ({ dispose() {} }), executeCommand: async (...args) => { record('command', ...args); } },
+    commands: { registerCommand: (...args) => { record('command.register', ...args); return { dispose() {} }; }, executeCommand: async (...args) => { record('command', ...args); } },
     window: {
       showQuickPick: async (...args) => { record('pick', ...args); return hooks.pick ? hooks.pick(...args) : args[0][0]; },
+      createOutputChannel: (name, settings) => { assert.equal(name, 'Android Attach'); assert.equal(settings.log, true); return { appendLine: line => { record('output', name, line); if (hooks.output) hooks.output(line); }, warn: line => { record('output.warn', name, line); if (hooks.outputWarn) hooks.outputWarn(line); }, show: () => { record('output.show'); if (hooks.outputShow) hooks.outputShow(); }, dispose() {} }; },
       showErrorMessage: async value => { errors.push(value); },
     },
     debug: {
+      activeDebugConsole: { appendLine: line => { record('console.output', line); } },
       onDidStartDebugSession: started.event,
       onDidTerminateDebugSession: terminated.event,
       registerDebugConfigurationProvider(type, provider, trigger) {
@@ -120,7 +123,13 @@ function fixture(t) {
       if (id === 'vscode') return vscode;
       if (id === './device') return { DebugDevice };
       if (id === './native-debugger/adapter') return {
-        prepareNativeConnection: async (...args) => { record('native.prepare', ...args); return hooks.native ? hooks.native(...args) : native; },
+        prepareNativeConnection: async (...args) => {
+          record('native.prepare', ...args);
+          assert.equal(args.length, 6); assert.equal(typeof args[5], 'function');
+          if (hooks.native) return hooks.native(...args);
+          native.config.stopOnEntry = args[0].native?.stopOnEntry ?? args[0].stopOnEntry ?? false;
+          return native;
+        },
       };
       if (id === './native-debugger/upstream/src/android') return {
         getPackageNameFromApk: async (...args) => { record('apk.package', ...args); return packageName; },
@@ -149,7 +158,7 @@ function fixture(t) {
   /** 功能：构造宿主实际会话并取得真实 tracker；输入引擎配置和父会话；输出会话与 tracker。 */
   function session(config, parentSession) {
     const value = { id: 'session-' + ++sequence, type: config.type, name: config.name, configuration: config, parentSession, workspaceFolder: folder,
-      async customRequest(command, args) { assert.equal(command, 'disconnect'); assert.equal(args.terminateDebuggee, false); return vscode.debug.stopDebugging(this); } };
+      async customRequest() { assert.fail('必须通过 stopDebugging 精确停止会话，禁止 customRequest'); } };
     const tracker = trackers.get(config.type)?.createDebugAdapterTracker(value);
     sessions.add(value);
     started.fire(value);
@@ -158,7 +167,7 @@ function fixture(t) {
   t.after(async () => {
     state.autoTerminate = true;
     for (const value of [...sessions]) end(value);
-    await owner.dispose();
+    await bounded(owner.dispose(), '独占调试夹具清理');
     for (const subscription of context.subscriptions) if (subscription !== owner) await subscription.dispose();
   });
   return {
@@ -191,17 +200,199 @@ function ready(tracker, continued = false) {
 }
 
 /** 功能：声明隔离场景；输入中文名称与步骤；输出带超时诊断的独立真实业务测试。 */
-function scenario(name, body) { test(name, { timeout: 3000 }, async t => body(fixture(t), t)); }
+function scenario(name, body) { test(name, { timeout: 5000 }, async t => bounded(Promise.resolve().then(() => body(fixture(t), t)), name, 4000)); }
 
+scenario('Attach 输出标记双端就绪与调试器原始输出', async h => {
+  const parent = h.session(await h.resolve(config('dual', 'attach')));
+  assert.equal(parent.session.type, 'android-jvm');
+  parent.tracker.onDidSendMessage({ type: 'event', event: 'output', body: { output: 'jvm diagnostic\n' } });
+  ready(parent.tracker);
+  await flush();
+  assert.ok(h.entries('output').some(value => value.args[1].includes('[JVM] ========== 附加成功')));
+  assert.ok(!h.entries('output').some(value => value.args[1].includes('Dual 成功')));
+  const child = h.session(h.entries('session.start')[0].args[1], parent.session);
+  assert.equal(child.session.type, 'lldb');
+  child.tracker.onDidSendMessage({ type: 'event', event: 'output', body: { output: 'native diagnostic\n' } });
+  ready(child.tracker);
+  assert.ok(h.entries('output').some(value => value.args[1].includes('[Native] native diagnostic')));
+  assert.ok(h.entries('output').some(value => value.args[1].includes('[JVM] jvm diagnostic')));
+  assert.ok(h.entries('output').some(value => value.args[1].includes('[Native] ========== 附加成功')));
+  assert.equal(h.entries('output').filter(value => value.args[1].includes('Dual 成功')).length, 1);
+});
+
+scenario('Attach 输出标记 Native 子会话失败且不标记 Dual 成功', async h => {
+  const parent = h.session(await h.resolve(config('dual', 'attach')));
+  ready(parent.tracker, true);
+  await flush();
+  const child = h.session(h.entries('session.start')[0].args[1], parent.session);
+  response(child.tracker, 'attach', { success: false, message: '模拟连接失败' });
+  await flush();
+  assert.ok(h.entries('output').some(value => value.args[1].includes('[Native] attach：========== 失败 ==========')));
+  assert.ok(!h.entries('output').some(value => value.args[1].includes('Dual 成功')));
+});
+
+scenario('Attach 取消输出明确标记且不标记成功', async h => {
+  const gate = deferred();
+  h.hooks.clients = () => gate.promise;
+  const pending = h.resolve(config('native', 'attach'));
+  await flush();
+  h.cancel();
+  gate.resolve([{ pid, packageName }]);
+  await assert.rejects(pending, /cancelled/i);
+  assert.ok(h.entries('output').some(value => value.args[1].includes('已取消')));
+  assert.ok(!h.entries('output').some(value => value.args[1].includes('附加成功')));
+});
+
+scenario('Native 单侧成功输出来源和运行编号', async h => {
+  const parent = h.session(await h.resolve(config('native', 'attach')));
+  ready(parent.tracker);
+  await flush();
+  const lines = h.entries('output').map(value => value.args[1]);
+  assert.ok(lines.some(line => line.includes('[Native] ========== 附加成功')));
+  assert.ok(lines.some(line => /\[运行 \d+\]/.test(line)));
+});
+
+/** 功能：验证日志的多行身份及常见凭据过滤；输入 DAP 输出而非变量响应；输出逐行带身份且不泄露凭据；验证：本场景。 */
+scenario('Attach 多行诊断逐行关联且不打印变量协议', async h => {
+  const parent = h.session(await h.resolve(config('native', 'attach')));
+  const from = h.entries('output').length;
+  parent.tracker.onDidSendMessage({ type: 'event', event: 'output', body: { output: '第一行\npassword=private-value\ntoken=private-token\n{"password":"json-private"}\nAuthorization: Bearer bearer-private\nhttps://user:pass@host.test\n最后一行\n' } });
+  parent.tracker.onDidSendMessage({ type: 'response', command: 'variables', success: true, body: { variables: [{ name: 'secret', value: 'variable-value' }] } });
+  const lines = h.entries('output').slice(from).map(value => value.args[1]);
+  assert.equal(lines.length, 7);
+  assert.ok(lines.every(line => /\[运行 \d+\].*\[Native\]/.test(line)));
+  assert.ok(lines.some(line => line.includes('第一行')) && lines.some(line => line.includes('最后一行')));
+  assert.ok(!lines.join('\n').includes('private-value'));
+  assert.ok(!lines.join('\n').includes('private-token'));
+  for (const secret of ['json-private', 'bearer-private', 'user:pass@']) assert.ok(!lines.join('\n').includes(secret));
+  const sensitive = [
+    'Authorization: Basic basic-private',
+    JSON.stringify({ password: 'prefix"escaped-private-suffix' }),
+    JSON.stringify({ token: 'slash\\private-token-suffix' }),
+  ];
+  const secretFrom = h.entries('output').length;
+  for (const output of sensitive) parent.tracker.onDidSendMessage({ type: 'event', event: 'output', body: { output } });
+  const secretLines = h.entries('output').slice(secretFrom).map(value => value.args[1]).join('\n');
+  for (const value of ['basic-private', 'escaped-private-suffix', 'private-token-suffix']) assert.ok(!secretLines.includes(value));
+  assert.ok(!lines.join('\n').includes('variable-value'));
+});
+
+/** 功能：验证取消设备/进程选择均有结果；输入选择取消；输出已取消，不创建调试资源；验证：本场景。 */
+for (const choice of ['device', 'process']) scenario('Attach ' + choice + ' 选择取消输出结果', async h => {
+  h.hooks.pick = async () => undefined;
+  if (choice === 'process') h.hooks.clients = async () => [{ pid, packageName }, { pid: pid + 1, packageName }];
+  const input = choice === 'device' ? config('native', 'attach', { serial: undefined, target: 'select' }) : config('native', 'attach', { pid: undefined });
+  assert.equal(await h.resolve(input), undefined);
+  assert.ok(h.entries('output').some(value => value.args[1].includes('已取消')));
+  assert.equal(h.count('native.prepare'), 0);
+  assert.equal(h.count('forward'), 0);
+});
+
+/** 功能：验证配置错误也实时输出；输入非法 PID；输出失败原因和运行身份，无设备调用；验证：本场景。 */
+scenario('Attach 早期配置失败输出身份和原因', async h => {
+  await assert.rejects(h.resolve(config('native', 'attach', { pid: -1 })), /process id/);
+  const lines = h.entries('output').map(value => value.args[1]);
+  assert.ok(lines.some(line => /\[运行 \d+\].*准备失败.*process id/.test(line)));
+  assert.equal(h.count('devices'), 0);
+});
+
+/** 功能：验证适配器错误及清理失败来源；输入 JVM 适配器错误和独占资源关闭失败；输出归属与完整清理原因；验证：本场景。 */
+scenario('Attach JVM 适配器失败和资源清理错误保留完整原因', async h => {
+  h.hooks.forward = async () => ({ port: 45001, async close() { throw new Error('测试转发关闭失败'); } });
+  const parent = h.session(await h.resolve(config('java', 'attach')));
+  parent.tracker.onError(new Error('测试 JVM 传输失败'));
+  await flush(); await flush();
+  const lines = h.entries('output').map(value => value.args[1]);
+  assert.ok(lines.some(line => line.includes('[JVM]') && line.includes('适配器失败') && line.includes('测试 JVM 传输失败')));
+  assert.ok(lines.some(line => line.includes('清理失败') && line.includes('测试转发关闭失败')));
+  assert.ok(!lines.some(line => line.includes('附加成功')));
+  await h.owner.dispose();
+});
+
+/** 功能：验证 descriptor 诊断只归属当前真实会话；输入双端会话和异步准备消息；输出同一运行的分引擎日志；验证：本场景。 */
+scenario('Attach 接收所属 JVM descriptor 的准备诊断', async h => {
+  const parent = h.session(await h.resolve(config('dual', 'attach')));
+  ready(parent.tracker, true); await flush();
+  const child = h.session(h.entries('session.start')[0].args[1], parent.session);
+  h.owner.diagnostic(parent.session, '正在检查 Java');
+  h.owner.diagnostic(child.session, '正在检查 Native');
+  h.owner.diagnostic({ ...child.session, configuration: { name: '无关配置', serial: 'other' } }, '不可输出的无关消息');
+  const lines = h.entries('output').map(value => value.args[1]);
+  assert.ok(lines.some(line => line.includes('[JVM]') && line.includes('正在检查 Java')));
+  assert.ok(lines.some(line => line.includes('[Native]') && line.includes('正在检查 Native')));
+  assert.ok(!lines.some(line => line.includes('不可输出的无关消息')));
+});
+
+/** 功能：验证主动断开后输送的适配器读错误不被标成连接失败；输入真实 disconnect 请求及迟到 onError；输出 W 诊断且继续回收；验证：本场景。 */
+scenario('Attach 正常断开后的 read error 保留为退出警告而非失败', async h => {
+  const parent = h.session(await h.resolve(config('java', 'attach')));
+  ready(parent.tracker); await flush();
+  parent.tracker.onWillReceiveMessage({ type: 'request', command: 'disconnect', arguments: { terminateDebuggee: false } });
+  parent.tracker.onError(new Error('read error'));
+  h.end(parent.session); await h.owner.dispose();
+  const lines = h.entries('output').map(value => value.args[1]);
+  assert.ok(lines.some(line => line.includes('[WARN] 断开过程诊断') && line.includes('read error')));
+  assert.ok(lines.some(line => line.includes('资源回收完成')));
+  assert.ok(!lines.some(line => line.includes('调试失败')));
+  assert.deepEqual(h.errors, []);
+});
+
+scenario('Attach Dual JDWP 在途取消只输出取消', async h => {
+  const source = new AbortController();
+  const input = config('dual', 'attach');
+  const unregister = h.startup.registerDebugStartup(input, source.signal);
+  const gate = deferred();
+  h.hooks.forward = () => gate.promise;
+  const pending = h.resolve(input);
+  await flush();
+  source.abort(new Error('用户取消 JDWP 转发'));
+  gate.resolve(h.lease('cancelled.forward', { port: 45001 }));
+  await assert.rejects(pending, /用户取消 JDWP 转发|Android debugging ended/);
+  await h.owner.dispose(); unregister();
+  const lines = h.entries('output').map(value => value.args[1]);
+  assert.ok(lines.some(line => line.includes('已取消')));
+  assert.ok(!lines.some(line => line.includes('启动失败')));
+  assert.ok(!lines.some(line => line.includes('Dual 成功')));
+  assert.equal(h.count('cancelled.forward.close'), 1);
+  assert.equal(h.count('native.close'), 1);
+  assert.equal(h.count('app.stop'), 0);
+});
+
+/** 功能：复现退出和关闭日志抛错；输入受控输出通道及真实 tracker 事件；输出状态推进、W 诊断与精确资源回收；验证：本场景。 */
+scenario('Attach Output 异常不阻断适配器退出和资源释放', async h => {
+  const failure = new Error('模拟 Output 写入失败');
+  h.hooks.outputShow = () => { throw failure; };
+  const parent = h.session(await h.resolve(config('dual', 'attach')));
+  ready(parent.tracker, true); await flush();
+  const child = h.session(h.entries('session.start')[0].args[1], parent.session);
+  ready(child.tracker); await flush();
+  h.hooks.output = () => { throw failure; };
+  parent.tracker.onExit(0);
+  await flush(); await h.owner.dispose();
+  assert.deepEqual(h.entries('session.stop').map(value => value.args[0].id), [child.session.id]);
+  assert.equal(h.count('native.close'), 1);
+  assert.equal(h.count('java.forward.close'), 1);
+  assert.equal(h.count('app.stop'), 0);
+  assert.ok(h.warnings.some(args => String(args[0]).startsWith('W:') && args[1] === failure));
+});
+
+/** 功能：核对真实注册表与六模式模板副本；输入夹具注册结果；输出仅两个根 provider、只读 tracker 且无旧命令；验证：本场景逐项比对注册次序与模板独立性。 */
 scenario('注册真实最终 provider/tracker，不注册 DAP 代理，模板独立且包含六模式', async h => {
-  assert.deepEqual([...h.providers.keys()], ['android-debug', 'android-tools', 'android-jvm', 'lldb']);
+  assert.deepEqual([...h.providers.keys()], ['android-debug', 'android-jvm']);
   assert.deepEqual([...h.trackers.keys()], ['lldb', 'android-jvm']);
-  assert.equal(h.count('provider.register'), 5);
+  assert.equal(h.count('provider.register'), 3);
+  assert.equal(h.providers.has('lldb'), false);
+  assert.deepEqual(h.entries('provider.register').map(value => value.args), [
+    ['android-debug', undefined], ['android-jvm', undefined], ['android-debug', h.vscode.DebugConfigurationProviderTriggerKind.Dynamic],
+  ]);
+  assert.equal(h.count('command.register'), 0);
   const provider = h.providers.get('android-debug');
   const first = provider.provideDebugConfigurations(), second = provider.provideDebugConfigurations();
   assert.deepEqual(first.map(value => value.mode + '/' + value.request), ['native/launch', 'native/attach', 'java/launch', 'java/attach', 'dual/launch', 'dual/attach']);
-  first[0].native.abi = 'changed';
-  assert.equal(second[0].native.abi, 'auto');
+  assert.ok(first.every(value => value.type === 'android-debug'));
+  first[0].native.symbolSearchPaths.push('changed');
+  assert.deepEqual(second[0].native.symbolSearchPaths, []);
+  assert.equal(second[0].native.abi, undefined);
   const input = config();
   assert.deepEqual(provider.resolveDebugConfiguration(h.folder, input), input);
   assert.notEqual(provider.resolveDebugConfiguration(h.folder, input), input);
@@ -213,7 +404,7 @@ for (const mode of ['native', 'java', 'dual']) for (const request of ['launch', 
     const input = config(mode, request), before = structuredClone(input);
     const engine = await h.resolve(input);
     assert.deepEqual(input, before);
-    assert.equal(engine.type, mode === 'java' ? 'android-jvm' : 'lldb');
+    assert.equal(engine.type, mode === 'native' ? 'lldb' : 'android-jvm');
     assert.equal(engine.request, 'attach');
     assert.equal(engine.pid, pid);
     assert.equal(engine.serial, serial);
@@ -221,14 +412,18 @@ for (const mode of ['native', 'java', 'dual']) for (const request of ['launch', 
     assert.equal(h.count('launch'), request === 'launch' ? 1 : 0);
     assert.equal(h.count('clients'), request === 'attach' ? 1 : 0);
     assert.equal(h.count('native.prepare'), mode === 'java' ? 0 : 1);
-    assert.equal(h.count('forward'), mode === 'java' ? 1 : 0);
+    assert.equal(h.count('forward'), mode === 'native' ? 0 : 1);
+    if (mode === 'dual') assert.equal(h.count('session.start'), 0);
     if (request === 'launch') assert.deepEqual(h.entries('launch')[0].args.slice(0, 3), [packageName, undefined, undefined]);
     if (mode !== 'java') {
       const args = h.entries('native.prepare')[0].args;
       assert.equal(args[1], pid);
       assert.equal(args[2].serial, serial);
       assert.equal(args[4], h.folder);
-      assert.equal(args[5], h.context.workspaceState);
+      assert.equal(args.length, 6);
+      assert.equal(typeof args[5], 'function');
+      args[5]('测试 Native 阶段诊断');
+      assert.ok(h.entries('output').some(value => value.args[1].includes('[Native] 测试 Native 阶段诊断')));
     }
     const rootSession = h.session(engine);
     ready(rootSession.tracker, mode === 'dual');
@@ -236,7 +431,8 @@ for (const mode of ['native', 'java', 'dual']) for (const request of ['launch', 
     if (mode === 'dual') {
       assert.equal(h.count('session.start'), 1);
       const childConfig = h.entries('session.start')[0].args[1];
-      assert.equal(childConfig.type, 'android-jvm');
+      assert.equal(childConfig.type, 'lldb');
+      assert.equal(childConfig.name, input.name + ' · Native');
       assert.equal(childConfig.request, 'attach');
       assert.equal(childConfig.pid, pid);
       assert.equal(h.entries('session.start')[0].args[2].parentSession, rootSession.session);
@@ -298,48 +494,56 @@ for (const resumeProcess of [false, true]) scenario('Native Attach 的 resumePro
   assert.equal(h.count('launch'), 0);
 });
 
-scenario('Dual 必须等 Native continued；子配置重入不重复准备且消息重复不重复启动', async h => {
+scenario('Dual 必须在 JVM attach 和 configurationDone 后启动 Native，continued 不阻塞交接', async h => {
   const { tracker } = h.session(await h.resolve(config('dual')));
   ready(tracker);
   await flush();
-  assert.equal(h.count('forward'), 0);
-  assert.equal(h.count('session.start'), 0);
+  assert.equal(h.count('session.start'), 1);
   event(tracker, 'continued');
-  await flush();
-  const childConfig = h.entries('session.start')[0].args[1];
-  assert.equal(await h.resolve(childConfig), childConfig);
-  event(tracker, 'continued');
-  response(tracker, 'configurationDone');
   await flush();
   assert.equal(h.count('session.start'), 1);
   assert.equal(h.count('native.prepare'), 1);
   assert.equal(h.count('forward'), 1);
   assert.equal(h.count('launch'), 1);
-  assert.equal(h.count('resume'), 0);
 });
 
-for (const phase of ['before', 'during']) scenario('Dual Native 在 JVM 连接' + phase + '停止必须可见失败', async h => {
-  const { tracker } = h.session(await h.resolve(config('dual')));
-  if (phase === 'before') { event(tracker, 'stopped'); ready(tracker); }
-  else { ready(tracker, true); await flush(); event(tracker, 'stopped'); }
+/** 功能：暂停属于引擎正常状态；输入根或子会话 stopped；输出可完成 Dual 且不发送 continue；验证：本场景。 */
+for (const phase of ['before', 'during']) scenario('Dual 在交接' + phase + '暂停保持正常状态且不自动继续', async h => {
+  const parent = h.session(await h.resolve(config('dual')));
+  if (phase === 'before') event(parent.tracker, 'stopped');
+  ready(parent.tracker);
   await flush();
-  await h.owner.dispose();
-  assert.ok(h.errors.some(value => /paused/i.test(value)));
+  const child = h.session(h.entries('session.start')[0].args[1], parent.session);
+  if (phase === 'during') event(child.tracker, 'stopped');
+  ready(child.tracker);
+  await flush();
+  assert.deepEqual(h.errors, []);
   assert.equal(h.count('resume'), 0);
-  assert.equal(h.count('app.stop'), 1);
+  assert.equal(h.count('command'), 0);
+  assert.equal(h.entries('output').filter(value => value.args[1].includes('Dual 成功')).length, 1);
+  await h.owner.dispose();
+  assert.equal(h.count('app.stop'), 0);
 });
 
-scenario('Dual stopOnEntry 在引擎准备后严格拒绝并回收 Native 所有资源', async h => {
-  h.native.config.stopOnEntry = true;
-  await assert.rejects(h.resolve(config('dual')), /requires Native to continue/);
-  assert.equal(h.count('native.close'), 1);
-  assert.equal(h.count('native.server.close'), 1);
-  assert.equal(h.count('native.forward.close'), 1);
-  assert.equal(h.count('forward'), 0);
-  assert.equal(h.count('app.stop'), 1);
+/** 功能：允许顶层和 Native 嵌套 stopOnEntry；输入真实 Dual 准备；输出传给 Native 的原选项与可完成的暂停子会话；验证：本场景。 */
+for (const extra of [{ stopOnEntry: true }, { native: { stopOnEntry: true } }]) scenario('Dual 允许 stopOnEntry：' + JSON.stringify(extra), async h => {
+  const input = config('dual', 'attach', extra);
+  const parent = h.session(await h.resolve(input));
+  assert.equal(parent.session.type, 'android-jvm');
+  assert.deepEqual(h.entries('native.prepare')[0].args[0].native, input.native);
+  assert.equal(h.entries('native.prepare')[0].args[0].stopOnEntry, input.stopOnEntry);
+  ready(parent.tracker); await flush();
+  const childConfig = h.entries('session.start')[0].args[1];
+  assert.equal(childConfig.stopOnEntry, true);
+  const child = h.session(childConfig, parent.session);
+  event(child.tracker, 'stopped'); ready(child.tracker); await flush();
+  assert.deepEqual(h.errors, []);
+  assert.equal(h.count('resume'), 0);
+  await h.owner.dispose();
+  assert.equal(h.count('app.stop'), 0);
 });
 
-for (const childState of ['start-true', 'attach-only', 'configured']) scenario('Dual JVM 完成判据：' + childState + '，退出必须区分是否真正就绪', async h => {
+for (const childState of ['start-true', 'attach-only', 'configured']) scenario('Dual Native 完成判据：' + childState + '，退出必须区分是否真正就绪', async h => {
   const input = config('dual');
   const rootSession = h.session(await h.resolve(input));
   ready(rootSession.tracker, true);
@@ -355,32 +559,32 @@ for (const childState of ['start-true', 'attach-only', 'configured']) scenario('
   await flush();
   await h.owner.dispose();
   assert.equal(h.count('app.stop'), childState === 'configured' ? 0 : 1,
-    'startDebugging=true 或仅 attach 不是 JVM 完成；未完成 Launch 必须回滚');
+    'startDebugging=true 或仅 attach 不是 Native 完成；未完成 Launch 必须回滚');
   assert.equal(h.count('java.forward.close'), 1);
   assert.equal(h.count('native.server.close'), 1);
 });
 
-for (const command of ['attach', 'configurationDone']) scenario('Dual 子 JVM ' + command + '失败触发真实失败和清理', async h => {
+for (const command of ['initialize', 'attach', 'configurationDone']) scenario('Dual 子 Native ' + command + '失败触发真实失败和清理', async h => {
   const parent = h.session(await h.resolve(config('dual')));
   ready(parent.tracker, true);
   await flush();
   const child = h.session(h.entries('session.start')[0].args[1], parent.session);
-  response(child.tracker, command, { success: false, message: '任务50 JVM 拒绝' });
+  response(child.tracker, command, { success: false, message: '任务26 Native 拒绝' });
   await flush();
   await h.owner.dispose();
-  assert.ok(h.errors.some(value => value.includes('任务50 JVM 拒绝')));
+  assert.ok(h.errors.some(value => value.includes('任务26 Native 拒绝')));
   assert.equal(h.count('app.stop'), 1);
   assert.equal(h.count('java.forward.close'), 1);
   assert.equal(h.count('native.close'), 1);
 });
 
-scenario('Dual 子 JVM start=false 必须报错而非变为就绪', async h => {
+scenario('Dual 子 Native start=false 必须报错而非变为就绪', async h => {
   h.hooks.start = async () => false;
   const { tracker } = h.session(await h.resolve(config('dual')));
   ready(tracker, true);
   await flush();
   await h.owner.dispose();
-  assert.ok(h.errors.some(value => /JVM debugger did not attach/.test(value)));
+  assert.ok(h.errors.some(value => /Native debugger did not attach/.test(value)));
   assert.equal(h.count('app.stop'), 1);
 });
 
@@ -576,6 +780,7 @@ scenario('Dual 两个真实会话都 termination 后才能完成 dispose，stop 
   const closing = h.owner.dispose(), status = observe(closing);
   await flush();
   assert.equal(status.settled, false);
+  assert.deepEqual(h.entries('session.stop').map(value => value.args[0]), [child.session, parent.session], '根子 stop 必须并行发出，不能等子 termination 后才停止根');
   assert.equal(h.count('native.close'), 0);
   assert.equal(h.count('java.forward.close'), 0);
   assert.ok(h.entries('session.stop').some(value => value.args[0] === child.session));
@@ -612,17 +817,45 @@ scenario('仅配置 JVM port 而无外部任务仍由本次运行分配并拥有
   assert.equal(h.count('java.forward.close'), 1);
 });
 
-for (const kind of ['native', 'java', 'external-java']) scenario('最终 type 改写重入 ' + kind + ' 必须原样返回且不重复 prepare', async h => {
-  const input = config(kind === 'native' ? 'native' : 'java', 'attach', kind === 'external-java' ? { java: { port: 5005, preLaunchTask: 'external-jdwp' } } : {});
-  const engine = await h.resolve(input), counts = h.calls.length;
-  assert.equal(await h.resolve(engine), engine);
-  assert.equal(h.calls.length, counts, '最终引擎 provider 重入不得重新枚举设备或分配资源');
+/** 功能：证明 Native 最终配置只由只读 tracker 绑定；输入已准备的 LLDB 根配置；输出真实就绪及唯一资源回收；验证：本场景，不调用不存在的 LLDB provider。 */
+scenario('Native 最终 LLDB 配置只绑定 tracker，不重复准备设备资源', async h => {
+  const engine = await h.resolve(config('native', 'attach'));
+  assert.equal(h.providers.has(engine.type), false);
+  const parent = h.session(engine);
+  assert.ok(parent.tracker);
+  ready(parent.tracker);
+  await flush();
+  assert.equal(h.count('devices'), 1);
+  assert.equal(h.count('clients'), 1);
+  assert.equal(h.count('native.prepare'), 1);
+  assert.equal(h.count('session.start'), 0);
+  assert.ok(h.entries('output').some(value => value.args[1].includes('[Native] ========== 附加成功')));
+  await h.owner.dispose();
+  assert.equal(h.count('native.close'), 1);
+  assert.equal(h.count('native.server.close'), 1);
+  assert.equal(h.count('native.forward.close'), 1);
+  assert.equal(h.count('app.stop'), 0);
 });
 
-scenario('原生非 Android LLDB 配置直接透传且不碰设备', async h => {
+for (const kind of ['java', 'external-java']) scenario('JVM 最终 provider 重入 ' + kind + ' 必须原样返回且不重复 prepare', async h => {
+  const input = config('java', 'attach', kind === 'external-java' ? { java: { port: 5005, preLaunchTask: 'external-jdwp' } } : {});
+  const engine = await h.resolve(input), counts = h.calls.length;
+  assert.equal(await h.resolve(engine), engine);
+  assert.equal(h.calls.length, counts, 'JVM 最终 provider 重入不得重新枚举设备或分配资源');
+});
+
+/** 功能：确认外部 LLDB 不被接管；输入普通 LLDB 配置；输出无 provider、无所属 tracker 且配置不变；验证：本场景的注册、输入和资源断言。 */
+scenario('外部 LLDB 无配置 provider 且只读 tracker 不接管无关会话', async h => {
   const input = { type: 'lldb', name: '普通 LLDB', request: 'attach', pid: 10 };
-  assert.equal(await h.resolve(input), input);
+  const before = structuredClone(input), counts = h.calls.length;
+  assert.equal(h.providers.has('lldb'), false);
+  assert.ok(h.trackers.has('lldb'));
+  assert.equal(h.session(input).tracker, undefined);
+  assert.deepEqual(input, before);
+  assert.equal(h.calls.length, counts);
   assert.equal(h.count('devices'), 0);
+  assert.equal(h.count('native.prepare'), 0);
+  assert.equal(h.count('session.stop'), 0);
 });
 
 scenario('同身份原始配置再次启动必须拒绝，不能重复管理应用', async h => {
@@ -633,10 +866,11 @@ scenario('同身份原始配置再次启动必须拒绝，不能重复管理应�
   assert.equal(h.count('native.prepare'), 1);
 });
 
-scenario('配置 alias、auto 与相对路径通过真实解析，原始配置不变', async h => {
+/** 功能：解析现役字段及相对源码路径；输入 mode、packageName、串号字符串 target 和数字字符串 PID；输出原配置不变的 JVM 目标；验证：本场景的身份、路径和启动次数断言。 */
+scenario('配置 canonical mode、package、target 字符串与相对路径通过真实解析，原始配置不变', async h => {
   const input = config('java', 'attach', {
-    serial: 'auto', target: { udid: serial }, mode: undefined, androidMode: 'java',
-    packageName: undefined, androidPackageName: packageName, pid: undefined, processId: String(pid),
+    serial: 'auto', target: serial, mode: 'java',
+    packageName, pid: undefined, processId: String(pid),
     projectRoot: 'app', sourcePaths: ['src/main/java'], java: { sourcePaths: ['app/src/main/kotlin'] },
   });
   const before = structuredClone(input), engine = await h.resolve(input);
@@ -644,21 +878,34 @@ scenario('配置 alias、auto 与相对路径通过真实解析，原始配置�
   assert.equal(engine.type, 'android-jvm');
   assert.equal(engine.pid, pid);
   assert.equal(engine.processId, pid);
+  assert.equal(engine.serial, serial);
+  assert.equal(engine.packageName, packageName);
+  assert.equal(engine.android, true);
   assert.equal(engine.projectRoot, path.resolve(root, 'app'));
   assert.deepEqual(engine.sourcePaths, [path.resolve(root, 'app', 'app/src/main/kotlin')]);
   assert.equal(h.entries('device.new')[0].args[1], path.resolve(root, 'app'));
   assert.equal(h.count('launch'), 0);
 });
 
-scenario('android-tools Native 和 android-jvm 直接入口使用同一真实业务', async h => {
-  const native = await h.resolve(config('native', 'attach', { type: 'android-tools', name: 'tools' }));
-  const java = await h.resolve(config('java', 'attach', { type: 'android-jvm', android: true, name: 'jvm', port: 5005, preLaunchTask: 'external' }));
+/** 功能：覆盖两个现役根入口；输入 canonical Native 配置及 android:true 的 JVM 配置；输出同一目标和资源所有权；验证：本场景。 */
+scenario('android-debug Native 和 android-jvm 直接入口使用同一真实业务', async h => {
+  const native = await h.resolve(config('native', 'attach', { name: 'native' }));
+  const java = await h.resolve(config('java', 'attach', { type: 'android-jvm', android: true, mode: undefined, name: 'jvm', port: 5005, preLaunchTask: 'external' }));
   assert.equal(native.type, 'lldb');
   assert.equal(java.type, 'android-jvm');
+  assert.equal(java.android, true);
   assert.equal(java.port, 5005);
+  for (const engine of [native, java]) {
+    assert.equal(engine.pid, pid);
+    assert.equal(engine.serial, serial);
+    assert.equal(engine.packageName, packageName);
+  }
   assert.equal(h.count('native.prepare'), 1);
   assert.equal(h.count('forward'), 0);
   assert.equal(h.count('launch'), 0);
+  await h.owner.dispose();
+  assert.equal(h.count('native.close'), 1);
+  assert.equal(h.count('app.stop'), 0);
 });
 
 scenario('target=last-selected 复用上次在线设备而不是再次弹选', async h => {
@@ -685,7 +932,9 @@ scenario('用户取消设备选择返回 undefined，不创建运行', async h =
 
 const invalid = [
   ['非法模式', { mode: 'mixed' }, /Unsupported Android debug mode/],
-  ['tools 不支持 Dual', { type: 'android-tools', mode: 'dual' }, /Unsupported Android debug mode/],
+  ['JVM 根缺少 Android 标记', { type: 'android-jvm' }, /android-jvm requires android: true/],
+  ['target 对象不是串号字符串', { serial: undefined, target: { udid: serial } }, /target must be a serial string/],
+  ['target 数字不是串号字符串', { serial: undefined, target: 123 }, /target must be a serial string/],
   ['包名注入', { packageName: 'bad;stop' }, /valid Android packageName/],
   ['离线设备', { serial: 'offline-device' }, /not online/],
   ['非法 sourcePaths', { sourcePaths: 'bad' }, /sourcePaths must be a string array/],

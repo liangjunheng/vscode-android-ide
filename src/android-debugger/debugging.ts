@@ -196,9 +196,9 @@ class DebugRun {
         }
       },
       onDidSendMessage: message => {
-        if (this.closing) return;
         const engine = session.type === 'android-jvm' ? 'JVM' : 'Native';
         if (message.type === 'event' && message.event === 'output' && typeof message.body?.output === 'string') this.output(engine, message.body.output.replace(/\r?\n$/, ''));
+        if (this.closing) return;
         if (message.type === 'event' && ['stopped', 'continued'].includes(message.event)) this.output(engine, `事件 ${message.event}${message.body?.reason ? `：${message.body.reason}` : ''}${message.body?.description ? `；${message.body.description}` : ''}${message.body?.threadId !== undefined ? `；线程=${message.body.threadId}` : ''}`);
         if (message.type === 'response' && ['initialize', 'attach', 'launch', 'configurationDone'].includes(message.command)) this.output(engine, `${message.command}：${message.success ? '成功' : '========== 失败 =========='}${message.message ? `；${message.message}` : ''}`);
         if (message.type === 'response') {
@@ -230,11 +230,11 @@ class DebugRun {
         signal.removeEventListener('abort', abort);
         this.ended.add(session.id);
         this.exits.get(session.id)?.();
-        void this.close(this.destroy).catch(error => this.report(error));
         if (!this.ready && !this.closing && !this.disconnectRequested) {
           this.fail(new Error(`${session.type === 'android-jvm' ? 'JVM' : 'Native'} 适配器在连接完成前退出：code=${code}，signal=${exitSignal}`));
           return;
         }
+        void this.close(this.destroy).catch(error => this.report(error));
       },
     };
   }
@@ -279,7 +279,6 @@ class DebugRun {
     this.completed();
   }
 
-  /** 功能：判断配置是否为本次真实引擎；输入宿主配置；输出主连接或Dual子连接匹配。 */
   /** 功能：关闭未能交付进程的 JVM descriptor 所属运行；输入明确会话和错误；输出失败及资源清理，不等待不存在的适配器退出。 */
   startupFailed(session: vscode.DebugSession, error: unknown): void {
     this.ended.add(session.id);
@@ -290,6 +289,7 @@ class DebugRun {
   /** 功能：关联 JVM 启动诊断；输入实际会话及消息；输出只归属本次连接的日志；验证：tests/android-debugging.test.js。 */
   diagnostic(session: vscode.DebugSession, message: string): void { this.output(session.type === 'android-jvm' ? 'JVM' : 'Native', `[session=${session.id}] ${message}`); }
 
+  /** 功能：判断配置是否为本次真实引擎；输入宿主配置；输出主连接或Dual子连接匹配。 */
   matches(config: vscode.DebugConfiguration): boolean { return config.serial === this.device.serial && config.name === this.config.name; }
   /** 功能：识别本轮准备完成的 Native 子配置；输入宿主配置；输出按类型、PID、设备和 server socket 的精确归属，不重复准备；验证：tests/android-mixed-adapter.test.js。 */
   matchesChild(config: vscode.DebugConfiguration): boolean { return !!this.childConfig && config.type === 'lldb' && config.name === this.childConfig.name && config.serial === this.device.serial && config.androidLldbServerSocket === this.childConfig.androidLldbServerSocket && Number(config.pid) === this.pid; }
@@ -301,8 +301,8 @@ class DebugRun {
       this.controller.abort(this.failure ?? new Error('Android debugging ended'));
       this.rejected(this.controller.signal.reason);
     }
-    return this.closing ??= Promise.resolve().then(async () => {
     this.releaseStartup();
+    return this.closing ??= Promise.resolve().then(async () => {
       const errors: unknown[] = [];
       const stops = await Promise.allSettled([this.child, this.root].filter((session): session is vscode.DebugSession => !!session && !this.ended.has(session.id)).map(session => this.stopSession(session)));
       errors.push(...stops.filter((result): result is PromiseRejectedResult => result.status === 'rejected').map(result => result.reason));
@@ -377,9 +377,9 @@ class DebugRun {
 /** 功能：注册公开配置、只读 tracker 及共享 Attach 输出；输入上下文与项目包来源；输出可等待生命周期及精确会话诊断入口；验证：tests/android-debugging.test.js 和 tests/native-no-abi-device.test.js。 */
 export function registerAndroidDebugging(context: vscode.ExtensionContext, selectedPackage?: NativePackageResolver): vscode.Disposable & { dispose(): Promise<void>; diagnostic(session: vscode.DebugSession, message: string): void; startupFailed(session: vscode.DebugSession, error: unknown): void } {
   const runs = new Set<DebugRun>();
-  const recent: { serial?: string } = {};
   const attachOutput = vscode.window.createOutputChannel('Android Attach', { log: true });
   context.subscriptions.push(attachOutput);
+  const recent: { serial?: string } = {};
   const provider: vscode.DebugConfigurationProvider = {
     provideDebugConfigurations: () => getAndroidDebugConfigurations(),
     resolveDebugConfiguration: (_folder, input) => {
@@ -436,8 +436,8 @@ export function registerAndroidDebugging(context: vscode.ExtensionContext, selec
         }
       }
         scope.signal.throwIfAborted();
-        const devices = (await DebugDevice.devices(scope.signal)).filter(device => device.state === 'device');
         diagnostic('Android', '枚举在线设备');
+        const devices = (await DebugDevice.devices(scope.signal)).filter(device => device.state === 'device');
         scope.signal.throwIfAborted();
         let serial = config.serial ?? config.target;
         if (serial !== undefined && typeof serial !== 'string') throw new Error('Android device target must be a serial string');
@@ -470,8 +470,8 @@ export function registerAndroidDebugging(context: vscode.ExtensionContext, selec
         try { const engine = await run.prepare(); scope.signal.throwIfAborted(); run.engineConfig = engine; return engine; }
         finally { scope.signal.removeEventListener('abort', cancel); }
       } catch (error) {
-        if (run) { try { await run.close(run.launched); } catch (cleanup) { throw new AggregateError([error, cleanup], 'Android startup failed'); } }
         diagnostic('Android', `========== ${isCancelled(error, scope.signal) ? '已取消' : '准备失败'} ========== ${details(error)}`);
+        if (run) { try { await run.close(run.launched); } catch (cleanup) { throw new AggregateError([error, cleanup], 'Android startup failed'); } }
         throw error;
       } finally { subscription?.dispose(); source?.removeEventListener('abort', abort); }
     },
