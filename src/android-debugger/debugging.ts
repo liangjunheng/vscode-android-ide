@@ -449,7 +449,7 @@ export function registerAndroidDebugging(context: vscode.ExtensionContext, selec
         if (!devices.some(device => device.serial === serial)) throw new Error('Android device is not online: ' + serial);
         recent.serial = serial; config.serial = serial;
         const device = new DebugDevice(serial, config.androidProjectRoot);
-        if (config.request === 'launch' && !config.packageName) config.packageName = config.apkPath ? await getPackageNameFromApk(config.apkPath) : (() => { const metadata = selectedPackage?.(folder); return typeof metadata === 'string' ? metadata : metadata?.packageName; })();
+        if (config.request === 'launch' && !config.packageName) config.packageName = config.apkPath ? await getPackageNameFromApk(config.apkPath, config.androidProjectRoot) : (() => { const metadata = selectedPackage?.(folder); return typeof metadata === 'string' ? metadata : metadata?.packageName; })();
         if (config.request === 'attach' && (!config.pid && !config.processId || !config.packageName)) {
           const rows = await device.clients(scope.signal);
           const raw = config.pid ?? config.processId;
