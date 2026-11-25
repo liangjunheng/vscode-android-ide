@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { omitAuto } from './autoConfig';
 import { debugCancellationToken, registerDebugStartup, waitDebugConnection } from './startup';
+import { ensureAdbServer } from '../adb-server/adb-server';
 
 export interface AndroidDebugTarget {
   serial: string;
@@ -10,6 +11,7 @@ export interface AndroidDebugTarget {
   mode?: string;
   signal?: AbortSignal;
   onStartupCleanup?: (cleanup: Promise<void>) => void;
+  onSessionStop?: (stop: (destroy: boolean) => Promise<void>) => void;
 }
 
 /** 功能：返回六种内置配置的独立副本；输入无；输出Native/JVM/Dual的Launch与Attach模板。 */
@@ -67,12 +69,13 @@ export function createAndroidDebugConfiguration(input: vscode.DebugConfiguration
     ...(pid !== undefined ? { request: 'attach', pid, processId: pid } : {}) };
 }
 
-/** 功能：启动真实调试会话并处理取消后的迟到会话；输入配置和设备；输出真实会话，清理通过独立Promise观察。 */
+/** 功能：启动真实调试会话并处理迟到会话；输入配置、设备和清理回调；输出真实会话并交付启动及调试组清理入口；验证：tests/android-build.test.js、tests/android-debugging.test.js。 */
 export async function startAndroidDebugging(folder: vscode.WorkspaceFolder | undefined, config: vscode.DebugConfiguration, target: AndroidDebugTarget): Promise<vscode.DebugSession> {
   if (!vscode.workspace.isTrusted) throw new Error('Workspace is not trusted');
   const signal = target.signal ?? new AbortController().signal;
   signal.throwIfAborted();
-  const mapped = createAndroidDebugConfiguration(config, target), unregister = registerDebugStartup(mapped, signal);
+  await ensureAdbServer(config.androidProjectRoot ?? config.projectRoot ?? folder?.uri.fsPath);
+  const mapped = createAndroidDebugConfiguration(config, target), unregister = registerDebugStartup(mapped, signal, target.onSessionStop);
   const owned = new Map<string, { session: vscode.DebugSession; ended: boolean; stopped?: Promise<void>; exit: Promise<void>; end(): void }>();
   let started: vscode.DebugSession | undefined;
   const stop = () => {

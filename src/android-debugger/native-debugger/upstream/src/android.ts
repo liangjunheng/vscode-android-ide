@@ -3,17 +3,22 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { ADB, Device } from 'appium-adb';
 import { adbPath } from '../../../../sdk';
 import { findLldbServer, NativeToolchain } from '../../nativeToolchain';
+import { adbServerPort } from '../../../../adb-server/adb-server';
 
 /** 功能：为已确认设备创建唯一 ADB 通道；输入设备与本轮工具链；输出指定串号的客户端，不枚举设备或重复启动 ADB server。 */
 export function getDeviceAdb(device: Device, toolchain: NativeToolchain): ADB {
-  const backend = new ADB({ sdkRoot: toolchain.sdkRoot, executable: { path: toolchain.adb, defaultArgs: [] } });
+  const port = adbServerPort();
+  if (port === undefined) throw new Error('专用 ADB server 尚未启动');
+  const backend = new ADB({ sdkRoot: toolchain.sdkRoot, adbPort: port, executable: { path: toolchain.adb, defaultArgs: [] } });
   backend.setDevice(device);
   return backend;
 }
 
 /** 功能：读取显式 APK 的真实包名；输入 APK 路径；输出包名，解析错误直接传播，不要求无关的 NDK。 */
 export async function getPackageNameFromApk(apkPath: string, projectRoot?: string): Promise<string> {
-  const backend = new ADB({ executable: { path: adbPath(projectRoot), defaultArgs: [] } });
+  const port = adbServerPort();
+  if (port === undefined) throw new Error('专用 ADB server 尚未启动');
+  const backend = new ADB({ adbPort: port, executable: { path: adbPath(projectRoot), defaultArgs: [] } });
   const info = await backend.getApkInfo(apkPath);
   if (!('name' in info) || typeof info.name !== 'string') throw new Error('APK package name is missing: ' + apkPath);
   return info.name;

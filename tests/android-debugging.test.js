@@ -135,6 +135,7 @@ function fixture(t) {
         getPackageNameFromApk: async (...args) => { record('apk.package', ...args); return packageName; },
       };
       if (['./debugging', './index', './autoConfig', './startup'].includes(id)) return load(id.slice(2));
+      if (id === '../adb-server/adb-server') return { ensureAdbServer: async () => 5037 };
       assert.ok(id.startsWith('node:'), '禁止意外加载未隔离的 OS 或设备依赖：' + id);
       return require(id);
     };

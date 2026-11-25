@@ -11,6 +11,7 @@ import { initializeRuntimeContext, resetRuntimeContext } from './runtimeContext'
 import { registerJvmDebugger } from './android-debugger/jvm-debugger/adapter';
 import { ensureGradleJavaHome, GradleJdkError, selectGradleJavaHome } from './gradleJavaHome';
 import { selectAndroidSdkRoot } from './androidSdkSetting';
+import { stopAdbServer } from './adb-server/adb-server';
 
 let closeDebuggers: (() => Promise<void>) | undefined;
 
@@ -117,5 +118,5 @@ export function activate(ctx: vscode.ExtensionContext) {
 
 /** 功能：停用时等待当前调试连接清理；输入扩展生命周期；输出资源结算结果。 */
 export async function deactivate(): Promise<void> {
-  try { await closeDebuggers?.(); } finally { closeDebuggers = undefined; resetRuntimeContext(); }
+  try { await closeDebuggers?.(); } finally { closeDebuggers = undefined; try { await stopAdbServer(); } finally { resetRuntimeContext(); } }
 }
