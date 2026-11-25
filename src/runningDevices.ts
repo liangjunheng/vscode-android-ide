@@ -577,7 +577,7 @@ export class RunningDeviceView implements vscode.WebviewViewProvider {
 // 输入资源和模式，在设备选择框后输出投屏/Explorer/Processes图标组，不生成Wi-Fi按钮；build-panel-ui与device-view-mode回归验证同排顺序、移除绑定与四态恢复。
 // 输入资源和 mirrorVisible 配置，输出含初始 mirror-hidden/data-mirror-visible 的页面；npm test build panel initial mirror state 与 bridge 回归验证初始状态和资源传递。
 // 共享下拉资源随页面生成；npm test 的 dropdown 接线断言及 LOGCAT_BROWSER=1 dropdown 回归验证图标、主题和原生选择。
-// 功能：生成设备面板及共享构建栏，变体分隔线后依次放置独立 Build、Run，并将设备重启按钮放在电源右侧且使用专用图标。
+// 功能：生成设备面板及共享构建栏，投屏电源和重启图标等大带外圈，重启图标为红色。
 // 输入：Webview、图标及页面资源；前置条件是资源 URI 与设备视图模式已准备完成。
 // 输出：页面 HTML，提供唯一 build-target-build ID、原生变体选择、独立加载节点和顺序明确的投屏工具栏，不改变其他业务接线。
 // 验证：tests/build-panel-ui.test.js 的模板接线；tests/logcat-browser.test.js 的 run mode、variants search、240px布局及加载回归；tests/mirror-interaction.test.js 的重启按钮位置、图标和 reboot 事件。
@@ -603,6 +603,7 @@ body{margin:0;padding:0;gap:0;font-family:var(--vscode-font-family);color:var(--
 #bar button{flex:0 1 30px;min-width:0}
 #bar button svg{max-width:100%;height:auto;max-height:20px}
 #bar button .codicon{max-width:100%;overflow:hidden}
+#ref{color:#db3b4b}
 button{background:transparent;color:var(--vscode-icon-foreground);border:0;width:30px;height:30px;padding:0;cursor:pointer;border-radius:5px;display:inline-flex;align-items:center;justify-content:center;font-size:16px}
 button:hover{background:var(--vscode-toolbar-hoverBackground)}
 button svg{width:20px;height:20px}

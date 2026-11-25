@@ -1,11 +1,11 @@
 /**
  * 功能点：真实投屏 Webview 的工具栏、导航、输入、传输和状态交互回归。
- * 受影响对象：src/runningDevices.ts 生成的 HTML 与脚本、media/icons/restart-device.svg，以及电源、重启、音量、旋转、截图、录屏和更多按钮。
- * 复现路径：Node>=22，转译真实投屏类并替换 VS Code、ADB、scrcpy 和模拟器依赖，执行真实页面模板及消息入口。
- * 测试范围：重启按钮位于电源右侧、使用与电源键同风格的简约重启图标且保持 reboot 事件；其余按钮分组、导航布局、加载状态、输入路由和传输行为不回归。
+ * 受影响对象：src/runningDevices.ts 生成的 HTML 与脚本、media/icons/power.svg 和 media/icons/restart-device.svg，以及投屏工具栏各按钮。
+ * 复现路径：Node>=22，转译真实投屏类并替换 VS Code 和设备依赖，加载仓库的图标资源，生成工具栏并执行按钮绑定及消息入口。
+ * 测试范围：电源和重启图标等大且均有外圆，重启显示红色、位于电源右侧并沿用 reboot 事件；覆盖窄窗布局、异常反馈和既有投屏交互。
  * 执行入口：node --test tests/mirror-interaction.test.js。
- * 预期结果：工具栏顺序和图标与生产模板一致，所有既有按钮命令及投屏交互按原契约发送。
- * 判据：按钮顺序、图标、消息负载或任一既有交互断言失败即判定不通过。
+ * 预期结果：电源图标的外圈直径保持原电源符号宽度，重启外圈等大且为红色，工具栏顺序及各按钮命令不变。
+ * 判据：按钮顺序、资源接线、外圈尺寸、颜色、回转箭头、消息负载或任一既有交互断言失败即判定不通过。
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -17,8 +17,8 @@ const source = fs.readFileSync(path.join(__dirname, '../src/runningDevices.ts'),
 const restartDeviceIcon = fs.readFileSync(path.join(__dirname, '../media/icons/restart-device.svg'), 'utf8');
 const powerDeviceIcon = fs.readFileSync(path.join(__dirname, '../media/icons/power.svg'), 'utf8');
 
-// 功能：转译真实投屏类并创建 Webview 入口，仅替换 VS Code 和设备依赖，同时注入真实重启图标。
-// 输入：生产源码、真实重启 SVG 和模拟设备依赖；前置条件是测试运行于仓库根目录且 Node>=22。
+// 功能：转译真实投屏类并创建 Webview 入口，保留生产图标加载，仅替换 VS Code 和设备依赖。
+// 输入：生产源码、仓库中的 SVG 资源及模拟设备依赖，需要 Node>=22。
 // 输出：真实页面、消息入口与 ADB 调用记录，供各交互断言执行。
 // 验证：node --test tests/mirror-interaction.test.js。
 function fixture() {
@@ -41,8 +41,7 @@ function fixture() {
     module, exports: module.exports, Buffer, process, console, AbortController,
     require: id => Object.hasOwn(dependencies, id) ? dependencies[id] : require(id),
   });
-  const mirror = new module.exports.RunningDeviceView('');
-  mirror.icons = () => ({ 'restart-device': restartDeviceIcon });
+  const mirror = new module.exports.RunningDeviceView(path.join(__dirname, '..'));
   const webview = { cspSource: 'test:', asWebviewUri: p => p, postMessage: m => messages.push(m), onDidReceiveMessage: fn => { receive = fn; receives.push(fn); } };
   mirror.resolveWebviewView({ visible: true, webview, onDidChangeVisibility() {}, onDidDispose() {} });
   return { mirror, calls, messages, receives, html: webview.html, receive: m => receive(m), fail: e => { failure = e; }, packet: (kind, data) => packetHandler.onPacket(kind, Buffer.from(data)) };
@@ -454,7 +453,7 @@ test('mirror navigation icons shrink by one fifth and vertical padding by one th
 });
 
 
-// 真实 HTML 保证工具栏在 stage 内且紧接画面前，九个按钮保留四个紧凑组和三条分隔，重启紧跟电源并使用简约电源风格图标，计时不占工具栏；执行既有按键及工具绑定验证操作不变。
+// 核对真实 HTML 中的工具组、外圆回转箭头及各按钮接线；重启紧跟电源，录屏计时仍在工具栏外。
 test('mirror toolbar shares frame width with edge buttons and keeps all tool commands', () => {
   const html = fixture().html;
   assert.match(html, /<div id="wrap"><div id="stage"><div id="bar">/);
@@ -468,13 +467,20 @@ test('mirror toolbar shares frame width with edge buttons and keeps all tool com
   const groups = Array.from(bar.matchAll(new RegExp('<div class="tool-group" role="group" aria-label="([^"]+)">(.*?)</div>', 'gs')));
   assert.deepEqual(groups.map(g => g[1]), ['Power, restart and volume', 'Rotation', 'Capture', 'Device tools']);
   assert.deepEqual(groups.map(g => Array.from(g[2].matchAll(/<button[^>]*(?:data-k|id)="([^"]+)"/g), m => m[1])), [['26', 'ref', '24', '25'], ['rotl', 'rotr'], ['shot', 'rec'], ['more']]);
-  assert.ok(bar.includes(restartDeviceIcon));
+  const powerButton = bar.match(/<button data-k="26"[^>]*>([\s\S]*?)<\/button>/);
+  const restartButton = bar.match(/<button id="ref"[^>]*>([\s\S]*?)<\/button>/);
+  assert.equal(powerButton?.[1], powerDeviceIcon);
+  assert.equal(restartButton?.[1], restartDeviceIcon);
+  assert.notEqual(restartButton?.[1], powerButton?.[1]);
+  assert.match(restartDeviceIcon, /<svg[^>]+fill="none"[^>]+stroke="currentColor"/);
+  assert.match(powerDeviceIcon, /<svg width="16" height="16" viewBox="0 0 16 16"/);
+  assert.match(restartDeviceIcon, /<svg width="16" height="16" viewBox="0 0 16 16"/);
+  assert.match(powerDeviceIcon, /<circle cx="8" cy="8" r="5\.5"/);
+  assert.match(restartDeviceIcon, /<circle cx="8" cy="8" r="5\.5"/);
+  assert.match(html, /#ref\{color:#db3b4b\}/);
+  assert.match(restartDeviceIcon, /<path d="M[\d. ]+A[\d. ]+ 0 1 0 [\d. ]+"\s*\/>/);
+  assert.match(restartDeviceIcon, /<path d="M[\d.]+ [\d.]+ [\d.]+ [\d.]+ [\d.]+ [\d.]+"\s*\/>/);
   assert.equal(bar.includes('codicon-debug-restart'), false);
-  assert.match(restartDeviceIcon, /<path d="M8 2v6"/);
-  assert.match(restartDeviceIcon, /stroke-linejoin="round"/);
-  assert.equal(restartDeviceIcon.includes('<rect'), false);
-  const powerArc = powerDeviceIcon.match(/M11\.297[^"]+/)[0];
-  assert.ok(restartDeviceIcon.includes(powerArc));
   assert.ok(!bar.includes('id="timer"'));
   assert.match(html, /id="status"><div id="msg">No device<\/div><span id="timer"><\/span>/);
   const sent = [], keys = ['26', '24', '25'].map(k => ({ dataset: { k } }));
