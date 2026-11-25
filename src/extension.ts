@@ -56,7 +56,6 @@ export function activate(ctx: vscode.ExtensionContext) {
   const running = new RunningDeviceView(ctx.extensionPath, handlePanelBuild, preference, serial => logcat.select(serial), explorer, nativeMirror);
   const build = new AndroidBuildController(message => { running.publishBuildState(message); logcat.publishBuildState(message); }, ctx.extensionPath, ctx.workspaceState);
   const logcat = new LogcatView(ctx.extensionPath, serial => running.select(serial ? { serial } : undefined), handlePanelBuild);
-  registerJvmDebugger(ctx, error => build.reportGradleJdkError(error));
   /**
    * 功能：将设置相关失败送到 Device Tools 状态栏，其他激活和命令错误保持原提示。
    * 输入：异常；Gradle 模型自身的 JDK 诊断已写入构建快照。
@@ -73,6 +72,7 @@ export function activate(ctx: vscode.ExtensionContext) {
     build.handle({ type: 'buildPanel', action: 'refresh' }),
   ]).catch(error => { if (!(error instanceof GradleJdkError)) reportGradleFailure(error); });
   const debugging = registerAndroidDebugging(ctx, folder => folder ? build.currentNativeDebugMetadata(folder.uri.fsPath) : undefined);
+  registerJvmDebugger(ctx, error => build.reportGradleJdkError(error), (session, message) => debugging.diagnostic(session, message), (session, error) => debugging.startupFailed(session, error));
   closeDebuggers = () => debugging.dispose();
   ctx.subscriptions.push(
     build, explorer, running,

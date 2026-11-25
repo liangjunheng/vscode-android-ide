@@ -1,10 +1,10 @@
 // 功能点：DebugDevice 的设备操作与自有 JDWP 资源生命周期。
-// 受影响对象：devices、clients、launch、stop、clearDebugApp、forward、resume、abis；真实 FrameReader。
+// 受影响对象：devices、clients、launch、stop、clearDebugApp、forward、resume、processAbi；真实 FrameReader。
 // 复现路径：加载当前 TypeScript 源码，仅替换 execFile、AdbSmartSocket 方法、SDK 路径和 net.Socket 外部边界。
-// 测试范围：正常枚举、含空格线程名与精确进程匹配、旧快照、安装及 Launcher、安全输入、握手与回复、取消、EOF、清理聚合、ABI 隔离及已安装/隐藏系统同名包段。
+// 测试范围：正常枚举、含空格线程名与精确进程匹配、旧快照、安装及 Launcher、安全输入、握手与回复、取消、EOF、清理聚合及目标进程 ELF 架构识别。
 // 执行入口：node --test tests/android-device.test.js；完整回归使用npm test。
 // 预期结果：断言命令、事件顺序、错误对象、协议字节及资源释放，整个过程不连接真实设备或网络。
-// 判据：所有用例通过且无悬挂读取、错误被吞或其他包 ABI 混入；任一断言失败即失败。
+// 判据：所有用例通过且无悬挂读取、错误被吞或目标架构被默认 ABI 替换；任一断言失败即失败。
 'use strict';
 
 const { test } = require('node:test');
@@ -404,46 +404,36 @@ test('resume完成握手、IDSizes与Resume，取消EOF及提前close均结算�
     error instanceof AggregateError && /握手/.test(error.errors[0].message) && error.errors[1].cause === cleanup);
 });
 
-// 功能：复现更新系统应用的同名包段；输入当前安装与隐藏预装副本；输出仅当前安装 ABI；验证：本文件。
-test('ABI读取当前安装包并排除同名隐藏系统副本', async () => {
-  for (const hiddenFirst of [false, true]) {
-    const installed = 'Packages:\n  Package [com.example.app] (installed):\n    codePath=/data/app/current\n    primaryCpuAbi=arm64-v8a\n    secondaryCpuAbi=null\n';
-    const hidden = 'Hidden system packages:\n  Package [com.example.app] (hidden):\n    codePath=/system/priv-app/Original\n    primaryCpuAbi=x86\n    secondaryCpuAbi=null\n';
-    const output = hiddenFirst ? hidden + installed : installed + hidden;
-    assert.deepEqual(await fixture({ shell: () => output }).device.abis(pkg), ['arm64-v8a']);
-  }
-});
+// 功能：构造真实 ELF 头对应的 od 文本；输入位数、机器和字节序；输出 20 字节十进制文本；验证：下方进程 ABI 测试。
+function elfHeader(elfClass, machine, endian = 1) {
+  const bytes = [127, 69, 76, 70, elfClass, endian, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, endian === 1 ? machine & 255 : machine >> 8, endian === 1 ? machine >> 8 : machine & 255];
+  return bytes.join(' ');
+}
 
-// 功能：验证包段隔离及主次 ABI；输入多个包和全局字段；输出仅目标包 ABI；验证：此测试入口。
-test('ABI只取目标Package段主次字段，不混入其他包或SDK回落', async () => {
-  const signal = new AbortController().signal;
-  const output = [
-    'primaryCpuAbi=global-abi', 'Packages:',
-    '  Package [com.other.before] (aaa):', '    primaryCpuAbi=x86', '    secondaryCpuAbi=x86_64',
-    '  Package [com.example.app] (bbb):', '    primaryCpuAbi=arm64-v8a', '    secondaryCpuAbi=armeabi-v7a',
-    '  Package [com.other.after] (ccc):', '    primaryCpuAbi=other-abi',
-    'Hidden system packages:', '  Package [com.other.hidden] (ddd):', '    secondaryCpuAbi=hidden-abi',
-  ].join('\n');
-  const f = fixture({ shell: () => output });
-  assert.deepEqual(await f.device.abis(pkg, signal), ['arm64-v8a', 'armeabi-v7a']);
-  assert.deepEqual(f.calls.map(c => c.command), ['dumpsys package com.example.app']);
-  assert.equal(f.calls[0].signal, signal);
-  assert.deepEqual(await fixture({ shell: () => 'Packages:\n  Package [com.example.app]:\n    primaryCpuAbi=null\n    secondaryCpuAbi=null\n' }).device.abis(pkg), []);
-  assert.deepEqual(await fixture({ shell: () => 'Packages:\n  Package [com.example.app]:\n    primaryCpuAbi=x86\n    secondaryCpuAbi=x86\n' }).device.abis(pkg), ['x86']);
-  assert.deepEqual(await fixture({ shell: () => 'Packages:\n  Package [com.example.app]:\n    primaryCpuAbi=arm64-v8a\nOther section:\n  secondaryCpuAbi=x86\n' }).device.abis(pkg), ['arm64-v8a']);
-  for (const output of [
-    'Packages:\n  Package [com.example.application]:\n    primaryCpuAbi=x86',
-    'Packages:\n  Package [com.example.app]:\n    primaryCpuAbi=x86\n  Package [com.example.app]:\n    secondaryCpuAbi=x86',
-    'Packages:\n  Package [com.example.app]:\n    primaryCpuAbi=arm;id',
-    'Packages:\n  Package [com.example.app]:\n    primaryCpuAbi=x86\n    primaryCpuAbi=arm64-v8a',
-    'Hidden system packages:\n  Package [com.example.app]:\n    primaryCpuAbi=x86',
-    'Packages:\n  Package [com.other.app]:\n    primaryCpuAbi=x86\nHidden system packages:\n  Package [com.example.app]:\n    primaryCpuAbi=arm64-v8a',
-    'Package [com.example.app]:\n  primaryCpuAbi=x86',
-  ]) { await assert.rejects(fixture({ shell: () => output }).device.abis(pkg)); }
-  const injection = fixture();
-  await assert.rejects(injection.device.abis(pkg + ';id'));
-  assert.equal(injection.calls.length, 0);
-  const controller = new AbortController(), reason = new Error('ABI取消');
-  const cancelled = fixture({ shell: () => { controller.abort(reason); throw new Error('边界AbortError'); } });
-  await assert.rejects(cancelled.device.abis(pkg, controller.signal), error => error === reason);
+// 功能：核对目标 PID 的 ELF 架构；输入四种架构、两种字节序及异常/取消/注入边界；输出实际 ABI 或含设备、包、PID 与原始 cause 的错误；验证：本测试全部分支，不查询 APK ABI 或设备默认架构。
+test('目标进程架构决定 Native ABI', async () => {
+  for (const [elfClass, machine, abi] of [[1, 40, 'armeabi-v7a'], [2, 183, 'arm64-v8a'], [1, 3, 'x86'], [2, 62, 'x86_64']]) {
+    for (const endian of [1, 2]) {
+      const f = fixture({ shell: () => elfHeader(elfClass, machine, endian) });
+      assert.equal(await f.device.processAbi(pkg, 123, new AbortController().signal), abi);
+      assert.deepEqual(f.calls.map(c => c.command), ['run-as com.example.app od -An -t u1 -N 20 /proc/123/exe']);
+    }
+  }
+  for (const text of ['', '0 1 2', 'not ELF', elfHeader(2, 183).replace('127', '999'), elfHeader(1, 183), elfHeader(2, 40), elfHeader(2, 0), elfHeader(2, 183).replace('127 69', '0 69')]) {
+    await assert.rejects(fixture({ shell: () => text }).device.processAbi(pkg, 123), /ELF/);
+  }
+  for (const value of [0, -1, 1.5, '123', Number.MAX_SAFE_INTEGER + 1]) await assert.rejects(fixture().device.processAbi(pkg, value));
+  await assert.rejects(fixture().device.processAbi(pkg + ';id', 123));
+  const denied = new Error('run-as denied');
+  await assert.rejects(fixture({ shell: () => { throw denied; } }).device.processAbi(pkg, 123), error => {
+    assert.equal(error.cause, denied);
+    assert.match(error.message, /Native 无法读取目标进程 ELF/);
+    assert.ok(error.message.includes('设备=serial-1'));
+    assert.ok(error.message.includes('包=' + pkg));
+    assert.ok(error.message.includes('PID=123'));
+    return true;
+  });
+  const controller = new AbortController(), reason = new Error('进程架构读取已取消');
+  const f = fixture({ shell: () => { controller.abort(reason); return elfHeader(2, 183); } });
+  await assert.rejects(f.device.processAbi(pkg, 123, controller.signal), error => error === reason);
 });

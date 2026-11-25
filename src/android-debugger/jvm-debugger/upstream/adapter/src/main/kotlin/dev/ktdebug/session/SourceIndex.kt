@@ -42,53 +42,116 @@ class SourceIndex(private val roots: List<Path>) {
     @Volatile var fileCount = 0
         private set
 
-    fun build(): SourceIndex {
+    /**
+     * 功能：遍历并建立 Kotlin/Java 源码索引。
+     * 输入：可选取消检查回调；回调在目录、文件和文件读取边界执行。
+     * 输出：当前索引；取消或遍历/读取失败原样抛出，不把失败当作空索引。
+     * 验证：由 JVM 源码锁测试静态核对适配片段和摘要；本次按要求不执行测试。
+     */
+    fun build(cancellationCheck: () -> Unit = {}): SourceIndex {
         val start = System.currentTimeMillis()
-        for (root in roots.distinct()) {
-            if (!Files.isDirectory(root)) continue
+        cancellationCheck()
+        val walkRoots = roots.map { cancellationCheck(); it.toAbsolutePath().normalize() }.distinct()
+        // 只去重真正进入的目录：显式传入 build 等源码根时仍可遍历，不能被父根的默认排除误删。
+        val visitedDirectories = HashSet<Path>()
+
+        for (root in walkRoots) {
+            cancellationCheck()
+            if (!Files.readAttributes(root, BasicFileAttributes::class.java).isDirectory) {
+                throw java.io.IOException("Source root is not a directory: $root")
+            }
             try {
                 Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
+                    /** 功能：检查取消并去重目录；输入遍历目录；输出跳过默认排除目录及已遍历子树。 */
                     override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
-                        val name = dir.fileName?.toString() ?: return FileVisitResult.CONTINUE
-                        return if (dir != root && name in SKIPPED_DIRS) FileVisitResult.SKIP_SUBTREE else FileVisitResult.CONTINUE
+                        cancellationCheck()
+                        val name = dir.fileName?.toString()
+                        if (dir != root && name != null && name in SKIPPED_DIRS) return FileVisitResult.SKIP_SUBTREE
+                        return if (visitedDirectories.add(dir)) FileVisitResult.CONTINUE else FileVisitResult.SKIP_SUBTREE
                     }
 
+                    /** 功能：检查取消并索引源码；输入当前文件；输出继续遍历，达到既有容量边界时明确失败。 */
                     override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                        cancellationCheck()
                         val n = file.fileName.toString()
-                        if (n.endsWith(".kt") || n.endsWith(".java")) add(file)
-                        return if (fileCount > MAX_FILES) FileVisitResult.TERMINATE else FileVisitResult.CONTINUE
+                        if (n.endsWith(".kt") || n.endsWith(".java")) {
+                            if (fileCount >= MAX_FILES) throw java.io.IOException("Source index exceeds $MAX_FILES files")
+                            add(file, cancellationCheck)
+                        }
+                        return FileVisitResult.CONTINUE
                     }
 
-                    override fun visitFileFailed(file: Path, exc: java.io.IOException) = FileVisitResult.CONTINUE
+                    /** 功能：传播遍历失败；输入失败路径与原异常；输出取消优先检查后抛出原始读取错误。 */
+                    override fun visitFileFailed(file: Path, exc: java.io.IOException): FileVisitResult {
+                        cancellationCheck()
+                        throw exc
+                    }
+
+                    /** 功能：在目录读取结束检查取消和失败；输入目录及可选异常；输出继续或原异常。 */
+                    override fun postVisitDirectory(dir: Path, exc: java.io.IOException?): FileVisitResult {
+                        cancellationCheck()
+                        if (exc != null) throw exc
+                        return FileVisitResult.CONTINUE
+                    }
                 })
+            } catch (e: java.util.concurrent.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.warn("Failed to index sources under $root", e)
+                throw e
             }
         }
-        Log.info("Indexed $fileCount source files in ${packages.size} packages under ${roots.joinToString()} (${System.currentTimeMillis() - start} ms)")
+        cancellationCheck()
+        Log.info("Indexed $fileCount source files in ${packages.size} packages under ${walkRoots.joinToString()} (${System.currentTimeMillis() - start} ms)")
         return this
     }
 
-    private fun add(file: Path) {
-        val info = info(file) ?: return
+    /** 功能：把一个源码文件加入索引；输入文件和取消检查；输出更新文件名、包名及文件计数。 */
+    private fun add(file: Path, cancellationCheck: () -> Unit) {
+        cancellationCheck()
+        val info = info(file, cancellationCheck) ?: return
+        cancellationCheck()
         fileCount++
         byKey.computeIfAbsent(key(info.packageDir, info.fileName)) { mutableListOf() }.add(info.path)
         byName.computeIfAbsent(info.fileName) { mutableListOf() }.add(info.path)
         packages.add(info.packageName)
     }
 
-    /** Parses (and caches) the package of a source file. Works for files outside the roots too. */
-    fun info(file: Path): SourceFile? {
+    /**
+     * 功能：解析并缓存源码的包名和 JVM 文件名。
+     * 输入：源码路径及可选取消检查；源码可以位于索引根之外。
+     * 输出：源码元数据；读取失败直接抛出，取消在读取边界传播。
+     * 验证：由 JVM 源码锁测试静态核对适配片段和摘要；本次按要求不执行测试。
+     */
+    fun info(file: Path, cancellationCheck: () -> Unit = {}): SourceFile? {
+        cancellationCheck()
         val path = file.toAbsolutePath().normalize()
-        val modified = runCatching { Files.getLastModifiedTime(path).toMillis() }.getOrDefault(0L)
+        val modified = Files.getLastModifiedTime(path).toMillis()
+        cancellationCheck()
         parsed[path]?.let { (mtime, info) -> if (mtime == modified) return info }
-        val text = runCatching { Files.readString(path) }.getOrElse {
-            runCatching { String(Files.readAllBytes(path), Charsets.ISO_8859_1) }.getOrNull()
-        } ?: return null
+        val text = readSource(path, cancellationCheck)
+        cancellationCheck()
         val info = SourceFile(path, parsePackage(text), path.fileName.toString(), JVM_NAME.find(text.take(16_384))?.groupValues?.get(1))
         parsed[path] = modified to info
         if (info.packageName.isNotEmpty()) packages.add(info.packageName)
         return info
+    }
+
+    /** 功能：按 UTF-8 分块读取源码；输入路径及取消检查；输出文本，取消或解码/读取失败直接传播。 */
+    private fun readSource(path: Path, cancellationCheck: () -> Unit): String {
+        cancellationCheck()
+        val text = StringBuilder()
+        val buffer = CharArray(DEFAULT_BUFFER_SIZE)
+        Files.newBufferedReader(path, Charsets.UTF_8).use { reader ->
+            while (true) {
+                cancellationCheck()
+                val count = reader.read(buffer)
+                cancellationCheck()
+                if (count < 0) break
+                text.append(buffer, 0, count)
+            }
+        }
+        return text.toString()
     }
 
     /** Indexed Kotlin files (for top-level/extension function lookup during evaluation). */

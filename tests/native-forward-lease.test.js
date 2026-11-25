@@ -61,9 +61,19 @@ test('independent removal failure does not skip other owned ports and retains di
   assert.deepEqual(f.state.removed, [102]); assert.equal(sync.existsSync(f.lease.logFile), true);
 });
 
-/** 功能：在缺失或未知日志记录时保留映射与证据；输入非基线映射和损坏记录；输出显式拒绝；验证：本文件定向入口。 */
-test('missing or unknown ownership records preserve mappings and diagnostics', async t => {
-  for (const log of ['', 'Connected to Android device "S"\nForwarding remote socket with changed format\n', 'Connected to Android device with changed format\nForwarding remote socket "gdbserver.owned" to local TCP port 102\n']) {
+/** 功能：区分空日志的正常本地清理与损坏归属证据的显式拒绝；输入非基线映射和不同格式记录；输出未知映射不删除、损坏证据保留；验证：本文件定向入口。 */
+test('empty ownership log cleans the local lease without deleting unknown mappings', async t => {
+  const f = await fixture(t);
+  f.state.rows.push('S tcp:102 localabstract:gdbserver.foreign');
+  await f.log('');
+  await f.lease.close();
+  assert.deepEqual(f.state.removed, []);
+  assert.deepEqual(f.state.rows, ['S tcp:102 localabstract:gdbserver.foreign']);
+  assert.equal(sync.existsSync(f.lease.logFile), false);
+});
+
+test('malformed ownership records reject cleanup and preserve evidence', async t => {
+  for (const log of ['Connected to Android device "S"\nForwarding remote socket with changed format\n', 'Connected to Android device with changed format\nForwarding remote socket "gdbserver.owned" to local TCP port 102\n']) {
     const f = await fixture(t); f.state.rows.push('S tcp:102 localabstract:gdbserver.foreign');
     await f.log(log);
     await assert.rejects(f.lease.close(), /ownership (?:evidence|record)/);

@@ -75,38 +75,6 @@ function findNdk(sdk: string): string | undefined {
   return undefined;
 }
 
-/** 自动发现本地 .so 搜索目录，不保证产物未剥离或与设备版本匹配；优先 launch/local，再按模块扫描 .cxx 和 Gradle Native 输出，不触发构建。
- * 前置：项目根可读；缺失目录返回空，权限错误传播，不跟随目录链接。Node>=22 执行 node --test tests/native-toolchain.test.js，
- * 断言深层模块输出、去重、忽略非 Native 构建产物、显式/local 优先与 IO 错误；native-codelldb.test.js 验证无强制目录输入、用户确认具体 .so 后精确传至 LLDB。 */
-export function findNativeSymbolSearchPaths(projectRoot?: string, native?: unknown): string[] {
-  const values = native && typeof native === 'object' && !Array.isArray(native) ? native as Record<string, unknown> : {};
-  const configured = Array.isArray(values.symbolSearchPaths) ? values.symbolSearchPaths.filter((value): value is string => typeof value === 'string' && value.trim().length > 0).map(value => path.resolve(projectRoot ?? process.cwd(), value)) : [];
-  if (configured.length) return [...new Set(configured)];
-  const local = readProjectLocalConfig(projectRoot);
-  const localPaths = local.debugger?.symbolSearchPaths ?? [];
-  if (localPaths.length) return [...new Set(localPaths)];
-  if (!projectRoot) return [];
-  const result = new Set<string>();
-  const ignored = new Set(['.git', '.gradle', '.idea', 'node_modules']);
-  /** 沿模块树定位 Native 输出后完整扫描，避免项目深度截断；上方回归验证深层路径、单次访问及目录链接排除。 */
-  const visit = (directoryPath: string, nativeOutput = false): void => {
-    let entries: fs.Dirent[];
-    try { entries = fs.readdirSync(directoryPath, { withFileTypes: true }); } catch (error) { if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code || '')) return; throw error; }
-    if (entries.some(entry => entry.isFile() && entry.name.endsWith('.so')) && (nativeOutput || /^(?:obj|lib)$/i.test(path.basename(directoryPath)))) result.add(directoryPath);
-    for (const entry of entries) {
-      if (!entry.isDirectory() || entry.isSymbolicLink() || ignored.has(entry.name)) continue;
-      const child = path.join(directoryPath, entry.name);
-      if (!nativeOutput && entry.name === 'build') {
-        for (const output of ['cxx', 'ndkBuild', 'cmake']) visit(path.join(child, 'intermediates', output), true);
-      } else {
-        visit(child, nativeOutput || entry.name === '.cxx');
-      }
-    }
-  };
-  visit(projectRoot);
-  return [...result].sort();
-}
-
 /** 解析 launch.json 的 native 工具链覆盖，拒绝空路径和错误类型。 */
 export function nativeToolchainOverrides(native: unknown): NativeToolchainOverrides {
   if (native === undefined) return {};
@@ -122,13 +90,13 @@ export function nativeToolchainOverrides(native: unknown): NativeToolchainOverri
   return result;
 }
 
-/** 校验 launch.json 的 Native ABI 设置，防止非法值进入设备查询和 LLDB。 */
-export function validateNativeAbis(native: unknown, androidAbiSupported?: unknown): void {
+/** 功能：校验本次 Native ABI 断言；输入公开 native 配置；输出非法值直接失败，实际 ABI 仅来自目标 PID；验证：native-toolchain.test.js。 */
+export function validateNativeAbis(native: unknown): void {
   const values = native && typeof native === 'object' && !Array.isArray(native) ? native as Record<string, unknown> : {};
-  const supported = values.abiSupported ?? androidAbiSupported;
+  const supported = values.abiSupported;
   if (supported !== undefined && (!Array.isArray(supported) || supported.length === 0 || supported.some(value => typeof value !== 'string' || !androidAbis.includes(value as AndroidAbi)))) throw new Error('Invalid Native abiSupported: expected a non-empty list of Android ABIs');
   const selected = values.abi;
-  if (selected !== undefined && (typeof selected !== 'string' || (selected !== 'select' && !androidAbis.includes(selected as AndroidAbi)))) throw new Error('Invalid Native ABI: ' + String(selected));
+  if (selected !== undefined && (typeof selected !== 'string' || !androidAbis.includes(selected as AndroidAbi))) throw new Error('Invalid Native ABI: ' + String(selected));
 }
 
 /** 使用上游 Android ABI 到 LLVM 目录映射；native-toolchain.test.js 断言全部 ABI 和未知 ABI 拒绝。 */

@@ -231,6 +231,8 @@ exports.run = async function run() {
     const parent = await waitFor(tag + '父会话', () => [...active.values()].find(session => session.configuration.name === tag));
     const children = await waitFor(tag + '实际引擎', () => {
       const found = [...active.values()].filter(session => session.parentSession?.id === parent.id);
+      const rootEngine = engines.find(engine => engine.type === parent.type);
+      if (rootEngine) found.unshift(parent);
       return engines.every(engine => found.some(session => session.type === engine.type)) ? found : false;
     });
     assert.equal(children.length, engines.length, tag + '实际引擎数量不匹配');

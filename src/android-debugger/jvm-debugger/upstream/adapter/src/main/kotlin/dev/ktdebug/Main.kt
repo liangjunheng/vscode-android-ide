@@ -11,10 +11,10 @@ import java.util.concurrent.Executors
 import kotlin.system.exitProcess
 
 /**
- * Entry point of the Kotlin debug adapter.
+ * 功能：启动 Kotlin 调试适配器；输入命令行参数；输出以标准流或回环 TCP 承载 DAP，会话结束释放其传输。
  *
- *   java -jar kotlin-debug-adapter.jar                  # DAP over stdin/stdout (used by VS Code)
- *   java -jar kotlin-debug-adapter.jar --port 4711      # DAP over TCP, one session per connection
+ *   java -jar kotlin-debug-adapter.jar                  # 标准输入/输出 DAP（VS Code 使用）
+ *   java -jar kotlin-debug-adapter.jar --port 4711      # TCP DAP，每条连接一个会话
  *   java -jar kotlin-debug-adapter.jar --log-file /tmp/kda.log --log-level DEBUG
  */
 fun main(args: Array<String>) {
@@ -36,7 +36,7 @@ fun main(args: Array<String>) {
         System.err.println(
             "The Kotlin debug adapter needs a full JDK (module jdk.jdi), but it is running on " +
                 "'${System.getProperty("java.home")}' which does not provide it. Point " +
-                "'android-ide.gradle.java.home' (or JAVA_HOME if unset) at a JDK 17+ installation."
+                "'gradleJavaHome' in .vscode/android-ide.local.json (or JAVA_HOME if unset) at a JDK 17+ installation."
         )
         exitProcess(2)
     }
@@ -48,7 +48,7 @@ fun main(args: Array<String>) {
             Log.info("Listening for DAP clients on port ${server.localPort}")
             while (true) {
                 val socket = server.accept()
-                Thread({ runSession(socket.getInputStream(), socket.getOutputStream()) }, "dap-session").start()
+                Thread({ socket.use { runSession(it.getInputStream(), it.getOutputStream()) } }, "dap-session").start()
             }
         }
     } else {
@@ -65,18 +65,23 @@ const val VERSION = "2.0.0"
 private fun jdiAvailable(): Boolean =
     runCatching { Class.forName("com.sun.jdi.Bootstrap") }.isSuccess
 
+/**
+ * 功能：承载一条 DAP 传输，并在启动失败、EOF 或传输错误时收敛服务器和协议执行器。
+ * 输入：调用方拥有的协议流；输出不关闭调用方流，释放本会话所有执行器。
+ */
 fun runSession(input: InputStream, output: OutputStream) {
     val server = KotlinDebugServer()
-    val launcher = DSPLauncher.createServerLauncher(
-        server, input, output, Executors.newCachedThreadPool { r -> Thread(r, "dap-io").apply { isDaemon = true } }, null
-    )
-    server.connect(launcher.remoteProxy)
-    val listening = launcher.startListening()
+    val io = Executors.newCachedThreadPool { r -> Thread(r, "dap-io").apply { isDaemon = true } }
     try {
-        listening.get()
+        val launcher = DSPLauncher.createServerLauncher(server, input, output, io, null)
+        server.connect(launcher.remoteProxy)
+        launcher.startListening().get()
+    } catch (e: InterruptedException) {
+        Thread.currentThread().interrupt()
+        Log.warn("DAP session interrupted", e)
     } catch (e: Exception) {
-        Log.debug { "DAP connection closed: $e" }
+        Log.warn("DAP connection closed", e)
     } finally {
-        server.shutdown()
+        try { server.shutdown() } finally { io.shutdownNow() }
     }
 }

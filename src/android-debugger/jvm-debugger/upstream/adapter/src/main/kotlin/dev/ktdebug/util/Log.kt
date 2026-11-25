@@ -33,6 +33,12 @@ object Log {
     fun debug(msg: () -> String) { if (level >= Level.DEBUG) log(Level.DEBUG, msg(), null) }
     fun trace(msg: () -> String) { if (level >= Level.TRACE) log(Level.TRACE, msg(), null) }
 
+    /**
+     * 功能：把已启用级别的完整诊断写入 stderr、会话文件及既有 DAP consoleSink。
+     * 输入：日志级别、文本和可选异常；仅处理不高于当前 level 的消息。
+     * 输出：保持 stdout 为协议专用，DAP 输出包含原始多行异常，不触发额外调试请求。
+     * 验证：npm run test:jvm；LogTest 覆盖级别筛选、完整异常、stderr 与文件一致性。
+     */
     private fun log(l: Level, msg: String, t: Throwable?) {
         if (l > level) return
         val line = buildString {
@@ -44,6 +50,6 @@ object Log {
         }
         System.err.println(line)
         file?.println(line)
-        if (l <= Level.WARN) consoleSink?.invoke("[kotlin-debug] ${l.name}: $msg${t?.let { " ($it)" } ?: ""}\n")
+        consoleSink?.invoke("$line\n")
     }
 }

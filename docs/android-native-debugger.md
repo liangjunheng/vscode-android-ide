@@ -1,112 +1,59 @@
-# Android Native Debugger
+# Android 调试核心架构
 
-## Scope and Design
+## 唯一入口与会话关系
 
-Only the Native backend is enabled. The Android parent session starts a `type: "lldb"` child owned by CodeLLDB, which connects its Android remote platform to an NDK `lldb-server`. No Java/Kotlin debug engine, Maven build or JAR is restored. The original source is `E:/vscode-android-debug-main` (nisargjhaveri/vscode-android-debug); Native source provenance is recorded beside the imported snapshot.
+公开 Android 配置统一使用 `android-debug`，提供 Native、JVM、Dual 三种模式的 Launch/Attach。`android-jvm` 是内置 JVM 引擎的真实配置类型；`lldb` 是外部 CodeLLDB 扩展的真实配置类型，不由本扩展实现 Native DAP。
 
-The integration preserves device/ABI selection, NDK server discovery/deployment, attach and launch, native configuration forwarding, ART signal handling, symbol search paths and optional JDWP VM resume. Host-only lifecycle corrections must remain explicit. Existing external launch configurations are not converted into built-in sessions.
+Dual 先确认设备、包名与 PID，再并行进行两条准备链：
 
-## Reproduction and Test Design
+```text
+目标确认
+├─ JVM：共享 JDK、内置 JAR、源码索引、JDWP 转发与附加
+└─ Native：目标 PID ELF 架构、项目符号、lldb-server 部署
+       ↓
+JVM 主会话 attach/configurationDone
+       ↓
+CodeLLDB Native 子会话 attach/configurationDone
+       ↓
+整组连接完成
+```
 
-All automated checks require Node >=22 and installed npm dependencies. No implementation test was executed during design.
+Native-only 由 CodeLLDB 直接作为根会话，JVM-only 只创建 JVM 根会话。普通外部调试配置保持原适配器，不经过 Android 旧字段转换。
 
-| Entry and preconditions | Steps | Expected assertion | Executable regression |
-| --- | --- | --- | --- |
-| Build/Processes configuration selector; trusted workspace | Select built-in, then cancel; also provide duplicate external launch/attach entries | Exactly one independent Native built-in; cancellation creates no session; external options remain unchanged | `node --test tests/android-debugger-configurations.test.js` |
-| Configuration mapper; selected serial and optional positive integral PID | Map launch/attach; try invalid serial, conflicting PIDs, invalid mode/request | Native mode and exact target identity; invalid inputs fail before allocation | same configuration regression |
-| Session starter; mocked VS Code start event | Accept/refuse/throw/accept without event; untrusted workspace | Returns exact matching session; failures propagate; listener always disposed | same configuration regression |
-| Extension activation; mocked VS Code services | Activate extension and invoke descriptor | Registers Android parent and only Native providers, never JVM engines | `node --test tests/build-panel-ui.test.js tests/device-manager-ui.test.js` |
-| Built-in Native selected from Debug/Build/Processes; real parent descriptor with mocked ADB and CodeLLDB | Send initialize and attach/launch through the actual inline parent; resolve device/ABI/server; create child, resume launch; terminate/refuse/error | `type: lldb`, exact remote commands and symbols, owned server/JDWP/listeners released | `node --test tests/native-codelldb.test.js` |
-| Build and Processes; selected module/variant/device/PID | Invoke existing debug controls and cancel/error/stop paths | Accurate installed app identity, Native config and external-config isolation | `node --test tests/android-build.test.js tests/device-explorer-controller.test.js` |
-| Compile/F5; ordinary environment without Maven | Compile current TS source and generate notices; package actual extension | No Kotlin source/JAR/Maven requirement; Native source license in notices; CodeLLDB dependency retained | `npm run compile`; `node --test tests/native-build.test.js tests/vsix-content.test.js tests/extension-pack.test.js` |
-| Default Activity glue; mocked execFile boundary | Execute actual launcher parsing with multiple component lines, missing launcher, ADB error and AbortSignal | Exact selected package/argv; diagnostic and original cause preserved; no duplicate cancellation listener | `node --test tests/native-target.test.js` |
-| Native runtime; mocked Appium ADB and local net server | Deploy/start/stop server; fail copy/start; perform real JDWP handshake/resume/error/close | Same NDK/Appium algorithm, asynchronous cleanup awaited, no swallowed failures | `node --test tests/native-runtime.test.js` |
-| Native toolchain; temporary SDK/NDK files with mocked host settings | Resolve local JSON, original android-debug settings, runtime, environment and SDK layouts; try missing/denied paths and every clang layout/host/ABI | Correct precedence, upstream candidate order, PATH ADB preserved; invalid explicit paths and IO errors fail | `node --test tests/native-toolchain.test.js` |
-| Static verification | Run declared checker after direct and affected tests | No type errors | `npm run typecheck` |
+## 模块职责
 
-## Automatic Metadata Design
+- `src/android-debugger/debugging.ts`：唯一运行所有者，解析目标、关联真实引擎响应、创建父子会话、统一取消与结束。
+- `src/android-debugger/device.ts`：设备、进程、应用启动、JDWP 转发与 Native-only 等待进程恢复。Native 架构只读目标进程 ELF，不猜设备默认 ABI。
+- `src/android-debugger/jvm-debugger/adapter.ts`：启动内置 JVM 适配器，复用 Gradle JDK，诊断进入同一个 Android Attach 通道。
+- `src/android-debugger/jvm-debugger/upstream/adapter`：JDI/JDWP 与 JVM DAP。连接取消直接关闭自有传输；连接、活动和结束归入同一生命周期。
+- `src/android-debugger/native-debugger/adapter.ts`：符号与工具链准备，生成标准 CodeLLDB 配置，不代理 Native 调试请求。
+- `src/android-debugger/native-debugger/upstream/src/android.ts`：仅保留显式设备 ADB、APK 包名、独占 lldb-server 部署与回收三个 API。
+- `src/android-debugger/native-debugger/forwardLease.ts`：根据本次 LLDB 平台日志和当前映射核对转发归属，只释放可证明属于本次的资源。
 
-User update: resolve Native package and ABI from the selected Gradle variant/APK/device before prompting; show a field picker only for normally unavailable or ambiguous metadata. Explicit valid configuration remains an override. ADB/Gradle failures propagate and never become an apparently successful default.
+## 已移除的路径
 
-The implementation gate was preceded by checking these executable paths: Existing Build output metadata and optional unknown package forwarding (android-build.test.js); workspace-scoped lazy Build callback and explicit overrides (native-codelldb.test.js); canonical process ABI hint forwarding (device-explorer-controller.test.js); provider-resolved package/PID event identity (android-debugger-configurations.test.js); automatic device primary ABI, ambiguous/missing fallback, cancellation and error propagation (native-autodetect.test.js); actual device picker/process discovery at the Appium/VSCode boundary (native-picker.test.js and native-discovery.test.js). No ABI is inferred only from a 64-bit phone when an installed package reports a 32-bit ABI.
+已删除旧 Native DAP 父代理、旧设备/ABI 选择上下文、重复生命周期监听、旧 Java 扩展依赖安装器、独立 JDWP 实现与无调用工具函数。旧 `android-tools` 调试类型、`androidMode`、`androidTarget` 转换、ABI 映射命令和变量不再注册。
 
-The previous independent review returned FAIL for JDWP cleanup error preservation/close settlement and missing real device/process/picker coverage. These findings and the new automatic-selection rules must be corrected and validated on current content before the same reviewer is asked to re-review. The current direct regressions include controlled socket-close settlement and combined handshake/cleanup failures, real production picker/process discovery through boundary mocks, and strict query-error versus normally-missing behavior. Current validation results are recorded below; historical counts are not reused.
+不再生成或部署自定义 C launcher；普通扩展构建不调用 NDK/clang。Native 调试时仍使用已安装 NDK 自带的对应 ABI `lldb-server`，它是设备端调试服务，不是被删除的辅助程序。
 
-Package precedence is explicit configuration, existing metadata from the selected Gradle variant/APK, then exact or unique PID ownership. Entering built-in debug does not run Gradle to obtain missing metadata. Only unresolved/ambiguous ownership opens the installed-package picker. A shared UID never selects its first package arbitrarily. Build-to-Native passes complete ABI split constraints when present; universal or missing output filters leave ABI unknown.
+`upstream/source` 与 `SOURCE_LOCK.json` 保留为不可修改的上游来源和许可证据，不进入运行调用链；不能把来源快照当成仍启用的兼容实现。
 
-ABI precedence is explicit canonical ABI/process hint, installed package primaryCpuAbi, then the compatible app/device intersection. A single compatible value is automatic; multiple candidates require selection. Empty device properties mean unknown and use app candidates, while a nonempty incompatible intersection is an error. Package/ABI picker cancellation terminates resolution. Explicit serial, selected workspace root, package and PID ownership are asserted through provider and caller tests.
+## 符号与失败语义
 
-The process command regression also covers sorting/PID mapping, cancellation and rejected getProcessList without an unresolved async Promise executor. The runtime regression distinguishes normal empty package output from rejected ADB commands and validates PID before shell use.
+显式符号路径、项目本机符号配置、自动项目产物发现按配置职责选择，不在失败后切换范围。只加载与实际进程 ABI 匹配、包含调试信息的项目库；同名产物按修改时间选择最新项。最终库逐项输出绝对路径。
 
-## Implementation Adaptations
+Dual 无项目符号时不部署 Native server、不启动 Native 子会话。JVM Attach 完成后输出黄色警告说明原因。这是用户要求的明确行为，不是 Native 连接失败后的降级。Native-only 可以无项目符号附加实际进程。
 
-The unmodified original source is stored under upstream/source with SHA-256 entries in upstream/SOURCE_LOCK.json. A direct hash comparison against E:/vscode-android-debug-main confirmed all 12 copied TypeScript files match their originals. The actual runtime now enters the migrated original upstream/src/debugAdapter.ts DebugAdapterDescriptorFactory/DebugAdapter, rather than a separately implemented host parent class. Original method names and Native attach/launch/resume ordering are retained; Native-only host and lifecycle patches remain explicit. The runtime closure under upstream/src retains the original Appium ADB operations, device/ABI providers, NDK layout, server deployment commands and JDWP VM.Resume packet. Java/profiler classes in shared original files are not registered.
+有符号但部署或连接失败时保留首个真实错误，统一结束并回收，不重试、不切换引擎、不伪装 JVM-only 成功。真实 `stopped` 事件不是连接失败，也不被编排器自动继续。
 
-Necessary host adaptations are: one Native-only configuration facade; default launcher Activity resolution; matching the launched package instead of the last unrelated JDWP process; shared project-local/original-settings toolchain resolution; fixed CodeLLDB child identity; asynchronous DAP error responses; and explicit ownership/rollback of child sessions, server sockets and JDWP forwarding. Appium is constructed with its public constructor and the selected executable because createADB would overwrite that executable with its SDK lookup. Manual VM resume now awaits its temporary connection cleanup rather than scheduling it later.
+## 构建资源
 
-## Direct Debug Entry
+`compile`、`watch`、F5 预任务与发布链生成 JVM/Gradle Tooling 聚合 JAR并检查 ADB、scrcpy、许可证和打包资源。构建链不编译或执行测试。测试命令独立保留。
 
-Latest user correction: selecting built-in Native must open VS Code Run and Debug and start debugging without rebuilding. The former Build path ran install<Variant> and discoverVariantSources before every debug start; the former process Attach path also queried the Gradle model for known packages. These were unnecessary prerequisites for debugging an existing installed app.
+## 验证设计与当前状态
 
-Build Native debug now performs only the existing online-device check and reads existing selected APK metadata for package/ABI hints. It does not assemble, install or query AGP sources. Processes Native Attach forwards the current device/PID/package and canonical ABI directly, without calling the project-model resolver. Explicit Build, Install and Run controls retain their original Gradle behavior, as do external debug configurations. An explicit user apkPath or preLaunchTask remains a user-requested action; no implicit build is inserted by the built-in entry.
+核心回归入口分别为 `tests/android-debugging.test.js`、`tests/android-device.test.js`、`tests/native-codelldb.test.js`、`tests/native-runtime.test.js`、`tests/native-forward-lease.test.js`、`tests/extension-resources.test.js`，以及 JVM 源码锁和独立 JVM 测试入口。正常、取消、提前退出、迟到资源、首错保留、无符号和精确回收必须分别验证。
 
-The shared Native starter awaits workbench.view.debug before startDebugging, then rechecks the caller AbortSignal and workspace trust. Navigation failure or cancellation creates no session. Analysis/test design was checked before implementation: android-build.test.js must assert zero additional Gradle/model calls for built-in Debug and preserve explicit actions/external configs; device-explorer-controller.test.js must assert zero resolver calls for known and unknown packages while preserving PID revalidation; android-debugger-configurations.test.js asserts view-before-start, external view isolation, original navigation errors, cancellation/trust failure and listener ownership. The targeted entry/provider batch passed 85/85 and affected UI batch passed 33/33. Full current scoped verification and commit-scope re-review are pending; earlier counts below are historical for affected behavior.
+本次按用户明确的强制跳过授权，未执行测试、类型检查、构建、独立评审或设备验证。历史测试数字不证明当前代码可用。
 
-## Built-In Configuration Name
-
-The programmatic configuration object starts a named session but does not by itself contribute an entry to the Run and Debug configuration picker. NativeAndroidConfigurationProvider now provides one independent [built-in] Android Native launch configuration through both initial configuration discovery and the official Dynamic trigger. The dynamic registration intentionally exposes only provideDebugConfigurations, so device/ABI/server resolution is not performed twice. Existing user launch configurations and their selected item are not rewritten; no private workbench selection command or second debug start is used.
-
-Before implementation, the name-display test design was checked against native-codelldb.test.js: initial and dynamic entry points must return the same Native name, independent option objects, exactly one dynamic registration, no duplicate resolver, and zero SDK/ADB/server work at discovery. device-manager-ui.test.js and the actual VSIX activation fixture assert the dynamic name is registered by the real source/production bundle. The configuration picker item is tested through the supported provider contract, not claimed as a captured real VS Code GUI screenshot.
-
-## Validation Status
-
-- Last complete scoped run before the final licensing test additions covered Native source/runtime/configuration, no-Gradle Build/Processes entry, UI, model relocation, notices, compiled bundle and actual VSIX: 200 tests, 198 passed, 0 failures, 2 existing environment-gated model tests skipped, exit 0 (job pwsh-2366898c7d8441e2). The skipped tests require DSH_GRADLE_HOME or an explicitly authorized source-model smoke selection. They are not counted as success.
-- Command: node --test tests/native-autodetect.test.js tests/native-picker.test.js tests/native-discovery.test.js tests/native-runtime.test.js tests/native-codelldb.test.js tests/native-target.test.js tests/native-toolchain.test.js tests/native-build.test.js tests/android-debugger-configurations.test.js tests/android-build.test.js tests/device-explorer-controller.test.js tests/build-panel-ui.test.js tests/configuration-prefix.test.js tests/device-selection-sync.test.js tests/device-manager-ui.test.js tests/mirror-configuration.test.js tests/extension-pack.test.js tests/bundled-notices.test.js tests/project-model.test.js tests/android-debugger-bundle.test.js tests/vsix-content.test.js.
-- After those tests, local trailing-blank cleanup touched only three files; their affected Native provider/configuration/build tests were rerun (21/21 passed), followed by production prepublish again. npm run compile and npm run vscode:prepublish passed, including typecheck, production esbuild and 18 Platform-Tools files across four hosts. The actual repository VSIX regression passed build, unpack, byte comparison and activation, including the dynamic Native configuration name.
-- The root manifest and dependency lock match structurally. Project-model relocation preserves its Git content object exactly. Git opaque-payload attributes and index/raw object comparisons preserve locked source/license bytes, including the CRLF WTFPL text. Original source snapshot and license hashes remain verified. Vendor whitespace is deliberately unchanged; local code formatting is checked separately from hash-locked opaque payloads.
-- Last full npm test run before subsequent runtime/entry corrections: 549 tests, 473 passes, 56 failures, 20 skips, exit 1. The failures targeted removed JVM/mixed/custom-Native APIs and Maven/JAR contracts. The full legacy suite has not been rerun after the current corrections; this is not a whole-suite green claim.
-- The prior Native implementation scope received PASS. No-Gradle/direct-view entry, dynamic configuration naming and explicitly approved commit prerequisites are awaiting the same independent review role. No commit has been made.
-
-## Commit Prerequisite Coverage Correction
-
-The final staged-scope review found that readSupplementalLicense's package-specific WTFPL evidence branch lacked direct regression assertions. Before editing, the test design was checked against the existing generator entry: create a test-owned installed package with the real pinned metadata bytes and copied official license manifest/body, assert the complete generated body and every provenance field, then independently alter package name/version/license, installed-metadata SHA, source commit/URL and source-SHA format and require explicit rejection. No production behavior or resources changed; the production function comment now names these actual tests.
-
-The two WTFPL package provenance cases in bundled-notices.test.js execute the real generator and cover that success/rejection matrix. Command node --test tests/bundled-notices.test.js tests/native-build.test.js passed 19/19, 0 failures or skips. Production prepublish and default compile passed again. Current artifact command node --test tests/android-debugger-bundle.test.js tests/vsix-content.test.js passed 7/7 (job pwsh-c1b87d9eee2c4256), including actual VSIX build/unpack and Native dynamic-name activation. The previous 200-case batch predates only these additional license tests/comment; no Native behavior changed. The final scope awaits the same review role, without claiming a green legacy whole-suite result.
-
-## Review Corrections and Function Audit
-
-The second review found process-discovery errors overwritten by stop failures, APK/device exports only mocked at higher layers, and incomplete function mappings. Before implementation, the correction design was checked against these paths: a controlled stop gate must keep the result pending; stop-only failure must retain identity; discovery plus stop failure must contain both original errors; an early per-PID lookup rejection must be observed and retained; APK/device queries must run the real exported functions behind Appium-only mocks. Implemented regression assertions now cover these paths in native-runtime.test.js.
-
-| Runtime functions | Actual regression and assertions |
-| --- | --- |
-| android.getProcessList / getProcessInfoInternal / getProcessInfo / getPackagesForProcess | process runtime closures and process discovery awaits stop: collection/empty list, package output, invalid PID, lookup error, stop await, stop-only failure, combined errors, cleared timers/listeners |
-| android.getDeviceFromUDID / isDeviceConnected / handlePathsUpdated / getAdb / getDeviceAdb | explicit device queries: exact serial, online/offline/missing, project SDK, original query error, cache invalidation; project toolchains and server/metadata cases also exercise ADB resolution |
-| android.getPackageNameFromApk | APK metadata query: no path/no ADB creation, exact APK/root, package result, no name, original inspection error |
-| android.installApp / launchApp / getAvdList / launchAVD / getAvdDisplayName | application and AVD runtime helpers plus AVD display name: actual argv, launch command, install/Activity errors, AVD listing/start/missing ID and config parsing; optional AVD missing-tool behavior remains original |
-| android.forwardJdwpPort / removeTcpForward / resumeJavaDebugger | resumeJavaDebugger setup/cleanup: original forward/remove commands, resume order, returned cleanup, setup and multiple cleanup errors |
-| targetCommand.resolveArgs / getPackageNameForPid / getPackageNameFromApk / forwardJdwpPort / removeTcpForward | command wrappers in native-autodetect.test.js: actual wrappers, current-device fallback, PID result, APK/root, forwarded arguments and failures |
-| targetCommand.setProcessPickerInfo / resetProcessPickerInfo / pickAndroidProcess | process picker: package-first and reset name ordering, exact PID, cancellation and rejected query |
-| targetCommand.setAbiResolutionInfo / resetAbiResolutionInfo / getMappedAbi / getBestAbi / getBestMappedAbi | explicit ABI override mapping reset plus automatic/cancel/error cases in native-autodetect.test.js |
-| targetCommand.activate / lldbServer / lldbServerCleanup / resumeWaitingProcess | targetCommand runtime and resumeWaitingProcess: real activation-owned cleanup, idempotent stop and awaited VM cleanup |
-| targetPicker.getCurrentTarget / setCurrentTarget / resetCurrentTarget / getCurrentOrPickTarget / getLastOrPickTarget / activate | current and last target plus activation in native-picker.test.js: exact object, reset, root propagation, offline fallback and no allocation at activation |
-| targetPicker.createTargetFromDevice / getTargetPickerItems / pickTarget | native-picker.test.js real picker command: connected/virtual ordering, selection/cancel, query errors and project root |
-| targetPicker.getTargetFromUDID | native-picker.test.js explicit serial wrapper directly executes this export: exact serial/root boundary arguments, returned device and original error identity; provider mocks are not counted as this function coverage |
-| Native Android/LLDB providers and original parent factory/session methods | native-codelldb.test.js: real two-phase providers and DAP path, target ownership, server/child lifecycle, command order and failures |
-
-Unchanged and unregistered Java/profile classes and simpleperf helpers are not part of the Native runtime call chain. The locked original source snapshot is unchanged. This audit does not claim real-device execution.
-
-## Project-built Native Symbols
-
-Native symbol loading uses project build-target records and ELF debug information instead of a saved manual file whitelist. All unique project-built libraries for the selected ABI load automatically. Duplicate library names automatically use the newest file modification time; ties use deterministic path ordering. No picker or manual whitelist is used, and every session reevaluates the current build outputs. Precompiled, external and packaging-copy libraries are not automatically loaded, and missing build evidence does not open a manual external-library picker.
-
-Executable checks: `node --test tests/native-project-libraries.test.js tests/native-symbol-selection.test.js tests/native-codelldb.test.js`. Discovery tests validate build provenance, ELF/DWARF and ABI; selection tests validate automatic loading, duplicate cancellation and stale-record correction; parent-session tests verify exact module commands. These checks do not prove the local binary matches the installed APK or that source breakpoints bind on a real device.
-
-## Remaining Limits
-
-Real-device breakpoint, step and variable inspection require an authorized Android device, a debuggable APK and matching unstripped native symbols; these were not performed. Device/ADB behavior is covered through boundary mocks, not claimed as a real-device success. NDK discovery preserves the original reverse lexicographic folder selection and does not parse Gradle ndkVersion/ndkPath or local.properties to choose the project build NDK. Explicit debugger.ndkPath is the deterministic project-local override.
-
-## Task Scope
-
-Core: src/android-debugger/index.ts and native-debugger production files plus the bounded original Native source closure/license. Necessary integration: the Native factory import in extension.ts; the Processes comment mapping; Native-only debugger contributions; esbuild/tsconfig/VSIX allowlist; Native usage, licensing and validation documentation; direct Native and affected UI/build/packaging regressions.
-
-Existing package-lock, license generation/resources, the exact project-model relocation and old debugger removals predated Native implementation. On the commit request, the user explicitly approved including these required prerequisites so the commit builds independently. Model relocation is byte-identical (Git object 00b85340247c2098192d2d9f4c28f92227036782); dependency/devDependency/engine fields in the manifest and lock match structurally. Extra historical JVM/migration tests and documentation remain untracked and excluded. Native replaces the old stub behavior; no JVM engine is restored. Supplemental-license and snapshot bytes are protected by the existing opaque-payload Git attribute pattern; original whitespace is preserved rather than edited to satisfy local formatting.
+直接 exec 的 PID 回执仅证明远端进程归属。启动命令使用 lldb-server 原生 `--socket-file`：它在 bind/listen 成功后原子发布本轮独占回执。宿主限时检查文件，只有内容精确匹配本轮 socket 且服务未退出才交付 CodeLLDB 配置；期间支持取消，空文件/错误内容/提前退出/超时不连接。检查间隔不是固定启动等待，也不重试连接。CodeLLDB 的真实 attach/configurationDone 仍是实际附加成功判据。本次仅代码与导入图静态检查，未做真机监听/断点验收。

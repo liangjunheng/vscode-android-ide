@@ -3,7 +3,7 @@
  * 受影响对象：debugging.ts、index.ts、startup.ts、JVM descriptor；不实现生产代理。
  * 复现路径：Node>=22及esbuild；各入口创建独立夹具，设备操作全部记录到内存。
  * 测试范围：真实provider/tracker、配置选择、资源释放及真实Executable配置；不执行ADB或Java。
- * 执行入口：由任务51迁移的tests/*.test.js显式调用。
+ * 执行入口：由公开调试配置、交接、资源与 descriptor 的 tests/*.test.js 显式调用。
  * 预期结果：生产公开函数负责所有决策，夹具只提供可控外部结果。
  * 判据：严格依赖白名单、调用参数与资源次数可观测，意外依赖立即失败。
  */
@@ -35,6 +35,13 @@ function emitter() {
   };
 }
 
+/** 功能：为夹具异步边界设置有限等待；输入实际 Promise、阶段和上限；输出原结果或带阶段的超时错误，不伪造宿主事件。 */
+async function bounded(operation, label, ms = 2000) {
+  let timer;
+  try { return await Promise.race([operation, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('测试夹具超时：' + label)), ms); })]); }
+  finally { clearTimeout(timer); }
+}
+
 /** 功能：推进异步生产回调；输入无；输出一个事件循环检查点。 */
 function turn() { return new Promise(resolve => setImmediate(resolve)); }
 
@@ -58,7 +65,7 @@ function fixture(options = {}) {
       // 功能：记录选择项并返回用户决定；输入宿主项目及令牌；输出可控选择。
       async showQuickPick(items, settings, token) { f.picks.push({ items, settings, token }); return options.pick ? options.pick(items, token) : items[0]; },
       showErrorMessage: async text => f.errors.push(text),
-      createOutputChannel: () => ({ appendLine: text => f.calls.push(['log', text]), show() {}, dispose() {} }),
+      createOutputChannel(name, settings) { assert.equal(name, 'Android Attach'); assert.equal(settings.log, true); return { appendLine: text => f.calls.push(['log', text]), warn: text => f.calls.push(['warn', text]), show() {}, dispose() {} }; },
     },
     Uri: { joinPath: (uri, ...segments) => ({ fsPath: path.join(uri.fsPath, ...segments) }) },
     DebugAdapterExecutable: class {
@@ -66,11 +73,24 @@ function fixture(options = {}) {
       constructor(command, args) { this.command = command; this.args = args; }
     },
     debug: {
+      activeDebugConsole: { appendLine: text => f.calls.push(['console', text]) },
       onDidStartDebugSession: started.event, onDidTerminateDebugSession: ended.event,
       // 功能：保存真实provider；输入类型与触发方式；输出可释放注册。
       registerDebugConfigurationProvider(type, provider, trigger) { const key = trigger ? type + ':dynamic' : type; f.providers.set(key, provider); return { dispose: () => f.providers.delete(key) }; },
       // 功能：保存只读tracker工厂；输入调试类型；输出可释放注册。
-      registerDebugAdapterTrackerFactory(type, factory) { f.trackers.set(type, factory); return { dispose: () => f.trackers.delete(type) }; },
+      registerDebugAdapterTrackerFactory(type, factory) {
+        const previous = f.trackers.get(type);
+        // 宿主允许同一类型注册多个只读 tracker，统一诊断不能覆盖 DebugRun 的生命周期观测。
+        const combined = previous ? { createDebugAdapterTracker(session) {
+          const values = [previous.createDebugAdapterTracker(session), factory.createDebugAdapterTracker(session)].filter(Boolean);
+          if (!values.length) return undefined;
+          const tracker = {};
+          for (const key of new Set(values.flatMap(value => Object.keys(value)))) tracker[key] = (...args) => { for (const value of values) value[key]?.(...args); };
+          return tracker;
+        } } : factory;
+        f.trackers.set(type, combined);
+        return { dispose: () => { if (previous) f.trackers.set(type, previous); else f.trackers.delete(type); } };
+      },
       // 功能：保存真实descriptor工厂；输入调试类型；输出可释放注册。
       registerDebugAdapterDescriptorFactory(type, factory) { f.factories.set(type, factory); return { dispose: () => f.factories.delete(type) }; },
       // 功能：记录宿主启动；输入配置及父会话；输出外部宿主决定。
@@ -102,11 +122,12 @@ function fixture(options = {}) {
     vscode, 'node:fs': { statSync: () => ({ isFile: () => true }) }, './device': { DebugDevice }, './autoConfig': auto, './index': f.index, './startup': f.startup,
     './native-debugger/upstream/src/android': { getPackageNameFromApk: async () => 'com.example.app' },
     './native-debugger/adapter': {
-      // 功能：模拟Native外部准备；输入真实目标与设备；输出直接LLDB配置，不提供代理。
-      async prepareNativeConnection(config, pid, device, signal, folder, storage) {
-        f.calls.push(['native', pid, device.serial, device.projectRoot, folder, storage]); signal.throwIfAborted();
-        if (options.native) return options.native(config, signal);
-        return { config: { ...config.native, type: 'lldb', request: 'attach', pid, processId: pid, androidLldbServerSocket: 'fixture-socket', stopOnEntry: config.native?.stopOnEntry ?? false }, close: async () => f.calls.push(['native-close']) };
+      // 功能：模拟 Native 准备边界；输入目标、信号、目录及诊断回调；输出连接或 Dual 无库结果，不保存 workspaceState。
+      async prepareNativeConnection(config, pid, device, signal, folder, diagnostic) {
+        assert.equal(arguments.length, 6); assert.equal(typeof diagnostic, 'function');
+        f.calls.push(['native', pid, device.serial, device.projectRoot, folder, diagnostic]); signal.throwIfAborted();
+        if (options.native) return options.native(config, signal, diagnostic);
+        return { config: { ...config.native, type: 'lldb', request: 'attach', pid, processId: pid, androidLldbServerSocket: 'fixture-socket', stopOnEntry: config.native?.stopOnEntry ?? config.stopOnEntry ?? false }, close: async () => f.calls.push(['native-close']) };
       },
     },
   });
@@ -115,9 +136,9 @@ function fixture(options = {}) {
   // 功能：调用真实变量替换后provider；输入配置及宿主token；输出直接引擎配置。
   f.resolve = (changes = {}, token) => f.provider.resolveDebugConfigurationWithSubstitutedVariables(f.folder, { type: 'android-debug', name: '测试调试', request: 'attach', mode: 'java', serial: 'phone', pid: 42, packageName: 'com.example.app', ...changes }, token);
   // 功能：创建真实只读tracker；输入最终配置及可选身份；输出会话和tracker。
-  f.track = (config, id = 'root', parentSession) => { const session = { id, name: config.name, type: config.type, configuration: config, parentSession, async customRequest(command, args) { assert.equal(command, 'disconnect'); assert.equal(args.terminateDebuggee, false); return vscode.debug.stopDebugging(this); } }; return { session, tracker: f.trackers.get(config.type).createDebugAdapterTracker(session) }; };
-  // 功能：释放本次生产资源及注册；输入无；输出全部订阅已注销。
-  f.close = async () => { await f.owner.dispose(); for (const value of [...f.context.subscriptions].reverse()) if (value !== f.owner) await value.dispose(); };
+  f.track = (config, id = 'root', parentSession) => { const session = { id, name: config.name, type: config.type, configuration: config, parentSession, async customRequest() { assert.fail('必须通过 stopDebugging 精确停止会话，禁止 customRequest'); } }; return { session, tracker: f.trackers.get(config.type).createDebugAdapterTracker(session) }; };
+  // 功能：有限等待真实清理及注册注销；输入无；输出清理完成或明确超时，不代发 termination。
+  f.close = async () => { await bounded(f.owner.dispose(), 'owner.dispose'); for (const value of [...f.context.subscriptions].reverse()) if (value !== f.owner) await value.dispose(); };
   return f;
 }
 
@@ -134,7 +155,11 @@ function jvmFixture(options = {}) {
     } },
     './java': { verifyDebuggerJava: async () => { if (options.javaError) throw options.javaError; } },
   });
-  api.registerJvmDebugger(f.context); f.descriptor = f.factories.get('android-jvm');
+  f.jdkFailures = [];
+  api.registerJvmDebugger(f.context, error => f.jdkFailures.push(error),
+    (session, message) => f.owner.diagnostic(session, message),
+    (session, error) => f.owner.startupFailed(session, error));
+  f.descriptor = f.factories.get('android-jvm');
   return f;
 }
-module.exports = { fixture, jvmFixture, source, emitter, turn, root };
+module.exports = { fixture, jvmFixture, source, emitter, turn, bounded, root };

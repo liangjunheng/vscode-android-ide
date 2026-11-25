@@ -14,7 +14,7 @@ const { fixture } = require('./fixture/android-public.cjs');
 // 功能：显式外部任务和端口保留所有权；输入顶层或嵌套JVM配置；输出无自有转发。
 for (const direct of [true, false]) test('外部任务端口归宿主管理：' + (direct ? '顶层' : '嵌套'), async () => {
   const f = fixture(), options = { preLaunchTask: '用户构建和转发', port: 45678, hostName: 'external.test' };
-  const config = await f.resolve(direct ? { type: 'android-jvm', ...options } : { java: options });
+  const config = await f.resolve(direct ? { type: 'android-jvm', android: true, ...options } : { java: options });
   assert.equal(config.preLaunchTask, options.preLaunchTask); assert.equal(config.port, options.port); assert.equal(config.hostName, options.hostName);
   await f.close(); assert.equal(f.calls.some(row => row[0].startsWith('forward')), false);
 });

@@ -16,7 +16,8 @@ test('公开provider拒绝离线及不存在设备', async t => {
   for (const state of ['offline', 'unauthorized']) {
     const f = fixture({ devices: [{ serial: 'phone', state }] }); t.after(f.close);
     await assert.rejects(f.resolve(), /not online/);
-    assert.deepEqual(f.calls, [['devices']]);
+    assert.deepEqual(f.calls.filter(row => row[0] !== 'log'), [['devices']]);
+    assert.ok(f.calls.some(row => row[0] === 'log' && row[1].includes('准备失败')));
   }
 });
 
@@ -26,7 +27,8 @@ test('用户取消设备选择不创建连接', async t => {
   assert.equal(await f.resolve({ serial: undefined }), undefined);
   assert.equal(f.picks.length, 1);
   assert.equal(f.picks[0].token.isCancellationRequested, false);
-  assert.deepEqual(f.calls, [['devices']]);
+  assert.deepEqual(f.calls.filter(row => row[0] !== 'log'), [['devices']]);
+  assert.ok(f.calls.some(row => row[0] === 'log' && row[1].includes('已取消')));
 });
 
 // 功能：上次设备来自本次注册；输入第二次选择；输出沿用同串号而非重复弹窗。

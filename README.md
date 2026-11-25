@@ -39,20 +39,21 @@ VSCode Android IDE brings Android development tools into VS Code. Manage emulato
 
 ### Debugging
 
-- The unified `android-debug` contribution provides Native, JVM, and Dual (Native and JVM) Launch/Attach configurations. Native starts a `type: "lldb"` CodeLLDB child; JVM uses the bundled JDI/JDWP adapter JAR through `type: "android-jvm"`.
+- `android-debug` 是唯一公开 Android 调试入口，提供 Native/JVM/Dual 的 Launch/Attach。JVM 使用内置 JDI/JDWP 适配器；Dual 由 JVM 主会话与 CodeLLDB（`type: "lldb"`）Native 子会话组成，扩展不代理断点、变量或单步协议。
 - Native, JVM, and Dual Launch/Attach open Run and Debug without implicitly running Gradle or installing an APK. Processes can attach to the selected PID through a session-owned ADB forward. External configurations retain their original adapters.
 - The JVM adapter needs a full JDK 17+ with `jdk.jdi`. It uses `android-ide.gradle.java.home`, the same JDK as the Gradle Tooling service and the Gradle Wrapper launched by Device Tools. `adapterJvmArgs`, `logLevel`, and `traceProtocol` are still under `android-ide.jvmDebugger`.
-- Native package names come from the selected Gradle variant/APK or device process ownership. ABI resolution prefers explicit configuration and the installed app ABI, then compatible build/device candidates. Package or ABI selection appears only when automatic resolution is unavailable or ambiguous; device/build errors remain visible.
+- 包名由明确配置、选定 Gradle 变体/APK 元数据或真实进程选择确定。Native ABI 只读取目标 PID 的 ELF；显式 ABI 与支持列表仅作一致性断言，不以设备默认架构、安装包候选或历史选择代替。查询失败直接报错。
 - Requires a trusted workspace, a debuggable app, CodeLLDB, an installed Android SDK/NDK, and matching unstripped symbols. Native sessions do not start Maven or the JVM adapter; the extension's complete development build also builds the bundled JVM JAR.
 - Native sources and upstream provenance live under `src/android-debugger/native-debugger`. See [Native design and verification](docs/android-native-debugger.md) for tested scope and remaining device validation.
-- Set `native.ndkRoot` for an explicit NDK and pass other CodeLLDB options inside `native`. Automatic Native symbols come only from verified project build targets with debug information, not arbitrary `.so` search directories.
+- `native.ndkRoot` 可显式指定运行时 NDK，其他 CodeLLDB 选项放在 `native` 内。未指定符号路径时发现项目构建产物；显式符号路径为唯一搜索范围，不在读取失败后回退到其他目录。
 
 ### Android 调试配置说明
 
 - `android-debug` 是统一的 Android 调试入口。Build Debug 优先显示 `launch.json` 中的有效配置，没有时使用六个内置项。Processes 的 Attach Debug 始终显示三个内置 Attach（Native/JVM/Dual），以及 `launch.json` 中全部有效 Launch/Attach 配置；选择后绑定当前进程 PID，以 Attach 请求连接，不安装或启动 APK。会话启动成功后才切换到 Run and Debug，避免面板隐藏取消启动。
 - Launch 与 Attach 都不会隐式执行 Gradle 构建或安装。只有配置显式填写 `apkPath` 时才安装该 APK；Build Debug 也不会因为进入调试而偷偷触发 Gradle/install。Attach 不启动应用，也不安装 APK，只连接已经运行或等待调试的进程。
 - 内置 JVM/Dual 模板不写入主机、端口或任务；适配器缺省使用本机回环地址和动态 JDWP forward。仅当用户显式填写非零端口和任务时，子会话采纳用户的端口、主机和任务配置。
-- Dual 会先启动 Native 子会话，再启动 JVM 子会话；两个子会话共享同一个设备、包名和 PID 身份，由 JVM 子会话负责最终 resume。
+- Dual 确认设备、包名和 PID 后，并行准备 JVM 连接与 Native ABI/符号/server。JVM 主会话实际 attach/configurationDone 后启动 CodeLLDB Native 子会话；任一端结束都会结束整组并精确回收本轮资源，不自动继续真实断点。
+- Dual 未发现项目符号库时只连接 JVM，不部署 Native server；Attach 完成时输出黄色警告说明原因。所有发现的项目符号库逐项打印绝对路径。Native-only 保留无项目符号的进程附加。
 - Native 自动符号仅加载当前项目构建记录中、与目标 ABI 匹配且包含 ELF 调试信息的 `.so`。预编译库、外部库及打包目录中的副本不自动处理；所有无重名项目库自动加载，同名产物自动采用文件修改时间最新的一份，不再弹窗；时间相同按路径稳定排序。每次调试重新发现产物，不保存手选结果。调试信息仍须与设备上安装的 APK 对应；存在符号不等于源码路径和构建版本匹配。
 
 ## Requirements

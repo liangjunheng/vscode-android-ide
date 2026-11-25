@@ -82,36 +82,81 @@ import org.eclipse.lsp4j.debug.services.IDebugProtocolClient
 import org.eclipse.lsp4j.debug.services.IDebugProtocolServer
 import org.eclipse.lsp4j.jsonrpc.ResponseErrorException
 import org.eclipse.lsp4j.jsonrpc.messages.ResponseError
+import org.eclipse.lsp4j.jsonrpc.messages.ResponseErrorCode
 import java.nio.file.Paths
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 
-/** DAP endpoint: translates Debug Adapter Protocol requests into [DebugSession] operations. */
+/** 单 JVM 的 DAP 端点；仅管理 JVM 连接，Dual 主会话与 Native 子会话由 TypeScript 层编排。 */
 class KotlinDebugServer : IDebugProtocolServer {
     private lateinit var client: IDebugProtocolClient
-    @Volatile private var session: DebugSession? = null
+    private sealed interface Lifecycle {
+        object Idle : Lifecycle
+        class Connecting(val operation: VmConnector.Operation, val result: CompletableFuture<Void>) : Lifecycle
+        class Active(val session: DebugSession) : Lifecycle
+        object Ended : Lifecycle
+    }
+    private val lifecycleLock = Any()
+    @Volatile private var lifecycle: Lifecycle = Lifecycle.Idle
+    private val session: DebugSession? get() = (lifecycle as? Lifecycle.Active)?.session
     private var lineBase = 1
-    /** All requests are serialized so JDI state changes happen in protocol order. */
+    /** 普通请求保持协议顺序；连接 I/O 不进入此队列，结束请求可直接撤销连接。 */
     private val serial = Executors.newSingleThreadExecutor { r -> Thread(r, "kda-requests").apply { isDaemon = true } }
     private val connectPool = Executors.newSingleThreadExecutor { r -> Thread(r, "kda-connect").apply { isDaemon = true } }
     @Volatile private var exceptionFilters = listOf(BreakpointManager.ExceptionFilter(BreakpointManager.FILTER_UNCAUGHT, null))
 
+    private val consoleSink: (String) -> Unit = { text -> output(text, "console") }
+
+    /** 功能：接入 DAP 客户端；输入本传输的远端代理；输出将日志接入协议控制台。 */
     fun connect(client: IDebugProtocolClient) {
         this.client = client
-        Log.consoleSink = { text -> output(text, "console") }
+        Log.consoleSink = consoleSink
     }
 
-    fun shutdown() {
-        runCatching { session?.disconnect(terminateDebuggee = session?.config?.isAttach == false) }
-        serial.shutdownNow()
-        connectPool.shutdownNow()
+    /** 功能：在 EOF 或传输错误时结束唯一会话；输出关闭连接和服务器执行器。 */
+    fun shutdown() = endSession(null)
+
+    /**
+     * 功能：原子封闭发布入口并完成尚未结束的连接响应。
+     * 输入：可选终止策略及是否由用户主动取消；外部 attach 始终只分离。
+     * 输出：用户取消保持 RequestCancelled 错误，真实连接失败不被改写；唯一 terminated 后执行器停止接单。
+     * 验证：源码锁用例核对精确适配；取消弹窗和自然断开线程退出本次未运行验证。
+     */
+    private fun endSession(terminate: Boolean?, userCancelled: Boolean = false) {
+        val previous = synchronized(lifecycleLock) {
+            if (lifecycle === Lifecycle.Ended) return
+            val ending = lifecycle
+            lifecycle = Lifecycle.Ended
+            if (ending is Lifecycle.Connecting) {
+                val failure = if (userCancelled) {
+                    ResponseErrorException(ResponseError(ResponseErrorCode.RequestCancelled, "Debug connection cancelled", null))
+                } else error("DAP transport closed before debug connection completed")
+                ending.result.completeExceptionally(failure)
+            }
+            ending
+        }
+        // 不丢弃队列中的 CompletableFuture：已排队请求继续运行并观察无活动会话。
+        serial.shutdown()
+        connectPool.shutdown()
+        if (Log.consoleSink === consoleSink) Log.consoleSink = null
+        try {
+            when (previous) {
+                is Lifecycle.Connecting -> previous.operation.cancel()
+                is Lifecycle.Active -> previous.session.disconnect(terminate ?: !previous.session.config.isAttach)
+                else -> Unit
+            }
+        } finally {
+            if (::client.isInitialized) client.terminated(TerminatedEventArguments())
+        }
     }
 
     // ------------------------------------------------------------------ helpers
 
-    private fun <T> onSerial(block: () -> T): CompletableFuture<T> =
+    /** 功能：按协议顺序执行普通请求；输入请求体；输出排队和关闭竞争均完成为 Future。 */
+    private fun <T> onSerial(block: () -> T): CompletableFuture<T> = try {
         CompletableFuture.supplyAsync({
             try {
+                if (lifecycle === Lifecycle.Ended) throw error("Debug session ended")
                 block()
             } catch (e: ResponseErrorException) {
                 throw e
@@ -124,6 +169,9 @@ class KotlinDebugServer : IDebugProtocolServer {
                 throw error(e.message ?: e.javaClass.simpleName)
             }
         }, serial)
+    } catch (e: java.util.concurrent.RejectedExecutionException) {
+        CompletableFuture.failedFuture(error("Debug session ended"))
+    }
 
     @Suppress("UNCHECKED_CAST")
     private fun onSerialVoid(block: () -> Unit): CompletableFuture<Void> =
@@ -133,9 +181,14 @@ class KotlinDebugServer : IDebugProtocolServer {
 
     private fun requireSession(): DebugSession = session ?: throw error("No active debug session")
 
+    /** 功能：发送 DAP 输出；输入文本与类别；输出传输关闭时记录 stderr 警告，不递归调用日志转发。 */
     private fun output(text: String, category: String) {
-        if (!::client.isInitialized) return
-        client.output(OutputEventArguments().apply { this.category = category; this.output = text })
+        if (!::client.isInitialized || lifecycle === Lifecycle.Ended) return
+        try {
+            client.output(OutputEventArguments().apply { this.category = category; this.output = text })
+        } catch (e: Exception) {
+            System.err.println("WARN DAP output failed: $e")
+        }
     }
 
     private fun toClientLine(line: Int) = line - 1 + lineBase
@@ -184,43 +237,76 @@ class KotlinDebugServer : IDebugProtocolServer {
     override fun launch(args: MutableMap<String, Any>): CompletableFuture<Void> = connect("launch", args)
     override fun attach(args: MutableMap<String, Any>): CompletableFuture<Void> = connect("attach", args)
 
-    @Suppress("UNCHECKED_CAST")
-    private fun connect(request: String, args: Map<String, Any>): CompletableFuture<Void> = CompletableFuture.supplyAsync<Any?>({
-        (args["logLevel"] as? String)?.let { lvl -> runCatching { Log.level = Log.Level.valueOf(lvl.uppercase()) } }
-        val config = SessionConfig.from(request, args)
-        val roots = (listOfNotNull(config.projectRoot) + config.sourcePaths).distinct()
-        val sources = SourceIndex(roots).build()
-        val events = Events()
-        try {
-            val session = if (config.isAttach) {
-                val vm = VmConnector.attach(config.hostName, config.port, config.timeoutMs) { msg -> output(msg, "console") }
-                DebugSession(vm, config, sources, events)
-            } else {
-                val launched = VmConnector.launch(config) { text, cat -> output(text, cat) }
-                DebugSession(launched.vm, config, sources, events, launched.process)
-            }
-            this.session = session
-            session.start()
-            val vm = session.vm
-            output(
-                "Kotlin debugger $VERSION ${if (config.isAttach) "attached to" else "launched"} ${vm.name()} ${vm.version()}" +
-                    (if (config.isAttach) " at ${config.hostName}:${config.port}" else "") +
-                    " — ${sources.fileCount} source files indexed\n",
-                "console",
-            )
-            if (sources.fileCount == 0) {
-                output("[kotlin-debug] WARNING: no .kt/.java sources found under ${roots.joinToString()}. " +
-                    "Set 'projectRoot'/'sourcePaths' so breakpoints can be mapped.\n", "important")
-            }
-            client.initialized()
-        } catch (e: ConnectException2) {
-            throw error(e.message ?: "Could not connect")
-        } catch (e: Exception) {
-            Log.error("$request failed", e)
-            throw error("$request failed: ${e.message ?: e.javaClass.simpleName}")
+    /**
+     * 功能：登记唯一连接操作，在区外执行阻塞连接，再原子交给活动会话。
+     * 输入：launch/attach 配置；输出成功响应与 initialized，取消或失败不发布候选会话。
+     * 源码扫描使用同一操作的取消检查；异常响应在生命周期锁内认领，先完成的真实失败不会被取消覆盖。
+     * 验证：JVM 源码锁用例核对授权逆变换；本次不执行测试、构建或设备验证。
+     */
+    private fun connect(request: String, args: Map<String, Any>): CompletableFuture<Void> {
+        val pending = Lifecycle.Connecting(VmConnector.Operation(), CompletableFuture())
+        synchronized(lifecycleLock) {
+            if (lifecycle !== Lifecycle.Idle) return CompletableFuture.failedFuture(error("Debug session already started or ended"))
+            lifecycle = pending
         }
-        null
-    }, connectPool) as CompletableFuture<Void>
+        try {
+            connectPool.execute {
+                var candidate: DebugSession? = null
+                var published = false
+                try {
+                    pending.operation.checkOpen()
+                    (args["logLevel"] as? String)?.let { Log.level = Log.Level.valueOf(it.uppercase()) }
+                    val config = SessionConfig.from(request, args)
+                    val roots = (listOfNotNull(config.projectRoot) + config.sourcePaths).distinct()
+                    val sources = SourceIndex(roots).build(pending.operation::checkOpen)
+                    pending.operation.checkOpen()
+                    val launched = if (config.isAttach) null else VmConnector.launch(config, pending.operation) { text, cat -> output(text, cat) }
+                    val vm = launched?.vm ?: VmConnector.attach(config.hostName, config.port, config.timeoutMs, pending.operation)
+                    val ready = DebugSession(vm, config, sources, Events(), launched?.process, pending.operation)
+                    candidate = ready
+                    // 先构造诊断，所有 JDI 查询均在发布锁外；VM 此时仍归连接操作所有。
+                    val description = "Kotlin debugger $VERSION ${if (config.isAttach) "attached to" else "launched"} ${vm.name()} ${vm.version()}" +
+                        (if (config.isAttach) " at ${config.hostName}:${config.port}" else "") +
+                        " — ${sources.fileCount} source files indexed\n"
+                    ready.prepare()
+                    synchronized(lifecycleLock) {
+                        pending.operation.checkOpen()
+                        check(lifecycle === pending) { "Debug connection cancelled" }
+                        pending.operation.transfer()
+                        lifecycle = Lifecycle.Active(ready)
+                        published = true
+                        output(description, "console")
+                        if (sources.fileCount == 0) {
+                            output("[kotlin-debug] WARNING: no .kt/.java sources found under ${roots.joinToString()}. " +
+                                "Set 'projectRoot'/'sourcePaths' so breakpoints can be mapped.\n", "important")
+                        }
+                        ready.start()
+                        client.initialized()
+                        pending.result.complete(null)
+                    }
+                } catch (e: Exception) {
+                    val reported = synchronized(lifecycleLock) {
+                        pending.result.completeExceptionally(error(if (e is ConnectException2) e.message ?: "Could not connect"
+                            else "$request failed: ${e.message ?: e.javaClass.simpleName}"))
+                    }
+                    // 连接首错先认领响应；若主动取消已认领，保留 RequestCancelled 而不再产生失败弹窗。
+                    try {
+                        pending.operation.cancel()
+                        if (!published) candidate?.abort()
+                    } finally {
+                        try { endSession(null) } finally {
+                            if (reported || published) Log.error("$request failed", e)
+                            else Log.debug { "$request stopped after its response completed: $e" }
+                        }
+                    }
+                }
+            }
+        } catch (e: java.util.concurrent.RejectedExecutionException) {
+            pending.result.completeExceptionally(error("Debug server is shut down"))
+            endSession(null)
+        }
+        return pending.result
+    }
 
     override fun configurationDone(args: ConfigurationDoneArguments?): CompletableFuture<Void> = onSerialVoid {
         session?.let { s ->
@@ -229,20 +315,16 @@ class KotlinDebugServer : IDebugProtocolServer {
         }
     }
 
-    override fun disconnect(args: DisconnectArguments?): CompletableFuture<Void> = onSerialVoid {
-        val s = session
-        if (s != null) {
-            val terminate = args?.terminateDebuggee ?: !s.config.isAttach
-            s.disconnect(terminate)
-            session = null
-        }
+    /** 功能：立即撤销连接或结束会话；输入 DAP 终止策略；输出连接取消保留 RequestCancelled，attach 不杀应用。 */
+    override fun disconnect(args: DisconnectArguments?): CompletableFuture<Void> {
+        endSession(args?.terminateDebuggee, userCancelled = true)
+        return CompletableFuture.completedFuture(null)
     }
 
-    override fun terminate(args: TerminateArguments?): CompletableFuture<Void> = onSerialVoid {
-        session?.let { s ->
-            // Never kill a JVM we merely attached to; detach instead.
-            s.disconnect(terminateDebuggee = !s.config.isAttach)
-        }
+    /** 功能：结束唯一会话；输入 DAP terminate；输出 attach 仅分离，launch 终止自有进程。 */
+    override fun terminate(args: TerminateArguments?): CompletableFuture<Void> {
+        endSession(null, userCancelled = true)
+        return CompletableFuture.completedFuture(null)
     }
 
     // ------------------------------------------------------------------ breakpoints
@@ -513,8 +595,9 @@ class KotlinDebugServer : IDebugProtocolServer {
             })
         }
 
+        /** 功能：把自然断开汇入服务器唯一结束路径；输出清空活动状态且不重复 terminated。 */
         override fun terminated() {
-            client.terminated(TerminatedEventArguments())
+            endSession(null)
         }
 
         override fun exited(exitCode: Int) {

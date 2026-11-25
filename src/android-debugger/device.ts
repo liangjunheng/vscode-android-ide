@@ -297,37 +297,30 @@ export class DebugDevice {
     };
   }
 
-  // 功能：仅从 Packages 当前安装节读取目标包 ABI，排除同名隐藏系统副本；输入安全包名及信号；输出去重非 null ABI；验证：android-device.test.js 的 ABI 节隔离回归。
-  async abis(packageName: string, signal?: AbortSignal): Promise<string[]> {
-    checkPackage(packageName);
-    const lines = (await this.shell('dumpsys package ' + packageName, signal)).split(/\r?\n/);
-    const sections: { index: number; indent: number }[] = [];
-    let installedIndent: number | undefined;
-    for (const [index, line] of lines.entries()) {
-      if (!line.trim()) continue;
-      const indent = /^[ \t]*/.exec(line)![0].length;
-      if (installedIndent !== undefined && indent <= installedIndent) installedIndent = undefined;
-      if (line.trim() === 'Packages:') { installedIndent = indent; continue; }
-      if (installedIndent === undefined) continue;
-      const header = /^([ \t]*)Package \[([^\]]+)\](?: \([^)]*\))?:[ \t]*$/.exec(line);
-      if (header?.[2] === packageName) sections.push({ index, indent: header[1].length });
+  /**
+   * 功能：读取目标进程可执行文件的 ELF 架构，不依赖 APK Native 库或设备默认 ABI。
+   * 输入：已确认归属的可调试包名、正整数 PID 和可选取消信号。
+   * 输出：ARM、AArch64、x86 或 x86_64 的实际 ABI；读取、格式或架构错误直接失败，不创建资源。
+   * 验证：node --test tests/android-device.test.js；tests/native-no-abi-device.test.js 的真实无 ABI 验收。
+   */
+  async processAbi(packageName: string, pid: number, signal?: AbortSignal): Promise<string> {
+    checkPackage(packageName); checkPid(pid);
+    let text: string;
+    try { text = (await this.shell(`run-as ${packageName} od -An -t u1 -N 20 /proc/${pid}/exe`, signal)).trim(); }
+    catch (error) {
+      signal?.throwIfAborted();
+      throw new Error(`Native 无法读取目标进程 ELF：设备=${this.serial}，包=${packageName}，PID=${pid}。run-as 读取 /proc/${pid}/exe 失败；不会用设备默认 ABI 代替目标架构。原始错误：${String(error)}`, { cause: error });
     }
-    if (sections.length !== 1) { throw new Error('无法定位唯一已安装包段: ' + packageName); }
-    const { index, indent } = sections[0];
-    const values: string[] = [];
-    const fields = new Set<string>();
-    for (const line of lines.slice(index + 1)) {
-      if (!line.trim()) { continue; }
-      if (/^[ \t]*/.exec(line)![0].length <= indent) { break; }
-      const field = /^[ \t]*(primaryCpuAbi|secondaryCpuAbi)=([^\s]+)[ \t]*$/.exec(line);
-      if (!field) { continue; }
-      if (fields.has(field[1])) { throw new Error('重复包ABI字段'); }
-      fields.add(field[1]);
-      if (field[2] === 'null') { continue; }
-      if (!/^[A-Za-z0-9_-]+$/.test(field[2])) { throw new Error('非法包ABI'); }
-      values.push(field[2]);
-    }
-    return [...new Set(values)];
+    const fields = text ? text.split(/\s+/) : [];
+    if (fields.length !== 20 || fields.some(value => !/^\d+$/.test(value) || Number(value) > 255)) throw new Error('目标进程 ELF 头不完整或非法');
+    const bytes = fields.map(Number);
+    if (bytes[0] !== 127 || bytes[1] !== 69 || bytes[2] !== 76 || bytes[3] !== 70 || bytes[6] !== 1 || ![1, 2].includes(bytes[5])) throw new Error('目标进程不是有效 ELF');
+    const machine = bytes[5] === 1 ? bytes[18] + bytes[19] * 256 : bytes[18] * 256 + bytes[19];
+    if (bytes[4] === 1 && machine === 40) return 'armeabi-v7a';
+    if (bytes[4] === 2 && machine === 183) return 'arm64-v8a';
+    if (bytes[4] === 1 && machine === 3) return 'x86';
+    if (bytes[4] === 2 && machine === 62) return 'x86_64';
+    throw new Error(`不支持的目标进程 ELF 架构：class=${bytes[4]}，machine=${machine}`);
   }
 }
 

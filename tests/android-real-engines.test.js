@@ -3,7 +3,7 @@
  * 受影响对象：registerJvmDebugger、共享 JDK 配置、真实 JAR stdio DAP 和测试自有 HotSpot 进程。
  * 复现路径：Node>=22、esbuild、完整JDK17+及已构建JAR；显式ANDROID_REAL_ENGINES_TEST=1；
  *   ANDROID_REAL_JAVA_HOME或JAVA_HOME必须指定真实JDK。context使用固定extensionUri/logUri/subscriptions。
- * 测试范围：直接Executable、initialize、attach、initialized、断点、stopped、栈、局部变量、
+ * 测试范围：直接 Executable、四个必传注册回调及统一会话诊断、initialize、attach、initialized、断点、stopped、栈、局部变量、
  *   evaluate、continue、detach、真实子进程close；不经过Android provider，不调用设备、ADB或旧代理。
  * 执行入口：ANDROID_REAL_ENGINES_TEST=1 node --test tests/android-real-engines.test.js；默认仅显式opt-in跳过。
  * 预期结果：响应全部来自descriptor指向的真实JAR；目标计算84，detach后自行退出。
@@ -88,16 +88,24 @@ async function descriptor(context, javaHome) {
       assert.equal(section, 'android-ide.jvmDebugger');
       return { get: (_key, fallback) => fallback };
     } },
-    window: { createOutputChannel: () => ({ appendLine() {}, dispose() {} }) },
+    window: { createOutputChannel() { assert.fail('JVM descriptor 不得创建独立通道'); } },
     debug: {
       registerDebugAdapterTrackerFactory: () => ({ dispose() {} }),
       registerDebugAdapterDescriptorFactory(type, value) { assert.equal(type, 'android-jvm'); assert.equal(factory, undefined); factory = value; return { dispose() {} }; },
     },
   };
-  const api = await loadProduction(vscode); api.registerJvmDebugger(context);
+  const diagnostics = [], startupFailures = [], jdkFailures = [];
+  const api = await loadProduction(vscode);
+  api.registerJvmDebugger(context, error => jdkFailures.push(error),
+    (session, message) => diagnostics.push({ session: session.id, message }),
+    (session, error) => startupFailures.push({ session: session.id, error }));
   const value = await factory.createDebugAdapterDescriptor({ id: 'real-jvm', configuration: { adapterJvmArgs: [], logLevel: 'DEBUG' }, workspaceFolder: { uri: { fsPath: context.logUri.fsPath } } });
   assert.ok(value instanceof Executable); assert.equal(value.implementation, undefined);
   assert.deepEqual(value.args.slice(0, 2), ['-jar', path.join(root, 'resources/jvm-debugger/kotlin-debug-adapter.jar')]);
+  assert.deepEqual(jdkFailures, []); assert.deepEqual(startupFailures, []);
+  assert.ok(diagnostics.length >= 3);
+  assert.ok(diagnostics.every(value => value.session === 'real-jvm'));
+  assert.ok(diagnostics.some(value => value.message.includes('启动 JVM 适配器')));
   return value;
 }
 

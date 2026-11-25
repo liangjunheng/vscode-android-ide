@@ -11,7 +11,7 @@ vm.runInNewContext(transformSync(fs.readFileSync(path.join(__dirname, '../src/an
 /** 功能点：Android 配置选择及宿主启动取消的清理归属。
  * 受影响对象：index.ts 的配置与启动 API、startup.ts 登记及 VS Code 启动和终止监听。
  * 复现路径：Node>=22，隔离宿主边界加载真实模块；独立挂起 startDebugging 和 connected，报告转换类型会话后拒绝、抛错、取消或终止，再释放宿主、连接与 termination。
- * 测试范围：六配置、真实连接成功/失败/取消、类型转换、严格PID/package身份、start后false/throws/立即终止、同ID去重、foreign child隔离、stop失败传播及逐会话终止门闩。
+ * 测试范围：六配置、真实连接成功/失败/取消、统一 android-jvm 主会话、严格PID/package身份、start后false/throws/立即终止、同ID去重、foreign child隔离、stop失败传播及逐会话终止门闩。
  * 执行入口：node --test tests/android-debugger-configurations.test.js；npm test。
  * 预期结果：调用方取消立即拒绝，清理等待宿主结算与每个真实 termination，所有监听最终释放。
  * 判据：Promise 状态、精确停止对象、次数、registry 信号和监听数全部符合断言；不替代宿主或设备实测。
@@ -37,7 +37,7 @@ function fixture() {
       async startDebugging(folder, config) {
         f.events.push(['start',config.type]); f.starts.push(config); if (f.failure) throw f.failure;
         if (f.accept && f.reportSession) {
-          const resolved = { ...config, type: f.resolvedType ?? (config.type === 'android-debug' ? (config.mode === 'java' ? 'android-jvm' : 'android-tools') : config.type), ...(f.resolvedPackage ? { packageName: f.resolvedPackage } : {}), ...(f.resolvedPid ? { pid: f.resolvedPid, processId: f.resolvedPid } : {}) };
+          const resolved = { ...config, type: f.resolvedType ?? (config.type === 'android-debug' ? 'android-jvm' : config.type), ...(f.resolvedPackage ? { packageName: f.resolvedPackage } : {}), ...(f.resolvedPid ? { pid: f.resolvedPid, processId: f.resolvedPid } : {}) };
           startup.reportDebugConnection(resolved, f.connection ?? Promise.resolve());
           f.report({ id: 'parent-session', configuration: resolved });
         }
@@ -129,7 +129,7 @@ test('launch.json matches built-in names before replacing launch configurations'
 
 // 同时覆盖false、异常和没有实际会话事件；失败不能被空对象或undefined伪装为正常启动。
 test('Android session start propagates refusal errors and absent session while always releasing listener', async () => {
-  const f = fixture(), config = { type: 'android-tools', name: 'Attach', request: 'attach' };
+  const f = fixture(), config = { type: 'android-debug', mode: 'native', name: 'Attach', request: 'attach' };
   f.accept = false;
   await assert.rejects(f.api.startAndroidDebugging(undefined, config, { serial: 'phone' }), /did not start/); assert.equal(f.disposed, 1);
   const failure = new Error('adapter failed'); f.failure = failure;
@@ -140,10 +140,10 @@ test('Android session start propagates refusal errors and absent session while a
   await assert.rejects(f.api.startAndroidDebugging(undefined, config, { serial: 'phone' }), /not trusted/); assert.equal(f.disposed, 3); assert.equal(f.starts.length, 3);
 });
 
-// provider自动补齐的身份不能使真实start事件被丢弃，已明确请求的身份仍严格匹配。
-test('Android startup accepts provider-resolved package and command PID without weakening explicit identity', async () => {
+// provider自动补齐的身份不能使真实start事件被丢弃，已明确请求的身份仍严格匹配；PID通过核心选择流程确定。
+test('Android startup accepts provider-resolved package and automatic PID without weakening explicit identity', async () => {
   const f = fixture(); f.resolvedPackage = 'com.device.app'; f.resolvedPid = 81;
-  const config = { type: 'android-tools', request: 'attach', name: 'Auto', pid: '${command:pickAndroidProcess}' };
+  const config = { type: 'android-debug', mode: 'native', request: 'attach', name: 'Auto', pid: 'auto' };
   const session = await f.api.startAndroidDebugging(undefined, config, { serial: 'phone' });
   assert.equal(session.configuration.packageName, 'com.device.app'); assert.equal(session.configuration.pid, 81);
   await assert.rejects(f.api.startAndroidDebugging(undefined, { ...config, packageName: 'com.explicit.app' }, { serial: 'phone' }), /did not report a live start/);
@@ -160,7 +160,7 @@ for (const field of ['pid', 'processId']) test('Android startup keeps explicit c
 
 // 非法配置或设备身份必须在调用宿主之前失败，重复PID字段不允许指向两个进程。
 test('Android configuration validation rejects invalid targets before allocating session listeners', async () => {
-  const f = fixture(), config = { type: 'android-tools', name: 'Attach', request: 'attach' };
+  const f = fixture(), config = { type: 'android-debug', mode: 'native', name: 'Attach', request: 'attach' };
   for (const target of [{ serial: '' }, { serial: 'bad serial' }, { serial: 'phone', pid: -1 }, { serial: 'phone', processId: 1.2 }, { serial: 'phone', pid: 1, processId: 2 }]) {
     assert.throws(() => f.api.createAndroidDebugConfiguration(config, target), /serial|process id/);
   }
@@ -235,7 +235,7 @@ for (const outcome of ['connected', 'failed', 'cancelled']) test('Android startu
     { serial: 'phone', pid: 42, signal: scope.signal, onStartupCleanup: value => { cleanup = value; } });
   const rejected = outcome === 'connected' ? undefined : assert.rejects(starting, error => error === (outcome === 'failed' ? failure : scope.signal.reason));
   await f.entered.promise;
-  const owned = { id: 'real-engine-session', configuration: { ...f.mapped, type: 'android-tools' } };
+  const owned = { id: 'real-engine-session', configuration: { ...f.mapped, type: 'android-jvm' } };
   f.report(owned); f.host.resolve(true);
   assert.equal(await settlement(starting), 'pending');
   assert.equal(await settlement(cleanup), 'pending');
@@ -269,7 +269,7 @@ test('Android startup does not treat an unreported Android connection as connect
   const f = fixture(), entered = Promise.withResolvers(), connection = Promise.withResolvers();
   f.vscode.debug.startDebugging = async (_folder, config) => {
     f.mapped = config;
-    f.report({ id: 'late-connection-report', configuration: { ...config, type: 'android-tools' } });
+    f.report({ id: 'late-connection-report', configuration: { ...config, type: 'android-jvm' } });
     entered.resolve(); return true;
   };
   const starting = f.api.startAndroidDebugging(undefined, { type: 'android-debug', request: 'attach', name: 'Late connection', mode: 'native' }, { serial: 'phone' });

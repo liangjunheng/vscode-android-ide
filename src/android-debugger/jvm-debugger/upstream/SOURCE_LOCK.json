@@ -73,16 +73,18 @@
     {
       "path": "adapter/src/main/kotlin/dev/ktdebug/Main.kt",
       "sourcePath": "adapter/src/main/kotlin/dev/ktdebug/Main.kt",
-      "bytes": 2978,
-      "sha256": "2ba647eaf9117fd2bde46a865f402c9e3e3734d49df9aaa56b2e67e285babfbc",
+      "bytes": 3477,
+      "sha256": "a95f4a657961a21a4776997aafb5f8f3da41f918d70b1c192cf1c4d867bc5d8b",
       "upstreamSha256": "4c7cc0824e724b20500af0e5590fffa93b03565aa770dd8125826b1355fc9037",
-      "adaptation": "JDK诊断指向共享设置android-ide.gradle.java.home，只有未配置时才使用JAVA_HOME"
+      "adaptation": "共享JDK诊断指向项目本机JSON的gradleJavaHome，缺省JAVA_HOME；DAP启动失败、EOF和传输错误统一关闭服务器及协议执行器，TCP连接由调用方关闭"
     },
     {
       "path": "adapter/src/main/kotlin/dev/ktdebug/dap/KotlinDebugServer.kt",
       "sourcePath": "adapter/src/main/kotlin/dev/ktdebug/dap/KotlinDebugServer.kt",
-      "bytes": 25986,
-      "sha256": "8596bdd6da28779112ed2108f161f47ca732f9bd281309a808dc2093b67cf1aa"
+      "bytes": 31705,
+      "sha256": "a4b47c33043000c4ee1fa37edeca96655f23d211b6e015ae8e60cb74912c7502",
+      "upstreamSha256": "8596bdd6da28779112ed2108f161f47ca732f9bd281309a808dc2093b67cf1aa",
+      "adaptation": "单会话Lifecycle原子交接；源码扫描可取消；用户停止Connecting返回真实RequestCancelled；失败响应先认领且不转成功；自然断开唯一terminated并停止执行器"
     },
     {
       "path": "adapter/src/main/kotlin/dev/ktdebug/eval/Evaluator.kt",
@@ -135,10 +137,10 @@
     {
       "path": "adapter/src/main/kotlin/dev/ktdebug/session/DebugSession.kt",
       "sourcePath": "adapter/src/main/kotlin/dev/ktdebug/session/DebugSession.kt",
-      "bytes": 35532,
-      "sha256": "ea4488ee077d3d02554a0e94f00caccd1024a74d66fb562e024ae34caf1a52c7",
+      "bytes": 38356,
+      "sha256": "c755e201e3f2a739a1acc2aaabe44cecb296b3e6fa3b3b74b112a22a97455b3a",
       "upstreamSha256": "2ac52dfebc35c114ad7ffd613c057185b90aef7009dea440ecf73a57ac21bf33",
-      "adaptation": "VMStart事件保存与configurationDone采用同一短临界区原子交接，恢复调用在区外执行；StartResumeTest覆盖双向先后与并发漏恢复"
+      "adaptation": "保留VMStart配置原子交接；删除平台线程及JDK虚拟线程反射兼容，按普通ART线程原样读取名称并直接传播错误，保留停止线程合并；主动与自然断开统一单次关闭传输及本地资源；外部attach不杀应用，不伪造Dispose确认"
     },
     {
       "path": "adapter/src/main/kotlin/dev/ktdebug/session/Handles.kt",
@@ -157,16 +159,18 @@
     {
       "path": "adapter/src/main/kotlin/dev/ktdebug/session/SourceIndex.kt",
       "sourcePath": "adapter/src/main/kotlin/dev/ktdebug/session/SourceIndex.kt",
-      "bytes": 7138,
-      "sha256": "47e392b365136505c8591cb8d10f8b1c58e913b5bede37d27bfcc089e54c430c"
+      "bytes": 10601,
+      "sha256": "c4c887e571b83946deb1a77b3fe665a9eb9c2f730962fe94d6fc76388b46ae7e",
+      "upstreamSha256": "47e392b365136505c8591cb8d10f8b1c58e913b5bede37d27bfcc089e54c430c",
+      "adaptation": "源码遍历和分块读取在边界检查取消；规范化并去重重叠目录；读取与容量错误直接传播；保留包名、JvmName和通用源码映射"
     },
     {
       "path": "adapter/src/main/kotlin/dev/ktdebug/session/VmConnector.kt",
       "sourcePath": "adapter/src/main/kotlin/dev/ktdebug/session/VmConnector.kt",
-      "bytes": 10719,
-      "sha256": "0e6bfdc4f5540f2bdbc387e8431d2353f25ff655b9af07806dfd81616080f64c",
+      "bytes": 19255,
+      "sha256": "81df3516f593c7ad398cfdee21f5b018b6413909b3aad84f9e6540b5903bfcc8",
       "upstreamSha256": "c6649f53e479c08ee83025d9ce2873f8c4b4b1f006ddda381d64b22dc7a777a7",
-      "adaptation": "移除默认固定总期限并仅等待连接拒绝；连接重置和其他IO错误立即保留原因返回失败；握手失败保留原始异常类与消息、cause和完整日志，不猜测占用原因"
+      "adaptation": "Operation独占并交接可关闭Socket；单次连接保留原异常；关闭传输驱动JDI本地清理，不重复发送Dispose；包长按JDI数组协议边界检查且按实收字节增长；启动和类路径子进程受取消管理"
     },
     {
       "path": "adapter/src/main/kotlin/dev/ktdebug/util/HitCondition.kt",
@@ -177,8 +181,10 @@
     {
       "path": "adapter/src/main/kotlin/dev/ktdebug/util/Log.kt",
       "sourcePath": "adapter/src/main/kotlin/dev/ktdebug/util/Log.kt",
-      "bytes": 2050,
-      "sha256": "806598c32096fe5935c8c674ef209f820cc630bfe2ab91accbeabfe53c71ea43"
+      "bytes": 2421,
+      "sha256": "c2268b76de6519c66613258f00afe736218e4fe774e21c8875dbda40cbfd69f8",
+      "upstreamSha256": "806598c32096fe5935c8c674ef209f820cc630bfe2ab91accbeabfe53c71ea43",
+      "adaptation": "Attach 诊断将所有已启用级别和完整异常经既有 consoleSink 实时转发，保留 stderr、文件及级别过滤"
     },
     {
       "path": "adapter/src/test/kotlin/dev/ktdebug/AttachDebugTest.kt",

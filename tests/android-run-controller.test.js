@@ -2,14 +2,17 @@
  * 功能点：直接调试运行的六种组合与生命周期回归。
  * 受影响对象：公开registerAndroidDebugging、DebugDevice边界及真实LLDB/JVM tracker。
  * 复现路径：真实provider准备Launch/Attach，宿主tracker注入真实引擎格式观测并结束会话。
- * 测试范围：Native/JVM/Dual六组合、失败回滚、就绪后detach、重复配置、取消和错误诊断。
+ * 测试范围：Native/JVM/Dual 六组合、JVM 根和 Native 子、失败回滚、就绪后 detach、重复配置、取消、错误诊断与有限等待。
  * 执行入口：node --test tests/android-run-controller.test.js。
  * 预期结果：只管理明确设备操作和资源，不重建已删除的引擎代理或内部AndroidRun接口。
  * 判据：引擎类型、精确目标、资源次数、停止策略和取消信号符合断言；模拟不等同ART验收。
  */
-const test = require('node:test');
+const nodeTest = require('node:test');
 const assert = require('node:assert/strict');
-const { fixture, turn } = require('./fixture/android-public.cjs');
+const { fixture, turn, bounded } = require('./fixture/android-public.cjs');
+
+/** 功能：限定生命周期场景等待；输入名称及步骤；输出原结果或超时失败，避免门闩死锁。 */
+function test(name, body) { return nodeTest(name, { timeout: 5000 }, t => bounded(Promise.resolve().then(() => body(t)), name, 4000)); }
 
 // 功能：内置模板六组合独立；输入公开配置查询；输出六种模式请求及无共享可变选项。
 test('公开六配置完整且每次查询返回独立副本', async t => {
@@ -74,13 +77,23 @@ async function connected(f, config) {
 // 功能：六组合真实入口回归；输入模式和请求；输出直接引擎与正确应用策略。
 for (const mode of ['native', 'java', 'dual']) for (const request of ['launch', 'attach']) test(mode + '/' + request + '直接引擎与资源生命周期', async () => {
   const f = fixture(), config = await f.resolve({ mode, request, launchActivity: '.Main' });
-  assert.equal(config.type, mode === 'java' ? 'android-jvm' : 'lldb'); assert.equal(config.request, 'attach'); assert.equal(config.pid, 42);
+  assert.equal(config.type, mode === 'native' ? 'lldb' : 'android-jvm'); assert.equal(config.request, 'attach'); assert.equal(config.pid, 42);
+  assert.equal(config.name, '测试调试');
   assert.equal(config.serial, 'phone'); assert.equal(config.packageName, 'com.example.app');
   const { session } = await connected(f, config);
   assert.equal(f.starts.length, mode === 'dual' ? 1 : 0);
   assert.equal(f.calls.filter(row => row[0] === 'native').length, mode === 'java' ? 0 : 1);
   assert.equal(f.calls.filter(row => row[0] === 'resume').length, mode === 'native' && request === 'launch' ? 1 : 0);
   assert.equal(f.calls.filter(row => row[0] === 'launch').length, request === 'launch' ? 1 : 0);
+  if (mode === 'dual') {
+    assert.equal(f.starts[0].config.type, 'lldb');
+    assert.equal(f.starts[0].config.name, config.name + ' · Native');
+    assert.equal(f.starts[0].settings.parentSession, session);
+    const child = f.track(f.starts[0].config, 'child', session);
+    child.tracker.onDidSendMessage({ type: 'response', command: 'attach', success: true });
+    child.tracker.onDidSendMessage({ type: 'response', command: 'configurationDone', success: true });
+    await turn();
+  }
   f.ended.fire(session); await f.owner.dispose();
   assert.equal(f.calls.filter(row => row[0] === 'clear').length, request === 'launch' ? 1 : 0);
   assert.equal(f.calls.filter(row => row[0] === 'stop').length, 0, '已运行detach不强停应用');
@@ -157,9 +170,11 @@ test('引擎明确无configurationDone能力时以attach完成连接', async t =
   assert.equal(f.calls.filter(row => row[0] === 'resume').length, 1);
 });
 
-// 功能：预取消先于设备操作；输入宿主已取消token；输出取消错误和零调用。
+// 功能：预取消先于设备操作；输入宿主已取消 token；输出取消日志与零设备调用，不把日志计为设备动作。
 test('宿主预取消不查询设备', async t => {
   const f = fixture(); t.after(f.close); let disposed = 0;
   await assert.rejects(f.resolve({}, { isCancellationRequested: true, onCancellationRequested() { return { dispose: () => { disposed++; } }; } }), /cancelled/);
-  assert.deepEqual(f.calls, []); assert.equal(disposed, 1);
+  assert.deepEqual(f.calls.filter(row => row[0] !== 'log'), []);
+  assert.ok(f.calls.some(row => row[0] === 'log' && row[1].includes('已取消')));
+  assert.equal(disposed, 1);
 });

@@ -56,11 +56,8 @@
     "workspaceContains:settings.gradle",
     "workspaceContains:build.gradle.kts",
     "workspaceContains:settings.gradle.kts",
-    "onDebugResolve:android-tools",
-    "onDebugDynamicConfigurations:android-tools",
     "onDebugResolve:android-debug",
     "onDebugDynamicConfigurations:android-debug",
-    "onDebugResolve:lldb",
     "onDebugResolve:android-jvm",
     "onDebugDynamicConfigurations:android-jvm"
   ],
@@ -259,11 +256,6 @@
         "type": "android-debug",
         "label": "Android Debug",
         "languages": ["kotlin", "java", "c", "cpp"],
-        "variables": {
-          "pickAndroidProcess": "android-tools.pickAndroidProcess",
-          "abi": "android-tools.getBestAbi",
-          "mappedAbi": "android-tools.getBestMappedAbi"
-        },
         "configurationAttributes": {
           "attach": {
             "properties": {
@@ -271,7 +263,7 @@
               "serial": { "type": "string", "description": "Android device serial; omit to select a device." },
               "target": { "type": "string", "default": "select", "description": "Android serial, select, or last-selected." },
               "pid": { "type": ["integer", "string"], "description": "Optional process id." },
-              "processId": { "type": ["integer", "string"], "description": "Optional process id or android-tools.pickAndroidProcess result." },
+              "processId": { "type": ["integer", "string"], "description": "Optional process id." },
               "packageName": { "type": "string" },
               "projectRoot": { "type": "string", "default": "${workspaceFolder}" },
               "sourcePaths": { "oneOf": [{ "type": "array", "items": { "type": "string" } }, { "const": "auto" }] },
@@ -282,10 +274,9 @@
                 "properties": {
                   "sdkRoot": { "type": "string" },
                   "ndkRoot": { "type": "string" },
-                  "abiSupported": { "type": "array", "items": { "enum": ["armeabi", "armeabi-v7a", "arm64-v8a", "x86", "x86_64"] } },
-                  "abi": { "enum": ["auto", "select", "armeabi", "armeabi-v7a", "arm64-v8a", "x86", "x86_64"] },
-                  "abiMap": { "type": "object", "additionalProperties": { "type": "string" } },
-                  "symbolSearchPaths": { "type": "array", "items": { "type": "string" }, "description": "Directories containing unstripped .so files." }
+                  "abiSupported": { "type": "array", "minItems": 1, "items": { "enum": ["armeabi", "armeabi-v7a", "arm64-v8a", "x86", "x86_64"] }, "description": "可选 ABI 断言集合；真实 PID 检测到的 ABI 必须包含在此集合中。" },
+                  "abi": { "enum": ["auto", "armeabi", "armeabi-v7a", "arm64-v8a", "x86", "x86_64"], "description": "自动从真实 PID 检测 ABI；显式 canonical ABI 仅用于断言，必须与进程一致。" },
+                  "symbolSearchPaths": { "type": "array", "items": { "type": "string" }, "description": "未剥离 .so 符号目录；空数组表示从项目构建产物自动发现。" }
                 }
               },
               "java": {
@@ -321,10 +312,9 @@
                 "properties": {
                   "sdkRoot": { "type": "string" },
                   "ndkRoot": { "type": "string" },
-                  "abiSupported": { "type": "array", "items": { "enum": ["armeabi", "armeabi-v7a", "arm64-v8a", "x86", "x86_64"] } },
-                  "abi": { "enum": ["auto", "select", "armeabi", "armeabi-v7a", "arm64-v8a", "x86", "x86_64"] },
-                  "abiMap": { "type": "object", "additionalProperties": { "type": "string" } },
-                  "symbolSearchPaths": { "type": "array", "items": { "type": "string" }, "description": "Directories containing unstripped .so files." }
+                  "abiSupported": { "type": "array", "minItems": 1, "items": { "enum": ["armeabi", "armeabi-v7a", "arm64-v8a", "x86", "x86_64"] }, "description": "可选 ABI 断言集合；真实 PID 检测到的 ABI 必须包含在此集合中。" },
+                  "abi": { "enum": ["auto", "armeabi", "armeabi-v7a", "arm64-v8a", "x86", "x86_64"], "description": "自动从真实 PID 检测 ABI；显式 canonical ABI 仅用于断言，必须与进程一致。" },
+                  "symbolSearchPaths": { "type": "array", "items": { "type": "string" }, "description": "未剥离 .so 符号目录；空数组表示从项目构建产物自动发现。" }
                 }
               },
               "java": {
@@ -336,393 +326,28 @@
                   "projectRoot": { "type": "string", "default": "${workspaceFolder}" },
                   "sourcePaths": { "oneOf": [{ "type": "array", "items": { "type": "string" } }, { "const": "auto" }] },
                   "hostName": { "type": "string", "default": "127.0.0.1" },
-                  "port": { "type": "integer", "minimum": 0, "maximum": 65535 }, "preLaunchTask": { "type": "string" }, "adapterJvmArgs": { "type": "array", "items": { "type": "string" } },
-                  "mainClass": { "type": "string" },
-                  "classPaths": { "type": "array", "items": { "type": "string" } },
-                  "modulePaths": { "type": "array", "items": { "type": "string" } },
-                  "vmArgs": { "type": ["string", "array"], "items": { "type": "string" } },
-                  "args": { "type": ["string", "array"], "items": { "type": "string" } },
-                  "cwd": { "type": "string", "default": "${workspaceFolder}" },
-                  "env": { "type": "object" }
+                  "port": { "type": "integer", "minimum": 0, "maximum": 65535 }, "preLaunchTask": { "type": "string" }, "adapterJvmArgs": { "type": "array", "items": { "type": "string" } }
                 }
               }
             }
           }
         },
         "initialConfigurations": [
-          { "type": "android-debug", "request": "launch", "name": "Android: Native Debug Launch", "mode": "native", "target": "auto", "apkPath": "auto", "packageName": "auto", "launchActivity": "auto", "native": { "abi": "auto", "symbolSearchPaths": [] } },
-          { "type": "android-debug", "request": "attach", "name": "Android: Native Debug Attach", "mode": "native", "target": "auto", "pid": "auto", "native": {} },
+          { "type": "android-debug", "request": "launch", "name": "Android: Native Debug Launch", "mode": "native", "target": "auto", "apkPath": "auto", "packageName": "auto", "launchActivity": "auto", "native": { "symbolSearchPaths": [] } },
+          { "type": "android-debug", "request": "attach", "name": "Android: Native Debug Attach", "mode": "native", "target": "auto", "pid": "auto", "native": { "symbolSearchPaths": [] } },
           { "type": "android-debug", "request": "launch", "name": "Android: JVM Debug Launch", "mode": "java", "target": "auto", "apkPath": "auto", "packageName": "auto", "launchActivity": "auto", "java": { "type": "android-jvm", "name": "Android JVM", "sourcePaths": "auto", "adapterJvmArgs": [] } },
           { "type": "android-debug", "request": "attach", "name": "Android: JVM Debug Attach", "mode": "java", "target": "auto", "pid": "auto", "java": { "type": "android-jvm", "name": "Android JVM", "adapterJvmArgs": [] } },
-          { "type": "android-debug", "request": "launch", "name": "Android: Dual(Native and JVM) Debug Launch", "mode": "dual", "target": "auto", "apkPath": "auto", "packageName": "auto", "launchActivity": "auto", "native": { "abi": "auto", "symbolSearchPaths": [] }, "java": { "type": "android-jvm", "name": "Android JVM", "sourcePaths": "auto", "adapterJvmArgs": [] } },
-          { "type": "android-debug", "request": "attach", "name": "Android: Dual(Native and JVM) Debug Attach", "mode": "dual", "target": "auto", "pid": "auto", "native": {}, "java": { "type": "android-jvm", "name": "Android JVM", "adapterJvmArgs": [] } }
+          { "type": "android-debug", "request": "launch", "name": "Android: Dual(Native and JVM) Debug Launch", "mode": "dual", "target": "auto", "apkPath": "auto", "packageName": "auto", "launchActivity": "auto", "native": { "symbolSearchPaths": [] }, "java": { "type": "android-jvm", "name": "Android JVM", "sourcePaths": "auto", "adapterJvmArgs": [] } },
+          { "type": "android-debug", "request": "attach", "name": "Android: Dual(Native and JVM) Debug Attach", "mode": "dual", "target": "auto", "pid": "auto", "native": { "symbolSearchPaths": [] }, "java": { "type": "android-jvm", "name": "Android JVM", "adapterJvmArgs": [] } }
         ],
         "configurationSnippets": [
-          { "label": "Android: Native Debug Launch", "body": { "type": "android-debug", "request": "launch", "name": "Native Debug Launch", "mode": "native", "target": "select", "apkPath": "^\"\\${workspaceFolder}/${1:app}/build/outputs/apk/debug/app-debug.apk\"", "packageName": "${2:com.example.app}", "launchActivity": "${3:com.example.app.MainActivity}", "native": { "abi": "${4|select,armeabi,armeabi-v7a,arm64-v8a,x86,x86_64|}", "symbolSearchPaths": ["^\"\\${workspaceFolder}/${5:app}/build/intermediates/merged_native_libs/debug/mergeDebugNativeLibs/out/lib/\\${command:abi}/\""] } } },
-          { "label": "Android: Native Debug Attach", "body": { "type": "android-debug", "request": "attach", "name": "Native Debug Attach", "mode": "native", "target": "select", "processId": "^\"\\${command:android-tools.pickAndroidProcess}\"", "packageName": "${1:com.example.app}", "native": { "abi": "${2|select,armeabi,armeabi-v7a,arm64-v8a,x86,x86_64|}", "symbolSearchPaths": ["^\"\\${workspaceFolder}/${3:app}/build/intermediates/merged_native_libs/debug/mergeDebugNativeLibs/out/lib/\\${command:abi}/\""] } } },
+          { "label": "Android: Native Debug Launch", "body": { "type": "android-debug", "request": "launch", "name": "Native Debug Launch", "mode": "native", "target": "select", "apkPath": "^\"\\${workspaceFolder}/${1:app}/build/outputs/apk/debug/app-debug.apk\"", "packageName": "${2:com.example.app}", "launchActivity": "${3:com.example.app.MainActivity}", "native": { "symbolSearchPaths": [] } } },
+          { "label": "Android: Native Debug Attach", "body": { "type": "android-debug", "request": "attach", "name": "Native Debug Attach", "mode": "native", "target": "select", "pid": "auto", "packageName": "${1:com.example.app}", "native": { "symbolSearchPaths": [] } } },
           { "label": "Android: JVM Debug Launch", "body": { "type": "android-debug", "request": "launch", "name": "JVM Debug Launch", "mode": "java", "target": "select", "apkPath": "^\"\\${workspaceFolder}/${1:app}/build/outputs/apk/debug/app-debug.apk\"", "packageName": "${2:com.example.app}", "launchActivity": "${3:com.example.app.MainActivity}", "java": { "type": "android-jvm", "name": "Android JVM", "sourcePaths": ["^\"\\${workspaceFolder}/${4:app}/src/main/java\""], "adapterJvmArgs": [] } } },
-          { "label": "Android: JVM Debug Attach", "body": { "type": "android-debug", "request": "attach", "name": "JVM Debug Attach", "mode": "java", "target": "select", "processId": "^\"\\${command:android-tools.pickAndroidProcess}\"", "packageName": "${1:com.example.app}", "java": { "type": "android-jvm", "name": "Android JVM", "sourcePaths": ["^\"\\${workspaceFolder}/${2:app}/src/main/java\""], "adapterJvmArgs": [] } } },
-          { "label": "Android: Dual(Native and JVM) Debug Launch", "body": { "type": "android-debug", "request": "launch", "name": "Dual Debug Launch", "mode": "dual", "target": "select", "apkPath": "^\"\\${workspaceFolder}/${1:app}/build/outputs/apk/debug/app-debug.apk\"", "packageName": "${2:com.example.app}", "launchActivity": "${3:com.example.app.MainActivity}", "native": { "abi": "${4|select,armeabi,armeabi-v7a,arm64-v8a,x86,x86_64|}", "symbolSearchPaths": ["^\"\\${workspaceFolder}/${5:app}/build/intermediates/merged_native_libs/debug/mergeDebugNativeLibs/out/lib/\\${command:abi}/\""] }, "java": { "type": "android-jvm", "name": "Android JVM", "sourcePaths": ["^\"\\${workspaceFolder}/${6:app}/src/main/java\""], "adapterJvmArgs": [] } } },
-          { "label": "Android: Dual(Native and JVM) Debug Attach", "body": { "type": "android-debug", "request": "attach", "name": "Dual Debug Attach", "mode": "dual", "target": "select", "processId": "^\"\\${command:android-tools.pickAndroidProcess}\"", "packageName": "${1:com.example.app}", "native": { "abi": "${2|select,armeabi,armeabi-v7a,arm64-v8a,x86,x86_64|}", "symbolSearchPaths": ["^\"\\${workspaceFolder}/${3:app}/build/intermediates/merged_native_libs/debug/mergeDebugNativeLibs/out/lib/\\${command:abi}/\""] }, "java": { "type": "android-jvm", "name": "Android JVM", "sourcePaths": ["^\"\\${workspaceFolder}/${4:app}/src/main/java\""], "adapterJvmArgs": [] } } }
+          { "label": "Android: JVM Debug Attach", "body": { "type": "android-debug", "request": "attach", "name": "JVM Debug Attach", "mode": "java", "target": "select", "pid": "auto", "packageName": "${1:com.example.app}", "java": { "type": "android-jvm", "name": "Android JVM", "sourcePaths": ["^\"\\${workspaceFolder}/${2:app}/src/main/java\""], "adapterJvmArgs": [] } } },
+          { "label": "Android: Dual(Native and JVM) Debug Launch", "body": { "type": "android-debug", "request": "launch", "name": "Dual Debug Launch", "mode": "dual", "target": "select", "apkPath": "^\"\\${workspaceFolder}/${1:app}/build/outputs/apk/debug/app-debug.apk\"", "packageName": "${2:com.example.app}", "launchActivity": "${3:com.example.app.MainActivity}", "native": { "symbolSearchPaths": [] }, "java": { "type": "android-jvm", "name": "Android JVM", "sourcePaths": ["^\"\\${workspaceFolder}/${4:app}/src/main/java\""], "adapterJvmArgs": [] } } },
+          { "label": "Android: Dual(Native and JVM) Debug Attach", "body": { "type": "android-debug", "request": "attach", "name": "Dual Debug Attach", "mode": "dual", "target": "select", "pid": "auto", "packageName": "${1:com.example.app}", "native": { "symbolSearchPaths": [] }, "java": { "type": "android-jvm", "name": "Android JVM", "sourcePaths": ["^\"\\${workspaceFolder}/${2:app}/src/main/java\""], "adapterJvmArgs": [] } } }
         ]
-      },
-      {
-        "type": "android-tools",
-        "label": "Android Native",
-        "languages": [
-          "c",
-          "cpp"
-        ],
-        "variables": {
-          "pickAndroidProcess": "android-tools.pickAndroidProcess",
-          "abi": "android-tools.getBestAbi",
-          "mappedAbi": "android-tools.getBestMappedAbi"
-        },
-        "configurationAttributes": {
-          "attach": {
-            "properties": {
-              "serial": {
-                "type": "string",
-                "description": "Android device serial. Omit to select a device."
-              },
-              "pid": {
-                "type": [
-                  "integer",
-                  "string"
-                ],
-                "description": "Process id for attach."
-              },
-              "processId": {
-                "type": [
-                  "integer",
-                  "string"
-                ]
-              },
-              "packageName": {
-                "type": "string"
-              },
-              "launchActivity": {
-                "type": "string"
-              },
-              "apkPath": {
-                "type": "string"
-              },
-              "androidMode": {
-                "type": "string",
-                "enum": [
-                  "native"
-                ],
-                "default": "native"
-              },
-              "androidProjectRoot": {
-                "type": "string"
-              },
-              "androidSourceRoots": {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              },
-              "native": {
-                "description": "Configuration for native debugger.",
-                "type": "object",
-                "properties": {
-                  "sdkRoot": {
-                    "description": "Optional Android SDK root for this Native debug session.",
-                    "type": "string"
-                  },
-                  "ndkRoot": {
-                    "description": "Optional Android NDK root for this Native debug session.",
-                    "type": "string"
-                  },
-                  "abiSupported": {
-                    "description": "List of ABIs supported by the app",
-                    "type": "array",
-                    "items": {
-                      "enum": [
-                        "armeabi",
-                        "armeabi-v7a",
-                        "arm64-v8a",
-                        "x86",
-                        "x86_64"
-                      ]
-                    },
-                    "default": [
-                      "armeabi-v7a",
-                      "arm64-v8a",
-                      "x86",
-                      "x86_64"
-                    ]
-                  },
-                  "abi": {
-                    "description": "The ABI to be used in case of split APKs.",
-                    "enum": [
-                      "select",
-                      "armeabi",
-                      "armeabi-v7a",
-                      "arm64-v8a",
-                      "x86",
-                      "x86_64"
-                    ]
-                  },
-                  "abiMap": {
-                    "description": "Map android ABI to custom strings, use with ${command:mappedAbi}.",
-                    "type": "object",
-                    "properties": {
-                      "armeabi": {
-                        "type": "string"
-                      },
-                      "armeabi-v7a": {
-                        "type": "string"
-                      },
-                      "arm64-v8a": {
-                        "type": "string"
-                      },
-                      "x86": {
-                        "type": "string"
-                      },
-                      "x86_64": {
-                        "type": "string"
-                      }
-                    }
-                  },
-                  "symbolSearchPaths": {
-                    "description": "List of paths to where your unstripped so files are located.",
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    }
-                  }
-                }
-              },
-              "target": {
-                "type": "string",
-                "description": "Android serial, select, or last-selected."
-              },
-              "resumeProcess": {
-                "type": "boolean",
-                "description": "Resume a waiting VM after Native attach. Defaults to true for launch and false for attach."
-              }
-            }
-          },
-          "launch": {
-            "properties": {
-              "serial": {
-                "type": "string",
-                "description": "Android device serial. Omit to select a device."
-              },
-              "pid": {
-                "type": [
-                  "integer",
-                  "string"
-                ],
-                "description": "Process id for attach."
-              },
-              "processId": {
-                "type": [
-                  "integer",
-                  "string"
-                ]
-              },
-              "packageName": {
-                "type": "string"
-              },
-              "launchActivity": {
-                "type": "string"
-              },
-              "apkPath": {
-                "type": "string"
-              },
-              "androidMode": {
-                "type": "string",
-                "enum": [
-                  "native"
-                ],
-                "default": "native"
-              },
-              "androidProjectRoot": {
-                "type": "string"
-              },
-              "androidSourceRoots": {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              },
-              "native": {
-                "description": "Configuration for native debugger.",
-                "type": "object",
-                "properties": {
-                  "sdkRoot": {
-                    "description": "Optional Android SDK root for this Native debug session.",
-                    "type": "string"
-                  },
-                  "ndkRoot": {
-                    "description": "Optional Android NDK root for this Native debug session.",
-                    "type": "string"
-                  },
-                  "abiSupported": {
-                    "description": "List of ABIs supported by the app",
-                    "type": "array",
-                    "items": {
-                      "enum": [
-                        "armeabi",
-                        "armeabi-v7a",
-                        "arm64-v8a",
-                        "x86",
-                        "x86_64"
-                      ]
-                    },
-                    "default": [
-                      "armeabi-v7a",
-                      "arm64-v8a",
-                      "x86",
-                      "x86_64"
-                    ]
-                  },
-                  "abi": {
-                    "description": "The ABI to be used in case of split APKs.",
-                    "enum": [
-                      "select",
-                      "armeabi",
-                      "armeabi-v7a",
-                      "arm64-v8a",
-                      "x86",
-                      "x86_64"
-                    ]
-                  },
-                  "abiMap": {
-                    "description": "Map android ABI to custom strings, use with ${command:mappedAbi}.",
-                    "type": "object",
-                    "properties": {
-                      "armeabi": {
-                        "type": "string"
-                      },
-                      "armeabi-v7a": {
-                        "type": "string"
-                      },
-                      "arm64-v8a": {
-                        "type": "string"
-                      },
-                      "x86": {
-                        "type": "string"
-                      },
-                      "x86_64": {
-                        "type": "string"
-                      }
-                    }
-                  },
-                  "symbolSearchPaths": {
-                    "description": "List of paths to where your unstripped so files are located.",
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    }
-                  }
-                }
-              },
-              "target": {
-                "type": "string",
-                "description": "Android serial, select, or last-selected."
-              },
-              "resumeProcess": {
-                "type": "boolean",
-                "description": "Resume a waiting VM after Native attach. Defaults to true for launch and false for attach."
-              }
-            }
-          }
-        }
-      },
-      {
-        "type": "lldb",
-        "variables": {
-          "pickAndroidProcess": "android-tools.pickAndroidProcess",
-          "abi": "android-tools.getBestAbi",
-          "mappedAbi": "android-tools.getBestMappedAbi"
-        },
-        "configurationAttributes": {
-          "attach": {
-            "properties": {
-              "androidTarget": {
-                "description": "Target Android. Specify target serial number or `select` to select target.",
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "enum": [
-                      false,
-                      "select",
-                      "last-selected"
-                    ]
-                  }
-                ]
-              },
-              "androidPackageName": {
-                "description": "Package name of the app to debug",
-                "type": "string"
-              },
-              "androidAbiSupported": {
-                "description": "List of ABIs supported by the app",
-                "type": "array",
-                "items": {
-                  "enum": [
-                    "armeabi",
-                    "armeabi-v7a",
-                    "arm64-v8a",
-                    "x86",
-                    "x86_64"
-                  ]
-                },
-                "default": [
-                  "armeabi-v7a",
-                  "arm64-v8a",
-                  "x86",
-                  "x86_64"
-                ]
-              },
-              "androidAbi": {
-                "description": "The ABI that is installed in case of split APKs.",
-                "enum": [
-                  "select",
-                  "armeabi",
-                  "armeabi-v7a",
-                  "arm64-v8a",
-                  "x86",
-                  "x86_64"
-                ]
-              },
-              "androidAbiMap": {
-                "description": "Map of android abi to custom string",
-                "type": "object",
-                "properties": {
-                  "armeabi": {
-                    "type": "string"
-                  },
-                  "armeabi-v7a": {
-                    "type": "string"
-                  },
-                  "arm64-v8a": {
-                    "type": "string"
-                  },
-                  "x86": {
-                    "type": "string"
-                  },
-                  "x86_64": {
-                    "type": "string"
-                  }
-                }
-              },
-              "symbolSearchPaths": {
-                "description": "List of paths to where your unstripped so files are located",
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              }
-            }
-          }
-        }
       }
     ],
     "configuration": {
@@ -735,7 +360,7 @@
           "description": "JDK home for Gradle and the bundled Kotlin/Java debugger. When empty, use JAVA_HOME inherited by VS Code. The debugger requires JDK 17 or later with jdk.jdi."
         },
         "android-ide.jvmDebugger.adapterJvmArgs": { "type": "array", "items": { "type": "string" }, "default": ["-Xmx512m"] },
-        "android-ide.jvmDebugger.traceProtocol": { "type": "boolean", "default": false, "description": "Trace JVM DAP messages in the Android Kotlin/Java Debugger output channel." },
+        "android-ide.jvmDebugger.traceProtocol": { "type": "boolean", "default": false, "description": "Trace JVM DAP messages in the shared Android Attach output channel." },
         "android-ide.jvmDebugger.logLevel": { "type": "string", "enum": ["ERROR", "WARN", "INFO", "DEBUG", "TRACE"], "default": "INFO" },
         "android-ide.embeddedEmulator": {
           "type": "boolean",

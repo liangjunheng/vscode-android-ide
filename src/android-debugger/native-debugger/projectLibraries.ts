@@ -77,6 +77,26 @@ async function scanProject(root: string, concurrency: number, cancellation?: Sca
   return outputs;
 }
 
+/** 功能：递归枚举用户明确授权的目录；输入真实目录、并行度及取消状态；输出目录内全部普通 .so，不猜测项目结构或跟随链接；验证：native-project-libraries.test.js。 */
+async function scanExplicitDirectory(root: string, concurrency: number, cancellation?: ScanCancellation): Promise<Set<string>> {
+  const outputs = new Set<string>();
+  const queue = [root];
+  for (let index = 0; index < queue.length;) {
+    const batch = queue.slice(index, index + concurrency);
+    index += batch.length;
+    const rows = await scanBatch(batch.map(directory => async () => ({ directory, entries: await directoryEntries(directory) })), cancellation);
+    for (const { directory, entries } of rows) {
+      for (const entry of entries) {
+        if (entry.isSymbolicLink()) continue;
+        const filename = path.join(directory, entry.name);
+        if (entry.isDirectory()) queue.push(filename);
+        else if (entry.isFile() && entry.name.endsWith('.so')) outputs.add(filename);
+      }
+    }
+  }
+  return outputs;
+}
+
 function machineForAbi(abi: string | undefined): Set<number> | undefined {
   if (abi === undefined) return undefined;
   const machines: Record<string, number[]> = {
@@ -162,6 +182,47 @@ async function hasDwarf(filename: string, abi: string | undefined): Promise<bool
   }
 }
 
+/** 功能：按 ABI、DWARF 与边界校验库候选；输入候选路径、边界、ABI及取消状态；输出完整排序全集，不返回部分结果；验证：native-project-libraries.test.js。 */
+async function validateLibraries(candidates: Iterable<string>, boundary: string, abi: string | undefined, concurrency: number, cancellation?: ScanCancellation): Promise<string[]> {
+  const valid: (string | undefined)[] = [];
+  const paths = [...new Set(candidates)];
+  for (let index = 0; index < paths.length; index += concurrency) {
+    valid.push(...await scanBatch(paths.slice(index, index + concurrency).map(filename => async () => {
+      const actual = await fs.realpath(filename);
+      if (!inside(boundary, actual) || !path.basename(actual).endsWith('.so')) return undefined;
+      return await hasDwarf(actual, abi) ? actual : undefined;
+    }), cancellation));
+  }
+  return [...new Set(valid.filter((filename): filename is string => Boolean(filename)))].sort();
+}
+
+/** 功能：解析并扫描用户明确给出的文件或目录；输入绝对路径、ABI及取消状态；输出仅来自这些路径且通过 ELF/DWARF 校验的库；验证：native-symbol-selection.test.js、native-project-libraries.test.js。 */
+export async function discoverExplicitLibraries(searchPaths: readonly string[], abi?: string, cancellation?: ScanCancellation): Promise<string[]> {
+  checkCancelled(cancellation);
+  const concurrency = availableParallelism();
+  const candidates = new Map<string, string>();
+  for (const raw of searchPaths) {
+    checkCancelled(cancellation);
+    if (typeof raw !== 'string' || !path.isAbsolute(raw) || /[\x00-\x1f\x7f]/.test(raw)) throw new Error('Invalid Native symbol search path');
+    const stat = await fs.lstat(raw);
+    if (stat.isSymbolicLink()) throw new Error('Native symbol search path must not be a symbolic link: ' + raw);
+    if (stat.isDirectory()) {
+      const root = await fs.realpath(raw);
+      for (const filename of await scanExplicitDirectory(root, concurrency, cancellation)) candidates.set(filename, root);
+    } else if (stat.isFile()) {
+      if (!path.basename(raw).endsWith('.so')) throw new Error('Native symbol search file must be a .so: ' + raw);
+      const actual = await fs.realpath(raw);
+      candidates.set(actual, actual);
+    } else {
+      throw new Error('Native symbol search path must be a file or directory: ' + raw);
+    }
+  }
+  const byBoundary = new Map<string, string[]>();
+  for (const [filename, boundary] of candidates) (byBoundary.get(boundary) ?? (byBoundary.set(boundary, []), byBoundary.get(boundary)!)).push(filename);
+  const groups = await scanBatch([...byBoundary].map(([boundary, filenames]) => async () => validateLibraries(filenames, boundary, abi, concurrency, cancellation)), cancellation);
+  return [...new Set(groups.flat())].sort();
+}
+
 /** 功能：按每次读取的 CPU 可用并行度扫描校验项目库；输入根、ABI及取消状态；输出完整排序全集，失败或取消不返回部分结果；验证：native-project-libraries.test.js。 */
 export async function discoverProjectLibraries(projectRoot: string, abi?: string, cancellation?: ScanCancellation): Promise<string[]> {
   checkCancelled(cancellation);
@@ -169,15 +230,6 @@ export async function discoverProjectLibraries(projectRoot: string, abi?: string
   checkCancelled(cancellation);
   if (!project) return [];
   const concurrency = availableParallelism();
-  const candidates = [...await scanProject(project, concurrency, cancellation)];
-  const result = new Set<string>();
-  for (let index = 0; index < candidates.length; index += concurrency) {
-    const valid = await scanBatch(candidates.slice(index, index + concurrency).map(filename => async () => {
-      const actual = await fs.realpath(filename);
-      if (!inside(project, actual) || !path.basename(actual).endsWith('.so')) return undefined;
-      return await hasDwarf(actual, abi) ? actual : undefined;
-    }), cancellation);
-    for (const filename of valid) if (filename) result.add(filename);
-  }
-  return [...result].sort();
+  const candidates = await scanProject(project, concurrency, cancellation);
+  return validateLibraries(candidates, project, abi, concurrency, cancellation);
 }

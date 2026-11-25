@@ -5,113 +5,146 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { transformSync } = require('esbuild');
 
-/** 执行真实选择逻辑，仅替换已经独立验证来源/ELF的发现边界与VSCode UI；Node runner自动发现。 */
+/**
+ * 功能点：Native 符号库选择与 LLDB 模块命令。
+ * 受影响对象：nativeSymbols.ts 的显式路径权威、项目自动扫描、同名库选择、取消传播和命令转义。
+ * 复现路径：Node.js >= 22，使用隔离的项目根、ABI、AbortSignal 和发现边界调用公开函数。
+ * 测试范围：显式路径、项目扫描、同名库时间选择、取消、原始错误、控制字符和路径转义。
+ * 执行入口：由用户执行 node --test tests/native-symbol-selection.test.js。
+ * 预期结果：每次会话重新选择真实库；显式路径不回退；取消和发现错误原样传播；生成命令只包含安全的绝对路径。
+ * 判据：全部断言成立；本文件不依赖 storage、Memento、token 或文件选择器。
+ */
+
+const source = fs.readFileSync(path.join(__dirname, '..', 'src/android-debugger/native-debugger/nativeSymbols.ts'), 'utf8');
+
+/** 功能：装配真实 Native 符号选择模块；输入发现与 stat 边界；输出公开 API 和调用记录。 */
 function fixture() {
-  const f = { files: [], map: new Map(), calls: [], updates: [], modified: new Map(), written: new Map(), renamed: [] };
-  f.options = { projectRoot: path.resolve('project'), packageName: 'com.example.app', abi: 'arm64-v8a', storage: {
-    get(key) { if (f.storageError) throw f.storageError; return f.map.get(key); },
-    async update(key, value) { if (f.writeError) throw f.writeError; f.updates.push([key, value]); if (value === undefined) f.map.delete(key); else f.map.set(key, value); },
-  } };
-  const module = { exports: {} };
-  vm.runInNewContext(transformSync(fs.readFileSync('src/android-debugger/native-debugger/nativeSymbols.ts', 'utf8'), { loader: 'ts', format: 'cjs' }).code, {
-    module, exports: module.exports, require(id) {
-      if (id === 'vscode') return { window: { async showQuickPick(items, options, token) { f.calls.push({ items, options, token }); return f.pick ? f.pick(items, options) : items[0]; } } };
-      if (id === 'node:fs') return { promises: {
-        async stat(filename) { if (f.statError) throw f.statError; return { mtimeMs: f.modified.get(filename) ?? 0 }; },
-        async mkdir(directory) { f.directory = directory; },
-        async writeFile(filename, content, options) { if (f.fileError) throw f.fileError; assert.equal(options.flag, 'wx'); f.written.set(filename, content); },
-        async rename(from, to) { f.renamed.push(to); f.written.set(to, f.written.get(from)); f.written.delete(from); },
-        async rm(filename) { f.written.delete(filename); },
-      } };
-      if (id === './projectLibraries') return { async discoverProjectLibraries(root, abi) { f.discovery = { root, abi }; if (f.failure) throw f.failure; await f.onDiscover?.(); return f.files; } };
+  const f = {
+    projectRoot: path.resolve('native-project'),
+    explicit: [],
+    project: [],
+    modified: new Map(),
+    calls: [],
+    failure: undefined,
+  };
+  const moduleObject = { exports: {} };
+  vm.runInNewContext(transformSync(source, { loader: 'ts', format: 'cjs' }).code, {
+    module: moduleObject,
+    exports: moduleObject.exports,
+    require(id) {
+      if (id === 'node:fs/promises') {
+        return {
+          stat: async filename => {
+            if (f.statFailure) throw f.statFailure;
+            return { mtimeMs: f.modified.get(filename) ?? 0 };
+          },
+        };
+      }
+      if (id === './projectLibraries') {
+        return {
+          async discoverExplicitLibraries(paths, abi, cancellation) {
+            f.calls.push(['explicit', paths, abi, cancellation]);
+            if (f.failure) throw f.failure;
+            return f.explicit;
+          },
+          async discoverProjectLibraries(root, abi, cancellation) {
+            f.calls.push(['project', root, abi, cancellation]);
+            if (f.failure) throw f.failure;
+            return f.project;
+          },
+        };
+      }
       return require(id);
     },
+    process,
+    console,
+    Buffer,
   });
-  f.api = module.exports; return f;
+  f.api = moduleObject.exports;
+  return f;
 }
 
-/** 记录键只用于清除当前项目旧白名单，不允许删除其他项目/ABI记录。 */
-function key(options) { return 'androidNative.symbols:' + JSON.stringify([path.resolve(options.projectRoot), options.packageName, options.abi]); }
+/** 功能：比较跨 VM 返回的路径数组；输入实际与期望路径；输出无。 */
+function assertPaths(actual, expected) {
+  assert.deepEqual(Array.from(actual), expected);
+}
 
-/** 以宿主数组核验VM返回路径，避免跨realm原型干扰严格内容断言。 */
-function paths(actual, expected) { assert.deepEqual(Array.from(actual), expected); }
-
-test('Native automatically loads every unique project-built debug library without prompting or saving', async () => {
-  const f = fixture(); f.files = ['one/libengine.so', 'two/libpredict.so'].map(file => path.join(f.options.projectRoot, file));
-  paths(await f.api.selectNativeLibraries(['/external/unverified'], f.options), f.files);
-  assert.equal(f.calls.length, 0); assert.equal(f.updates.length, 0);
-  assert.deepEqual(f.discovery, { root: f.options.projectRoot, abi: 'arm64-v8a' });
-  f.files.push(path.join(f.options.projectRoot, 'new/libnew.so'));
-  paths(await f.api.selectNativeLibraries([], f.options), f.files); assert.equal(f.calls.length, 0);
+test('显式非空路径是唯一符号库来源', async () => {
+  const f = fixture();
+  f.explicit = ['/explicit/libapp.so'];
+  const signal = new AbortController().signal;
+  assertPaths(await f.api.selectNativeLibraries(['/explicit'], { projectRoot: f.projectRoot, abi: 'arm64-v8a', signal }), f.explicit);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0][0], 'explicit');
+  assert.equal(f.calls[0][1][0], '/explicit');
 });
 
-test('Native selects the latest same-name build and keeps every unique project library without prompting', async () => {
-  const f = fixture(), root = f.options.projectRoot;
-  const a = path.join(root, 'debug/libsame.so'), b = path.join(root, 'old/libsame.so'), unique = path.join(root, 'debug/libunique.so');
-  f.files = [unique, a, b, unique]; f.modified.set(a, 10); f.modified.set(b, 20);
-  paths(await f.api.selectNativeLibraries([], f.options), [unique, b]);
-  assert.equal(f.calls.length, 0); assert.equal(f.updates.length, 0);
+test('未提供显式路径时扫描当前项目且不保存选择结果', async () => {
+  const f = fixture();
+  f.project = [path.join(f.projectRoot, 'app', 'libone.so'), path.join(f.projectRoot, 'feature', 'libtwo.so')];
+  assertPaths(await f.api.selectNativeLibraries([], { projectRoot: f.projectRoot, abi: 'arm64-v8a', signal: new AbortController().signal }), f.project);
+  assert.deepEqual(f.calls.map(call => call[0]), ['project']);
 });
 
-test('Native reevaluates duplicate timestamps on every session and breaks ties deterministically', async () => {
-  const f = fixture(), root = f.options.projectRoot;
-  const a = path.join(root, 'one/libsame.so'), b = path.join(root, 'two/libsame.so'); f.files = [b, a];
-  paths(await f.api.selectNativeLibraries([], f.options), [a]);
-  f.modified.set(b, 30); paths(await f.api.selectNativeLibraries([], f.options), [b]);
-  f.modified.set(a, 40); paths(await f.api.selectNativeLibraries([], f.options), [a]);
-  assert.equal(f.calls.length, 0); assert.equal(f.updates.length, 0);
+test('每次会话都重新读取同名库时间并稳定选择最新路径', async () => {
+  const f = fixture();
+  const first = path.join(f.projectRoot, 'one', 'libsame.so');
+  const second = path.join(f.projectRoot, 'two', 'libsame.so');
+  const unique = path.join(f.projectRoot, 'three', 'libunique.so');
+  f.project = [first, second, unique, unique];
+  f.modified.set(first, 10);
+  f.modified.set(second, 20);
+  assertPaths(await f.api.selectNativeLibraries([], { projectRoot: f.projectRoot, abi: 'arm64-v8a', signal: new AbortController().signal }), [second, unique]);
+  f.modified.set(first, 30);
+  assertPaths(await f.api.selectNativeLibraries([], { projectRoot: f.projectRoot, abi: 'arm64-v8a', signal: new AbortController().signal }), [first, unique]);
+  f.modified.set(first, 30);
+  f.modified.set(second, 30);
+  assertPaths(await f.api.selectNativeLibraries([], { projectRoot: f.projectRoot, abi: 'arm64-v8a', signal: new AbortController().signal }), [first, unique]);
 });
 
-test('Native removes only the current obsolete selection and does not let it hide new project libraries', async () => {
-  const f = fixture(); const current = key(f.options), other = key({ ...f.options, packageName: 'com.other.app' });
-  f.map.set(current, { files: ['/wrong/prebuilt.so'], directories: [] }); f.map.set(other, { files: ['/other.so'], directories: [] });
-  f.files = [path.join(f.options.projectRoot, 'liba.so'), path.join(f.options.projectRoot, 'libb.so')];
-  paths(await f.api.selectNativeLibraries([], f.options), f.files);
-  assert.equal(f.map.has(current), false); assert.equal(f.map.has(other), true);
-  assert.deepEqual(f.updates, [[current, undefined]]); assert.equal(f.calls.length, 0);
+test('取消在发现前和发现后都直接传播且不返回部分结果', async () => {
+  const f = fixture();
+  const early = new AbortController();
+  early.abort(new Error('取消符号发现'));
+  await assert.rejects(f.api.selectNativeLibraries([], { projectRoot: f.projectRoot, abi: 'arm64-v8a', signal: early.signal }), error => error === early.signal.reason);
+  assert.equal(f.calls.length, 0);
+
+  const late = new AbortController();
+  f.project = ['/project/lib.so'];
+  f.failure = undefined;
+  const pending = f.api.selectNativeLibraries([], { projectRoot: f.projectRoot, abi: 'arm64-v8a', signal: late.signal });
+  late.abort(new Error('发现过程中取消'));
+  await assert.rejects(pending, error => error === late.signal.reason);
 });
 
-test('Native missing project outputs do not ask for external libraries or manufacture symbols', async () => {
-  const f = fixture(); paths(await f.api.selectNativeLibraries(['/external'], f.options), []);
-  assert.equal(f.calls.length, 0); assert.equal(f.updates.length, 0);
-  f.storageError = new Error('must not access storage');
-  paths(await f.api.selectNativeLibraries([], { ...f.options, projectRoot: undefined }), []);
+test('符号发现和 stat 错误不被吞掉或回退', async () => {
+  const f = fixture();
+  f.failure = Object.assign(new Error('项目扫描失败'), { code: 'EACCES' });
+  await assert.rejects(f.api.selectNativeLibraries([], { projectRoot: f.projectRoot, abi: 'arm64-v8a', signal: new AbortController().signal }), error => error === f.failure);
+  f.failure = undefined;
+  f.project = ['/project/one/libsame.so', '/project/two/libsame.so'];
+  f.statFailure = Object.assign(new Error('符号库 stat 失败'), { code: 'EIO' });
+  await assert.rejects(f.api.selectNativeLibraries([], { projectRoot: f.projectRoot, abi: 'arm64-v8a', signal: new AbortController().signal }), error => error === f.statFailure);
 });
 
-test('Native timestamp read failures are visible rather than selecting a stale duplicate', async () => {
-  const f = fixture(); f.files = ['a/libsame.so', 'b/libsame.so'].map(file => path.join(f.options.projectRoot, file));
-  f.statError = Object.assign(new Error('denied'), { code: 'EACCES' });
-  await assert.rejects(f.api.selectNativeLibraries([], f.options), { code: 'EACCES' });
-  assert.equal(f.calls.length, 0); assert.equal(f.updates.length, 0);
-});
-
-test('Native cancellation before discovery or during discovery creates no UI or record', async () => {
-  const f = fixture(), token = { isCancellationRequested: true }; const options = { ...f.options, token };
-  assert.equal(await f.api.selectNativeLibraries([], options), undefined); assert.equal(f.discovery, undefined);
-  token.isCancellationRequested = false; f.onDiscover = () => { token.isCancellationRequested = true; };
-  assert.equal(await f.api.selectNativeLibraries([], options), undefined); assert.equal(f.calls.length, 0); assert.equal(f.updates.length, 0);
-});
-
-test('Native project discovery and storage failures remain explicit', async () => {
-  const f = fixture(); f.failure = Object.assign(new Error('build record denied'), { code: 'EACCES' });
-  await assert.rejects(f.api.selectNativeLibraries([], f.options), { code: 'EACCES' }); assert.equal(f.calls.length, 0);
-  f.failure = undefined; f.storageError = new Error('storage unavailable');
-  await assert.rejects(f.api.selectNativeLibraries([], f.options), /storage unavailable/);
-  f.storageError = undefined; f.map.set(key(f.options), {}); f.writeError = new Error('cannot clear obsolete record');
-  await assert.rejects(f.api.selectNativeLibraries([], f.options), /cannot clear/); assert.equal(f.map.size, 1);
-});
-
-test('Native same-name automatic selection never invokes a file picker', async () => {
-  const f = fixture(); f.files = ['a/libsame.so', 'b/libsame.so'].map(file => path.join(f.options.projectRoot, file));
-  f.pick = () => { throw new Error('No manual picker is permitted'); };
-  paths(await f.api.selectNativeLibraries(['/external'], f.options), [f.files[0]]);
+test('没有项目根时不猜测外部路径', async () => {
+  const f = fixture();
+  assert.deepEqual(await f.api.selectNativeLibraries([], { abi: 'arm64-v8a', signal: new AbortController().signal }), []);
   assert.equal(f.calls.length, 0);
 });
 
-test('Native module commands preserve exact paths and reject command separators', () => {
-  const f = fixture(), windows = path.win32.join('C:/', 'native symbols', 'module "quoted"', 'libapp.so');
-  paths(f.api.nativeLibraryCommands([windows, "/tmp/O'Brien/libapp.so"]), [
-    'target modules add -- ' + JSON.stringify(windows), 'target modules add -- "/tmp/O\'Brien/libapp.so"',
+test('模块命令保留绝对路径并拒绝控制字符', () => {
+  const f = fixture();
+  const windows = path.win32.join('C:/', 'native symbols', 'module "quoted"', 'libapp.so');
+  assertPaths(f.api.nativeLibraryCommands([windows, "/tmp/O'Brien/libapp.so"]), [
+    'target modules add -- "' + windows.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"',
+    'target modules add -- "/tmp/O\'Brien/libapp.so"',
   ]);
   for (const character of ['\r', '\n', '\0']) assert.throws(() => f.api.nativeLibraryCommands(['/tmp/a' + character + '.so']), /control characters/);
+});
+
+// 入口保留生产 API 的精简边界，旧 storage/Memento/token 选择协议不再作为兼容测试。
+test('符号选择模块不暴露旧持久化选择入口', () => {
+  const f = fixture();
+  assert.deepEqual(Object.keys(f.api).sort(), ['nativeLibraryCommands', 'selectNativeLibraries']);
 });

@@ -59,7 +59,6 @@ test('public target validation rejects unsafe serial PID aliases and unsupported
   assert.throws(() => api.createAndroidDebugConfiguration(config, { serial: 'phone', pid: 41, processId: 42 }), /Invalid Android process id/);
   assert.throws(() => api.createAndroidDebugConfiguration({ ...config, pid: 41, processId: 42 }, { serial: 'phone' }), /Conflicting Android process ids/);
   assert.throws(() => api.createAndroidDebugConfiguration(config, { serial: 'phone', mode: 'invalid' }), /Unsupported/);
-  assert.throws(() => api.createAndroidDebugConfiguration({ ...config, type: 'android-tools' }, { serial: 'phone', mode: 'java' }), /Unsupported Android debug mode/);
   assert.throws(() => api.createAndroidDebugConfiguration({ ...config, request: 'invalid' }, { serial: 'phone' }), /Invalid Android/);
 });
 

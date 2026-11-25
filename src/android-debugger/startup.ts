@@ -39,7 +39,7 @@ export function reportDebugConnection(config: vscode.DebugConfiguration, connect
 
 /** 功能：等待已登记的真实连接；输入配置；输出附加及配置结果，外部调试器由宿主结果负责。 */
 export async function waitDebugConnection(config: vscode.DebugConfiguration): Promise<void> {
-  if (config.type === 'android-debug' || config.type === 'android-tools' || (config.type === 'android-jvm' && config.android)) {
+  if (config.type === 'android-debug' || (config.type === 'android-jvm' && config.android)) {
     const operation = [...pending].find(value => value.config.name === config.name && value.config.serial === config.serial);
     if (!operation) throw new Error('Android startup is not registered');
     await operation.connected;

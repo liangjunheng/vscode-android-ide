@@ -65,6 +65,7 @@ class DebugSession(
     val sources: SourceIndex,
     val events: DebugEvents,
     val process: Process? = null,
+    private val connection: VmConnector.Operation? = null,
 ) {
     val threadIds = ThreadIds()
     val frames = Handles<FrameRef>()
@@ -98,34 +99,38 @@ class DebugSession(
     private val startEventLock = Any()
     @Volatile private var configured = false
     @Volatile private var disposed = false
-    @Volatile private var terminatedSent = false
+    private val lifecycleLock = Any()
+    private var eventThread: Thread? = null
     private val coroutineSteps = CopyOnWriteArrayList<StepContext>()
 
     // ====================================================================== lifecycle
 
-    fun start() {
+    /** 功能：在连接操作持有 VM 时安装事件请求；输入已连接 VM；输出失败交由连接所有者回收。 */
+    fun prepare() {
+        check(!disposed && eventThread == null) { "Session already started or closed" }
         val erm = vm.eventRequestManager()
         erm.createThreadStartRequest().apply {
             setSuspendPolicy(EventRequest.SUSPEND_NONE)
-            platformThreadsOnly(this)
             enable()
         }
         erm.createThreadDeathRequest().apply {
             setSuspendPolicy(EventRequest.SUSPEND_NONE)
-            platformThreadsOnly(this)
             enable()
         }
-        Thread(::eventLoop, "kda-jdi-events").apply { isDaemon = true }.start()
     }
 
-    /** JDK 21+: avoid an event per virtual thread (Spring Boot with virtual threads creates many). */
-    private fun platformThreadsOnly(request: EventRequest) {
-        runCatching { request.javaClass.getMethod("addPlatformThreadsOnly").invoke(request) }
+    /** 功能：发布后启动唯一事件线程；前置条件为 prepare 已完成；输出仅创建本地线程，不执行阻塞 JDI。 */
+    fun start() {
+        synchronized(lifecycleLock) {
+            check(!disposed && eventThread == null) { "Session already started or closed" }
+            eventThread = Thread(::eventLoop, "kda-jdi-events").apply { isDaemon = true; start() }
+        }
     }
 
-    /** 功能：原子交接已配置状态及启动挂起；输入 DAP 配置完成；输出恰好一次恢复；验证：StartResumeTest。 */
+    /** 功能：原子交接配置完成及启动挂起；输入 DAP 配置完成；输出对已持有启动事件恰好一次恢复。 */
     fun configurationDone() {
         val pending = synchronized(startEventLock) {
+            if (disposed) return
             configured = true
             startEventSet.also { startEventSet = null }
         }
@@ -135,37 +140,61 @@ class DebugSession(
         }
     }
 
-    fun disconnect(terminateDebuggee: Boolean) {
-        if (disposed) return
-        try {
-            if (terminateDebuggee) {
-                Log.info("Terminating debuggee")
-                runCatching { vm.exit(0) }
-                process?.destroy()
-            } else {
-                runCatching { breakpoints.clearAll() }
-                runCatching { resumeAll() }
-                startEventSet?.let { runCatching { it.resume() } }
-                vm.dispose()   // detaches, drops all requests and resumes all threads
-            }
-        } catch (e: VMDisconnectedException) {
-            // already gone
-        } finally {
+    /** 功能：主动结束会话；输入是否终止自有 launch 目标；输出外部 attach 始终只分离并通知结束。 */
+    fun disconnect(terminateDebuggee: Boolean) = finish(terminateDebuggee)
+
+    /** 功能：回收未发布的候选会话；前置条件为连接操作已取消并负责 VM；输出仅清理本地状态，不发送事件。 */
+    fun abort() = finish(null, notify = false)
+
+    /** 功能：归并 VM 自然断开；输出关闭传输、执行器及本地句柄。 */
+    private fun onDisconnected() = finish(null)
+
+    /**
+     * 功能：以一次状态交接认领结束路径，阻塞 JDI 释放在锁外执行。
+     * 输入：null 为传输已断开，false 分离，true 终止；notify 决定是否通知已发布会话结束。
+     * 输出：单次关闭传输及本地资源；ART 在 JDWP 断连重置中解除调试挂起，不等待远端 Dispose 回复。
+     * 验证：源码锁测试精确还原生命周期适配；ART 恢复行为本次未做设备验证。
+     */
+    private fun finish(terminateDebuggee: Boolean?, notify: Boolean = true) {
+        val thread = synchronized(lifecycleLock) {
+            if (disposed) return
             disposed = true
-            worker.shutdownNow()
-            watchdog.shutdownNow()
+            eventThread
+        }
+        worker.shutdownNow()
+        watchdog.shutdownNow()
+        if (thread !== Thread.currentThread()) thread?.interrupt()
+        synchronized(startEventLock) { startEventSet = null }
+        try {
+            if (terminateDebuggee == true && !config.isAttach) {
+                // 仅终止由 launch 创建的目标；外部 attach 即使收到终止标志也只分离。
+                process?.let { owned -> cleanup("terminate process") { owned.destroyForcibly() } }
+            }
+        } finally {
+            // 关闭自有传输即结束 JDI 收包线程；ART 的 JDWP EOF 路径负责恢复调试挂起。
+            // 此处不调用 vm.dispose，也不声称已收到远端分离确认。
+            connection?.close()
+            frames.clear()
+            variables.clear()
+            values.clearCache()
+            stackCache.clear()
+            stops.clear()
+            pinned.clear()
+            coroutineSteps.clear()
+            invokingThreads.clear()
+            if (notify) {
+                try {
+                    process?.takeIf { !it.isAlive }?.let { events.exited(it.exitValue()) }
+                } finally {
+                    events.terminated()
+                }
+            }
         }
     }
 
-    private fun onDisconnected() {
-        if (terminatedSent) return
-        terminatedSent = true
-        disposed = true
-        process?.let { p ->
-            runCatching { p.waitFor(2, TimeUnit.SECONDS) }
-            if (!p.isAlive) events.exited(p.exitValue())
-        }
-        events.terminated()
+    /** 功能：执行结束资源释放；输入步骤名及动作；输出预期 VM 断开与其他异常均有警告记录。 */
+    private fun cleanup(step: String, action: () -> Unit) {
+        try { action() } catch (e: Exception) { Log.warn("Session cleanup failed: $step", e) }
     }
 
     // ====================================================================== event loop
@@ -183,31 +212,45 @@ class DebugSession(
         object Hold : Outcome
     }
 
+    /** 功能：消费 JDI 事件；输出中断、自然断开和事件循环失败均进入统一清理。 */
     private fun eventLoop() {
-        val queue = vm.eventQueue()
-        while (!disposed) {
-            val set = try {
-                queue.remove()
-            } catch (e: InterruptedException) {
-                break
-            } catch (e: VMDisconnectedException) {
-                onDisconnected(); break
+        try {
+            val queue = vm.eventQueue()
+            while (!disposed) {
+                val set = queue.remove()
+                if (disposed) break
+                try {
+                    handleEventSet(set)
+                } catch (e: VMDisconnectedException) {
+                    onDisconnected()
+                    break
+                } catch (e: Exception) {
+                    Log.error("Error while handling JDI events $set", e)
+                    if (!disposed) cleanup("resume event set") { set.resume() }
+                }
             }
-            try {
-                handleEventSet(set)
-            } catch (e: VMDisconnectedException) {
-                onDisconnected(); break
-            } catch (e: Exception) {
-                Log.error("Error while handling JDI events $set", e)
-                runCatching { set.resume() }
-            }
+        } catch (e: InterruptedException) {
+            if (!disposed) Log.warn("JDI event loop interrupted", e)
+            Thread.currentThread().interrupt()
+        } catch (e: VMDisconnectedException) {
+            Log.debug { "JDI VM disconnected: $e" }
+            onDisconnected()
+        } catch (e: Exception) {
+            Log.error("JDI event loop failed", e)
+        } finally {
+            finish(if (disposed) null else !config.isAttach)
         }
     }
 
+    /** 功能：处理一组事件；输入 JDI 事件集合；输出自然断开不再恢复事件，其余按停点策略分派。 */
     private fun handleEventSet(set: EventSet) {
         Log.trace { "EventSet policy=${set.suspendPolicy()} ${set.joinToString { it.javaClass.simpleName }}" }
+        if (set.any { it is VMDisconnectEvent }) {
+            onDisconnected()
+            return
+        }
         val outcomes = set.map { ev -> ev to handleEvent(ev, set) }
-        if (outcomes.any { it.second === Outcome.Hold }) return
+        if (disposed || outcomes.any { it.second === Outcome.Hold }) return
         val thread = outcomes.firstNotNullOfOrNull { (ev, _) -> threadOf(ev) }
         val stops = outcomes.mapNotNull { it.second as? Outcome.Stop }
         if (stops.isNotEmpty() && thread != null) {
@@ -220,9 +263,11 @@ class DebugSession(
                     val results = deferred.map { d ->
                         try { d.compute() } catch (e: Exception) {
                             Log.warn("Breakpoint evaluation failed", e)
+                            if (disposed) return@execute
                             Outcome.Stop("breakpoint", description = "Breakpoint condition error: ${e.message}")
                         }
                     }
+                    if (disposed) return@execute
                     val s = results.filterIsInstance<Outcome.Stop>()
                     if (s.isNotEmpty()) reportStop(thread, set, merge(s)) else set.resume()
                 } catch (e: VMDisconnectedException) {
@@ -246,11 +291,12 @@ class DebugSession(
         else -> null
     }
 
+    /** 功能：处理尚未结束会话的单个事件；输入事件及所属集合；输出继续、挂起或延迟计算。 */
     private fun handleEvent(ev: Event, set: EventSet): Outcome = when (ev) {
         is VMStartEvent -> {
             val suspending = set.suspendPolicy() != EventRequest.SUSPEND_NONE
             synchronized(startEventLock) {
-                if (suspending && !configured) {
+                if (suspending && !configured && !disposed) {
                     startEventSet = set
                     Outcome.Hold
                 } else Outcome.Resume
@@ -270,7 +316,6 @@ class DebugSession(
             Outcome.Resume
         }
         is VMDeathEvent -> Outcome.Resume
-        is VMDisconnectEvent -> { onDisconnected(); Outcome.Resume }
         else -> Outcome.Resume
     }
 
@@ -435,22 +480,18 @@ class DebugSession(
         val result = LinkedHashMap<Long, ThreadReference>()
         runCatching { vm.allThreads() }.getOrDefault(emptyList()).forEach { result[it.uniqueID()] = it }
         val live = result.values.filter { runCatching { it.status() != ThreadReference.THREAD_STATUS_ZOMBIE }.getOrDefault(true) }
-        // Virtual threads are not listed by allThreads() but must be visible while stopped.
+        // 合并已记录但未出现在当前枚举结果中的停止线程，保留其线程和栈查询入口。
         val stopped = stops.values.map { it.thread }.filter { s -> live.none { it.uniqueID() == s.uniqueID() } }
         return live + stopped
     }
 
-    fun threadName(t: ThreadReference): String {
-        val virtual = isVirtual(t)
-        val name = runCatching { t.name() }.getOrDefault("<unknown>").ifEmpty { "virtual-thread-${t.uniqueID()}" }
-        return if (virtual) "$name (virtual)" else name
-    }
-
-    /** JDK 21+ `ThreadReference.isVirtual()`, looked up via the public interface (adapter may run on 17). */
-    fun isVirtual(t: ThreadReference): Boolean =
-        isVirtualMethod?.let { m -> runCatching { m.invoke(t) as Boolean }.getOrDefault(false) } ?: false
-
-    private val isVirtualMethod = runCatching { ThreadReference::class.java.getMethod("isVirtual") }.getOrNull()
+    /**
+     * 功能：读取普通 ART 线程的原始名称，不添加虚拟线程标记或替代名称。
+     * 输入：当前会话的线程引用。
+     * 输出：原样返回名称（含空名），读取错误直接传播。
+     * 验证：tests/jvm-build.test.js 精确逆转本适配并核对上游摘要；本次按要求未执行。
+     */
+    fun threadName(t: ThreadReference): String = t.name()
 
     fun threadByUid(uid: Long): ThreadReference? =
         stops[uid]?.thread ?: allThreads().firstOrNull { it.uniqueID() == uid }

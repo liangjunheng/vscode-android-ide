@@ -6,6 +6,7 @@ import type { NativeConnection } from './contracts';
 import { nativeToolchainOverrides, resolveNativeToolchain, validateNativeAbis } from './nativeToolchain';
 import { nativeLibraryCommands, selectNativeLibraries } from './nativeSymbols';
 import { NativeForwardLease } from './forwardLease';
+import { readProjectLocalConfig } from '../../projectLocalConfig';
 
 /** 当前项目的只读包名与 ABI 来源；未知返回 undefined，读取错误直接传播。 */
 export type NativePackageResolver = (folder?: vscode.WorkspaceFolder) => string | { packageName?: string; abiSupported?: string[] } | undefined;
@@ -25,34 +26,6 @@ function stringArray(value: unknown, name: string): asserts value is string[] {
   if (!Array.isArray(value) || value.some(item => typeof item !== 'string' || /[\0\r\n]/.test(item))) throw new Error('Invalid Native ' + name + ': expected a string array without command separators');
 }
 
-/** 功能：桥接取消通知；输入当前连接信号；输出只供符号发现使用的宿主令牌，不进入引擎配置。 */
-function cancellationToken(signal: AbortSignal): vscode.CancellationToken {
-  return {
-    get isCancellationRequested() { return signal.aborted; },
-    // 订阅者显式释放监听，连接本身不留下额外取消资源。
-    onCancellationRequested(listener, thisArgs, disposables) {
-      const notify = (): void => { listener.call(thisArgs, undefined); };
-      signal.addEventListener('abort', notify, { once: true });
-      const subscription = { dispose: () => signal.removeEventListener('abort', notify) };
-      disposables?.push(subscription);
-      return subscription;
-    },
-  };
-}
-
-/** 功能：提供本次符号选择的临时存储；输入无持久化存储的连接；输出独立 Memento，不共享项目或连接资源。 */
-function symbolStorage(): vscode.Memento {
-  const values = new Map<string, unknown>();
-  return {
-    // 读取本次符号记录，缺失遵循 Memento 的默认值契约。
-    get: <T>(key: string, defaultValue?: T): T | undefined => values.has(key) ? values.get(key) as T : defaultValue,
-    // 仅更新本次连接的符号记录，不伪造工作区持久化。
-    update: async (key, value) => { if (value === undefined) values.delete(key); else values.set(key, value); },
-    // 返回本次存储键，不持有 server 或转发。
-    keys: () => [...values.keys()],
-  };
-}
-
 /** 功能：规范化用户 PID；输入数字或十进制数字字符串；输出正安全整数，拒绝隐式类型转换。 */
 function processId(value: unknown): number {
   const result = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
@@ -60,15 +33,16 @@ function processId(value: unknown): number {
   return result;
 }
 
-/** 功能点：为确定的 Android 进程准备独立 Native 连接。
- * 受影响对象：prepareNativeConnection、工具链、ABI、项目符号、LLDB 命令、server 与转发租约。
- * 复现路径：主会话完成 Debug/Attach 身份解析后传入 PID、DebugDevice、最终配置及取消信号；Java 不调用此入口。
- * 测试范围：身份与路径边界、SDK/NDK、ABI 交集、真实库命令、用户引擎选项、迟到取消、失败聚合及幂等关闭。
- * 执行入口：node --test tests/native-codelldb.test.js。
- * 预期结果：返回可交给 CodeLLDB 的 attach 配置，关闭与回滚只回收本次 server 和转发，不管理应用或 JVM。
- * 判据：目标不可被用户选项覆盖；无私有字段及 signal 泄露；资源只关闭一次且全部错误可见。
- * 功能：顺序准备连接；输入已解析目标与可选 workspaceState；输出真实 LLDB 配置及显式 close，失败统一回滚。 */
-export async function prepareNativeConnection(input: vscode.DebugConfiguration, pid: number, device: DebugDevice, signal: AbortSignal, folder?: vscode.WorkspaceFolder, storage?: vscode.Memento): Promise<NativeConnection> {
+/**
+ * 功能：为已确认设备和 PID 准备 Native 连接；Dual 无库时明确不启用，Native-only 可无符号附加。
+ * 输入：公开配置、真实目标身份、取消信号、项目目录及逐行诊断回调。
+ * 输出：拥有 server/转发的连接，或 Dual 无项目符号时的 undefined；错误直接传播，不切换其他调试器。
+ */
+export async function prepareNativeConnection(input: vscode.DebugConfiguration, pid: number, device: DebugDevice, signal: AbortSignal, folder: vscode.WorkspaceFolder | undefined, diagnostic: (message: string) => void): Promise<NativeConnection | undefined> {
+  /** 功能：隔离单次诊断回调故障；输入阶段信息；输出诊断或 W 警告，不影响调试资源状态；验证：tests/native-codelldb.test.js。 */
+  const report = (message: string): void => {
+    try { diagnostic?.(message); } catch (error) { console.warn('W: Native 调试诊断输出失败', error); }
+  };
   signal.throwIfAborted();
   if (input.type === 'android-jvm' || input.mode === 'java') throw new Error('Java configuration must not prepare a Native connection');
   if (typeof pid !== 'number' || processId(pid) !== pid) throw new Error('Native connection requires a positive integer PID');
@@ -94,7 +68,7 @@ export async function prepareNativeConnection(input: vscode.DebugConfiguration, 
   const explicitRoot = native.projectRoot ?? input.projectRoot;
   const projectRoot = explicitRoot === undefined ? androidRoot : absolutePath(explicitRoot, base ?? androidRoot);
   const options = { ...input, ...native };
-  for (const key of ['initCommands', 'exitCommands', 'postRunCommands', 'sourcePaths', 'symbolSearchPaths']) {
+  for (const key of ['initCommands', 'preRunCommands', 'exitCommands', 'postRunCommands', 'sourcePaths', 'symbolSearchPaths']) {
     for (const source of [input, native]) if (source[key] !== undefined) stringArray(source[key], key);
     if (options[key] !== undefined) options[key] = [...options[key]];
   }
@@ -110,16 +84,23 @@ export async function prepareNativeConnection(input: vscode.DebugConfiguration, 
   const overrides = nativeToolchainOverrides(native);
   for (const key of ['sdkRoot', 'ndkRoot'] as const) if (overrides[key] !== undefined) overrides[key] = absolutePath(overrides[key], projectRoot);
   validateNativeAbis(native);
-  const toolchain = resolveNativeToolchain(androidRoot, overrides);
-  const supported = await device.abis(packageName, signal);
+  report('读取目标 PID 的实际架构');
+  const abi = await device.processAbi(packageName, pid, signal);
   signal.throwIfAborted();
-  validateNativeAbis({ abiSupported: supported });
-  const candidates = supported.filter((abi: string) => !native.abiSupported || native.abiSupported.includes(abi));
-  const abi = native.abi === undefined || native.abi === 'select' ? candidates[0] : native.abi;
-  if (!abi || !candidates.includes(abi)) throw new Error('Cannot find appropriate ABI to use');
-  const selected = await android.getDeviceFromUDID(serial, androidRoot, toolchain);
-  if (selected.state !== 'device') throw new Error('Android device is not online: ' + serial);
-  const target = { ...selected, udid: serial, androidProjectRoot: androidRoot, androidNativeToolchain: toolchain };
+  report('进程 ABI：' + abi);
+  validateNativeAbis({ abiSupported: [abi] });
+  if ((native.abi !== undefined && native.abi !== abi) || (native.abiSupported && !native.abiSupported.includes(abi))) throw new Error('Native ABI does not match target process: ' + abi);
+  // 配置来源按职责选择，不在一次搜索失败后更换范围：launch 显式非空路径优先，否则使用本项目本机配置，均未指定才扫描项目产物。
+  const configuredSymbols = options.symbolSearchPaths;
+  const symbolPaths = configuredSymbols?.length ? configuredSymbols : readProjectLocalConfig(androidRoot).debugger?.symbolSearchPaths ?? [];
+  const libraries = await selectNativeLibraries(symbolPaths, { projectRoot, abi, signal });
+  report(`项目符号发现完成：${libraries.length} 个库`);
+  for (const library of libraries) report('项目符号库：' + library);
+  if (!libraries.length && input.mode === 'dual') return undefined;
+  if (!libraries.length) report('未发现项目符号库：Native-only 仍附加实际进程，不加载项目符号。');
+  report('解析 Native 工具链并复用已确认设备');
+  const toolchain = resolveNativeToolchain(androidRoot, overrides);
+  const target = { udid: serial, state: 'device' };
   let server: Awaited<ReturnType<typeof android.startLldbServer>> | undefined;
   let forwarding: NativeForwardLease | undefined;
   let closing: Promise<void> | undefined;
@@ -129,37 +110,34 @@ export async function prepareNativeConnection(input: vscode.DebugConfiguration, 
     const errors = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected').map(result => result.reason);
     if (errors.length) throw new AggregateError(errors, 'Native server and forward cleanup failed');
   });
-  const symbols = selectNativeLibraries(options.symbolSearchPaths ?? [], { projectRoot, packageName, abi, storage: storage ?? symbolStorage(), token: cancellationToken(signal) });
-  const deployment = android.startLldbServer(target, packageName, abi);
-  const forwardingPreparation = android.getDeviceAdb(target).then(adb => NativeForwardLease.create(serial, adb));
+  const backend = android.getDeviceAdb(target, toolchain);
+  report('并行部署 lldb-server 与记录 Native 转发基线');
+  const deployment = android.startLldbServer(backend, packageName, abi, toolchain, report, signal);
+  const forwardingPreparation = NativeForwardLease.create(serial, backend);
   try {
-    const [symbolResult, deploymentResult, forwardingResult] = await Promise.allSettled([symbols, deployment, forwardingPreparation]);
+    const [deploymentResult, forwardingResult] = await Promise.allSettled([deployment, forwardingPreparation]);
     if (deploymentResult.status === 'fulfilled') server = deploymentResult.value;
     if (forwardingResult.status === 'fulfilled') forwarding = forwardingResult.value;
-    const failures = [symbolResult, deploymentResult, forwardingResult].filter((result): result is PromiseRejectedResult => result.status === 'rejected').map(result => result.reason);
-    if (failures.length) throw failures.length === 1 ? failures[0] : new AggregateError(failures, 'Native preparation failed');
+    const failures = [deploymentResult, forwardingResult].filter((result): result is PromiseRejectedResult => result.status === 'rejected').map(result => result.reason);
+    if (failures.length) throw new AggregateError(failures, 'Native preparation failed');
     signal.throwIfAborted();
-    const libraries = symbolResult.status === 'fulfilled' ? symbolResult.value : undefined;
-    if (!libraries || !server) throw new Error('Native preparation did not produce required resources');
+    if (!server) throw new Error('Native preparation did not produce required server');
     if (typeof server.socket !== 'string' || !/^\/?[\w./-]+$/.test(server.socket)) throw new Error('Invalid Native server socket');
     const libraryCommands = nativeLibraryCommands(libraries);
-    if (!libraries.length) void vscode.window.showWarningMessage('未找到当前项目和 ABI 的 Native 调试库，不会加载项目符号；尚未确认调试器连接成功。');
-    signal.throwIfAborted();
     if (!forwarding) throw new Error('Native forwarding preparation did not produce a lease');
     const config: vscode.DebugConfiguration = {
-      ...options, type: 'lldb', request: 'attach', pid, processId: pid, serial, packageName, androidPackageName: packageName,
+      ...options, type: 'lldb', request: 'attach', pid, processId: pid, serial, packageName,
       projectRoot, androidProjectRoot: androidRoot, androidAbi: abi, androidLldbServerSocket: server.socket,
       platform: 'remote-android', stopOnEntry,
       initCommands: [forwarding.command, 'platform select remote-android', `platform connect unix-abstract-connect://[${serial}]${server.socket}`,
         'settings set plugin.jit-loader.gdb.enable off', ...(options.initCommands ?? [])],
-      preRunCommands: ['process handle SIGBUS SIGSEGV --pass true --stop false --notify false',
-        'breakpoint set --shlib libart.so --name art_sigsegv_fault', 'breakpoint set --shlib libart.so --name art_sigbus_fault', ...(options.preRunCommands ?? [])],
+      preRunCommands: ['process handle SIGBUS SIGSEGV --pass true --stop false --notify false', ...(options.preRunCommands ?? [])],
       postRunCommands: [...libraryCommands, ...(options.postRunCommands ?? [])],
-      exitCommands: [...(options.exitCommands ?? []), 'platform disconnect', 'log disable lldb platform'],
+      exitCommands: [...(options.exitCommands ?? []), 'log disable lldb platform'],
     };
-    for (const key of ['signal', 'native', 'java', 'android', 'mode', 'androidMode', 'target', 'androidTarget', 'apkPath', 'launchActivity', 'resumeProcess',
-      'androidNativeToolchain', 'androidNativeLibraries', 'androidAbiSupported', 'androidAbiMap', 'androidSourceRoots', 'androidJdwpPort', 'androidLaunchPrepared',
-      'abi', 'abiSupported', 'abiMap', 'sdkRoot', 'ndkRoot', 'hostName', 'port', 'adapterJvmArgs', 'classPaths', 'modulePaths', 'projectName', 'stepFilters']) delete config[key];
+    for (const key of ['signal', 'native', 'java', 'android', 'mode', 'target', 'apkPath', 'launchActivity', 'resumeProcess',
+      'androidSourceRoots', 'androidLaunchPrepared',
+      'abi', 'abiSupported', 'sdkRoot', 'ndkRoot', 'hostName', 'port', 'adapterJvmArgs', 'classPaths', 'modulePaths', 'projectName', 'stepFilters']) delete config[key];
     return { config, close };
   } catch (error) {
     try { await close(); } catch (cleanup) { throw new AggregateError([error, cleanup], 'Native connection preparation and rollback failed'); }

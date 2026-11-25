@@ -40,7 +40,7 @@ function fixture(mode = 'native') {
         f.calls.push(['start', config]);
         f.onStart?.();
         if (f.reject) return false;
-        const resolved = { ...config, type: config.type === 'android-debug' ? (config.mode === 'java' ? 'android-jvm' : 'android-tools') : config.type };
+        const resolved = { ...config, type: config.type === 'android-debug' ? 'android-jvm' : config.type };
         startup.reportDebugConnection(resolved, Promise.resolve());
         f.report({ id: 'session', configuration: resolved });
         return true;

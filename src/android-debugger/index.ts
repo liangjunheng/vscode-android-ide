@@ -17,7 +17,7 @@ export function getAndroidDebugConfigurations(): vscode.DebugConfiguration[] {
   return ['native', 'java', 'dual'].flatMap(mode => ['launch', 'attach'].map(request => ({
     type: 'android-debug', name: `Android: ${mode === 'native' ? 'Native' : mode === 'java' ? 'JVM' : 'Dual(Native and JVM)'} Debug ${request === 'launch' ? 'Launch' : 'Attach'}`,
     request, mode, target: 'auto', ...(request === 'launch' ? { apkPath: 'auto', packageName: 'auto', launchActivity: 'auto' } : { pid: 'auto' }),
-    ...(mode !== 'java' ? { native: { ...(request === 'launch' ? { abi: 'auto', symbolSearchPaths: [] } : {}) } } : {}),
+    ...(mode !== 'java' ? { native: { symbolSearchPaths: [] } } : {}),
     ...(mode !== 'native' ? { java: { type: 'android-jvm', name: 'Android JVM', adapterJvmArgs: [], ...(request === 'launch' ? { sourcePaths: 'auto' } : {}) } } : {}),
   })));
 }
@@ -60,10 +60,10 @@ export function createAndroidDebugConfiguration(input: vscode.DebugConfiguration
     if (value !== undefined && !String(value).includes('${') && (!/^\d+$/.test(String(value)) || !Number.isSafeInteger(Number(value)) || Number(value) <= 0)) throw new Error('Invalid Android process id');
   }
   if (config.pid !== undefined && config.processId !== undefined && !String(config.pid).includes('${') && !String(config.processId).includes('${') && Number(config.pid) !== Number(config.processId)) throw new Error('Conflicting Android process ids');
-  const mode = target.mode ?? config.mode ?? config.androidMode ?? 'native';
-  if (['android-debug', 'android-tools'].includes(config.type) && (!['native', 'java', 'dual'].includes(mode) || (config.type === 'android-tools' && mode !== 'native'))) throw new Error('Unsupported Android debug mode');
+  const mode = target.mode ?? config.mode ?? 'native';
+  if (config.type === 'android-debug' && !['native', 'java', 'dual'].includes(mode)) throw new Error('Unsupported Android debug mode');
   return { ...config, serial: target.serial, ...(target.packageName && !config.packageName ? { packageName: target.packageName } : {}),
-    ...(['android-debug', 'android-tools'].includes(config.type) ? { target: target.serial, mode } : {}),
+    ...(config.type === 'android-debug' ? { target: target.serial, mode } : {}),
     ...(pid !== undefined ? { request: 'attach', pid, processId: pid } : {}) };
 }
 

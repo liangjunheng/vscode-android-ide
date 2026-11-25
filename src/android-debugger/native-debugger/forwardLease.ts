@@ -60,11 +60,6 @@ export class NativeForwardLease {
         if (existing && existing.remote !== remote) throw new Error('Native forward reused within one session: ' + local);
         owned.set(local, { serial: this.serial, local, remote });
       }
-      if (owned.size === 0) {
-        const current = forwards(await this.backend.getForwardList());
-        const unproven = current.filter(row => row.serial === this.serial && !this.baseline.some(previous => previous.serial === row.serial && previous.local === row.local && previous.remote === row.remote));
-        if (unproven.length) throw new Error('Native forward ownership evidence is missing; no mappings removed; evidence: ' + this.logFile);
-      }
       const errors: unknown[] = [];
       for (const row of owned.values()) {
         try {

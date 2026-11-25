@@ -57,10 +57,12 @@
     }
   ],
   "adaptations": [
-    "Native parent uses the migrated original DebugAdapterDescriptorFactory and DebugAdapter method structure; only the Native branch is active. Host callbacks prepare and release CodeLLDB server resources.",
-    "launchActivity is resolved through cmd package when omitted.",
-    "ADB/NDK resolution delegates to this extension sdk.ts/projectLocalConfig.",
-    "cleanup waits server/forward and aggregates errors; no swallowed failure.",
-    "JVM/Kotlin/profiler are excluded from native registration."
+    "Dual 由 JVM 主会话和 Native 子会话组成；旧 Native parent/DAP 代理与设备/ABI选择上下文已删除，来源快照仅保留溯源。",
+    "通过 ADB 和 run-as 直接 exec lldb-server，不使用自定义 launcher 或构建时 NDK 交叉编译。",
+    "远端 PID 回执仅确认进程归属；lldb-server listen 成功后原子写 socket-file，限时可取消检查且必须精确匹配本轮 socket 后才交付配置，不重试调试连接；实际连接成功仍由 CodeLLDB attach/configurationDone 确认。",
+    "Native 复用已确认设备身份；Dual 无项目符号库时不部署 server、不启动 Native 子会话，Native-only 保留无符号进程附加。",
+    "Attach 完成后对未启动 Native 的原因输出黄色警告；实际符号库逐个输出绝对路径。",
+    "ADB/NDK 使用当前项目工具链配置；真实错误直接传播，不切换调试模式。",
+    "清理等待自有会话退出并回收 server/forward，聚合错误。"
   ]
 }

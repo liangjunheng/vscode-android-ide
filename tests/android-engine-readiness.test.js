@@ -21,7 +21,7 @@ test('startup按公开name与serial匹配转换后的引擎配置', () => {
   for (const changes of [{ name: '外来' }, { serial: 'other' }]) assert.equal(api.debugStartupSignal({ ...config, ...changes }), undefined);
   assert.throws(() => api.registerDebugStartup({ ...config }, new AbortController().signal), /already starting/);
   assert.equal(JSON.stringify(config), before); release(); release(); assert.equal(api.debugStartupSignal(config), undefined);
-  assert.deepEqual(Object.keys(api).sort(), ['debugCancellationToken', 'debugStartupSignal', 'registerDebugStartup']);
+  assert.deepEqual(Object.keys(api).sort(), ['debugCancellationToken', 'debugStartupSignal', 'registerDebugStartup', 'reportDebugConnection', 'waitDebugConnection']);
 });
 
 // 功能：不同调用独立注销；输入同名不同设备及同设备不同名；输出只移除所属登记。
