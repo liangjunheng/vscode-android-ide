@@ -1,11 +1,11 @@
 /**
  * 功能点：真实投屏 Webview 的工具栏、导航、输入、传输和状态交互回归。
- * 受影响对象：src/runningDevices.ts 生成的 HTML 与脚本、media/icons/power.svg 和 media/icons/restart-device.svg，以及投屏工具栏各按钮。
- * 复现路径：Node>=22，转译真实投屏类并替换 VS Code 和设备依赖，加载仓库的图标资源，生成工具栏并执行按钮绑定及消息入口。
- * 测试范围：电源和重启图标等大且均有外圆，重启显示红色、位于电源右侧并沿用 reboot 事件；覆盖窄窗布局、异常反馈和既有投屏交互。
+ * 受影响对象：src/runningDevices.ts 的视频背压、录屏进程、重启生命周期、HTML 与脚本，以及电源和重启图标。
+ * 复现路径：Node>=22，转译真实投屏类并替换 VS Code、子进程和设备依赖，模拟 ACK 堵塞、录屏启动错误及设备切换。
+ * 测试范围：既有视频背压和解码端关键帧恢复、录屏错误清理及工具栏、布局、状态和交互回归；电源保留开口环，重启采用荣耀电源菜单的八向圆头短线，留空中心，与电源保持同线宽，保留原视口、主题配色和消息接线；分隔符位于重启与音量、音量与旋转、旋转与截图之间，录屏与更多之间不设分隔符。
  * 执行入口：node --test tests/mirror-interaction.test.js。
- * 预期结果：电源图标的外圈直径保持原电源符号宽度，重启外圈等大且为红色，工具栏顺序及各按钮命令不变。
- * 判据：按钮顺序、资源接线、外圈尺寸、颜色、回转箭头、消息负载或任一既有交互断言失败即判定不通过。
+ * 预期结果：宿主遵循既有背压策略，解码端可在关键帧恢复；录屏错误可见且状态清理；两个图标清晰、等大、语义明确，既有交互保持不变。
+ * 判据：所有状态、事件、所有权、视频消息、图标结构和交互断言均通过，否则不通过。
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -471,7 +471,7 @@ test('mirror navigation icons shrink by one fifth and vertical padding by one th
 });
 
 
-// 核对真实 HTML 中的工具组、外圆回转箭头及各按钮接线；重启紧跟电源，录屏计时仍在工具栏外。
+// 核对真实 HTML 中的工具组、分隔符位置、图标及各按钮接线；录屏计时仍在工具栏外。
 test('mirror toolbar shares frame width with edge buttons and keeps all tool commands', () => {
   const html = fixture().html;
   assert.match(html, /<div id="wrap"><div id="stage"><div id="bar">/);
@@ -483,21 +483,26 @@ test('mirror toolbar shares frame width with edge buttons and keeps all tool com
   assert.match(buttons.at(-1), /id="more"/);
   assert.equal(bar.split('class="sep"').length - 1, 3);
   const groups = Array.from(bar.matchAll(new RegExp('<div class="tool-group" role="group" aria-label="([^"]+)">(.*?)</div>', 'gs')));
-  assert.deepEqual(groups.map(g => g[1]), ['Power, restart and volume', 'Rotation', 'Capture', 'Device tools']);
-  assert.deepEqual(groups.map(g => Array.from(g[2].matchAll(/<button[^>]*(?:data-k|id)="([^"]+)"/g), m => m[1])), [['26', 'ref', '24', '25'], ['rotl', 'rotr'], ['shot', 'rec'], ['more']]);
+  assert.deepEqual(groups.map(g => g[1]), ['Power and restart', 'Volume', 'Rotation', 'Capture', 'Device tools']);
+  assert.deepEqual(groups.map(g => Array.from(g[2].matchAll(/<button[^>]*(?:data-k|id)="([^"]+)"/g), m => m[1])), [['26', 'ref'], ['24', '25'], ['rotl', 'rotr'], ['shot', 'rec'], ['more']]);
+  const separator = '<span class="sep" aria-hidden="true"></span>';
+  assert.deepEqual(groups.slice(0, -1).map((g, i) => bar.slice(g.index + g[0].length, groups[i + 1].index).trim()), [separator, separator, separator, '']);
   const powerButton = bar.match(/<button data-k="26"[^>]*>([\s\S]*?)<\/button>/);
   const restartButton = bar.match(/<button id="ref"[^>]*>([\s\S]*?)<\/button>/);
   assert.equal(powerButton?.[1], powerDeviceIcon);
   assert.equal(restartButton?.[1], restartDeviceIcon);
   assert.notEqual(restartButton?.[1], powerButton?.[1]);
-  assert.match(restartDeviceIcon, /<svg[^>]+fill="none"[^>]+stroke="currentColor"/);
+  assert.match(restartDeviceIcon, /<svg[^>]+fill="none"[^>]+stroke="currentColor"[^>]+stroke-width="1\.2"/);
   assert.match(powerDeviceIcon, /<svg width="16" height="16" viewBox="0 0 16 16"/);
   assert.match(restartDeviceIcon, /<svg width="16" height="16" viewBox="0 0 16 16"/);
-  assert.match(powerDeviceIcon, /<circle cx="8" cy="8" r="5\.5"/);
-  assert.match(restartDeviceIcon, /<circle cx="8" cy="8" r="5\.5"/);
-  assert.match(html, /#ref\{color:#db3b4b\}/);
-  assert.match(restartDeviceIcon, /<path d="M[\d. ]+A[\d. ]+ 0 1 0 [\d. ]+"\s*\/>/);
-  assert.match(restartDeviceIcon, /<path d="M[\d.]+ [\d.]+ [\d.]+ [\d.]+ [\d.]+ [\d.]+"\s*\/>/);
+  assert.match(powerDeviceIcon, /stroke-width="1\.2"/);
+  assert.match(powerDeviceIcon, /M8 2\.25V7\.75/);
+  assert.match(powerDeviceIcon, /A5\.5 5\.5 0 1 1/);
+  assert.match(restartDeviceIcon, /stroke-linecap="round"/);
+  assert.match(restartDeviceIcon, /<path d="M8 2\.5v2\.2m0 6\.6v2\.2M2\.5 8h2\.2m6\.6 0h2\.2M4\.11 4\.11l1\.56 1\.56m4\.66 4\.66 1\.56 1\.56m0-7\.78-1\.56 1\.56m-4\.66 4\.66-1\.56 1\.56"\/>/);
+  assert.doesNotMatch(restartDeviceIcon, /<circle\b|<g\b|fill-rule=/);
+  assert.doesNotMatch(powerDeviceIcon, /<circle\b|<g\b/);
+  assert.match(html, /#ref\{color:var\(--vscode-errorForeground,var\(--vscode-testing-iconFailed\)\)\}/);
   assert.equal(bar.includes('codicon-debug-restart'), false);
   assert.ok(!bar.includes('id="timer"'));
   assert.match(html, /id="status"><div id="msg">No device<\/div><span id="timer"><\/span>/);

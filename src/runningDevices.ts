@@ -642,7 +642,7 @@ export class RunningDeviceView implements vscode.WebviewViewProvider {
 // 输入资源和模式，在设备选择框后输出投屏/Explorer/Processes图标组，不生成Wi-Fi按钮；build-panel-ui与device-view-mode回归验证同排顺序、移除绑定与四态恢复。
 // 输入资源和 mirrorVisible 配置，输出含初始 mirror-hidden/data-mirror-visible 的页面；npm test build panel initial mirror state 与 bridge 回归验证初始状态和资源传递。
 // 共享下拉资源随页面生成；npm test 的 dropdown 接线断言及 LOGCAT_BROWSER=1 dropdown 回归验证图标、主题和原生选择。
-// 功能：生成设备面板及共享构建栏，投屏电源和重启图标等大带外圈，重启图标为红色。
+// 功能：生成设备面板及共享构建栏，投屏电源和重启图标共用尺寸，重启采用红色八向圆头短线。
 // 输入：Webview、图标及页面资源；前置条件是资源 URI 与设备视图模式已准备完成。
 // 输出：页面 HTML，提供唯一 build-target-build ID、原生变体选择、独立加载节点和顺序明确的投屏工具栏，不改变其他业务接线。
 // 验证：tests/build-panel-ui.test.js 的模板接线；tests/logcat-browser.test.js 的 run mode、variants search、240px布局及加载回归；tests/mirror-interaction.test.js 的重启按钮位置、图标和 reboot 事件。
@@ -668,7 +668,7 @@ body{margin:0;padding:0;gap:0;font-family:var(--vscode-font-family);color:var(--
 #bar button{flex:0 1 30px;min-width:0}
 #bar button svg{max-width:100%;height:auto;max-height:20px}
 #bar button .codicon{max-width:100%;overflow:hidden}
-#ref{color:#db3b4b}
+#ref{color:var(--vscode-errorForeground,var(--vscode-testing-iconFailed))}
 button{background:transparent;color:var(--vscode-icon-foreground);border:0;width:30px;height:30px;padding:0;cursor:pointer;border-radius:5px;display:inline-flex;align-items:center;justify-content:center;font-size:16px}
 button:hover{background:var(--vscode-toolbar-hoverBackground)}
 button svg{width:20px;height:20px}
@@ -715,9 +715,10 @@ body.empty #empty{display:flex}
 <div id="menu"><div id="m-frame">Show Device Frame</div><div id="m-ext">Extended Controls</div><div id="m-log">Show Logcat</div></div>
 <div id="empty"><img class="dk" src="${art.dark}" alt=""><img class="lt" src="${art.light}" alt="">
 <div>To mirror a physical device, connect it via USB cable or over Wi-Fi.<br>To launch a virtual device, start one from <a id="open-dm">Select Device</a>.</div></div>
-<div id="wrap"><div id="stage"><div id="bar"><div class="tool-group" role="group" aria-label="Power, restart and volume">
+<div id="wrap"><div id="stage"><div id="bar"><div class="tool-group" role="group" aria-label="Power and restart">
 <button data-k="26" title="Power">${icons['power']}</button>
 <button id="ref" title="Restart device" aria-label="Restart device">${icons['restart-device']}</button>
+</div><span class="sep" aria-hidden="true"></span><div class="tool-group" role="group" aria-label="Volume">
 <button data-k="24" title="Volume up">${icons['volume-up']}</button>
 <button data-k="25" title="Volume down">${icons['volume-down']}</button>
 </div><span class="sep" aria-hidden="true"></span><div class="tool-group" role="group" aria-label="Rotation">
@@ -726,7 +727,7 @@ body.empty #empty{display:flex}
 </div><span class="sep" aria-hidden="true"></span><div class="tool-group" role="group" aria-label="Capture">
 <button id="shot" title="Take screenshot">${icons['screenshot']}</button>
 <button id="rec" title="Record screen">${icons['record']}</button>
-</div><span class="sep" aria-hidden="true"></span><div class="tool-group" role="group" aria-label="Device tools">
+</div><div class="tool-group" role="group" aria-label="Device tools">
 <button id="more" title="More"><i class="codicon codicon-kebab-vertical"></i></button></div></div>
 <div id="frame" data-state="loading"><div id="placeholder" role="status" aria-live="polite"><i class="codicon codicon-loading codicon-modifier-spin" aria-hidden="true"></i><span id="placeholder-text">正在加载...</span></div><img id="screen" tabindex="0" draggable="false"><canvas id="cv" tabindex="0"></canvas><img id="bk" draggable="false" alt=""><img id="fg" draggable="false" alt=""></div><div id="navigation" role="group" aria-label="Android navigation">
 <button data-k="4" title="Back" aria-label="Back">${icons['back']}</button>
