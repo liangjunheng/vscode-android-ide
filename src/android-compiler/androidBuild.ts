@@ -770,10 +770,10 @@ export class AndroidBuildController implements vscode.Disposable {
     }
   }
 
-  // 功能：独占分派面板动作；同一设备栏动作允许停止后重执行，其他并发动作仍拒绝。
-  // 输入：面板动作、选择值和设备序列号；相同刷新共享进行中的 Promise。
-  // 输出：重执行在旧资源释放后启动，清理失败时保留原状态，不启动新任务。
-  // 验证：node --test tests/android-build.test.js，覆盖 operation output、真实模型、选择持久化、互斥、失败传播和取消。
+  // 功能：独占分派面板动作；加载期仅当前动作可重执行，运行期允许工具栏模式切换，Launch 禁止切至 Attach。
+  // 输入：面板动作、选择值和设备序列号；相同刷新共享进行中的 Promise，切换前校验当前目标能力。
+  // 输出：重执行与切换均等待旧资源完整释放，清理失败时不启动新任务，Logcat 原有运行约束不变。
+  // 验证：node --test tests/android-build.test.js，覆盖 debug toolbar 的切换矩阵、能力、清理等待、失败、取消及原有操作回归。
   async handle(message: any, serial?: string): Promise<void> {
     const started = performance.now();
     if (this.disposed) throw new Error('Android build controller is disposed');
@@ -786,15 +786,25 @@ export class AndroidBuildController implements vscode.Disposable {
     if (message.action === 'stop') { this.repeatAction = undefined; return this.stop(); }
     if (message.action === 'refresh' && !this.stopping && !this.operation?.controller.signal.aborted && this.operation?.action === 'refresh') return this.operation.done;
     if (this.stopping || this.cleanupPending) throw new Error('An Android operation is already running');
-    const repeat = TOOLBAR_ACTIONS.find(action => action === message.action && (this.operation?.action ?? this.activeAction) === action
-      && (this.operation || this.launched || this.debugSession));
+    const toolbarAction = TOOLBAR_ACTIONS.find(action => action === message.action);
+    const currentAction = this.operation?.action ?? this.activeAction;
+    const hasSession = !!(this.launched || this.debugSession);
+    const repeat = toolbarAction && currentAction === toolbarAction && (this.operation || hasSession);
+    const switching = toolbarAction && !this.operation && hasSession && TOOLBAR_ACTIONS.some(action => action === currentAction);
     if (this.operation && !repeat) throw new Error('An Android operation is already running');
     if (!vscode.workspace.isTrusted) {
       const error = 'Workspace is not trusted';
       this.cachedProjects = undefined; this.projects = []; this.projectId = ''; this.targetId = '';
       this.state('Unavailable', error); throw new Error(error);
     }
-    if (repeat) {
+    if (repeat || switching) {
+      const project = this.projects.find(project => project.id === this.projectId);
+      const target = buildTargets(project).find(target => target.id === this.targetId);
+      if (!project || !target) throw new Error('Select a Gradle project and Android variant first.');
+      if (!serial || !/^[\w.:-]+$/.test(serial)) throw new Error('Select an online device serial first.');
+      if (toolbarAction !== 'runApp' && !target.debuggable) throw new Error('The selected Android variant is not debuggable according to AGP.');
+      if (toolbarAction !== 'debugAttach' && !target.installable) throw new Error('The selected Android variant has no Gradle install task.');
+      if (currentAction === 'debugLaunch' && toolbarAction === 'debugAttach') throw new Error('Stop Debug Launch before attaching.');
       this.repeatAction = { message, serial };
       return this.stop();
     }
@@ -889,8 +899,11 @@ export class AndroidBuildController implements vscode.Disposable {
       this.debugTermination = undefined;
       if (this.launched) {
         const app = this.launched;
-        const cleanup: Operation = { controller: new AbortController(), done: Promise.resolve() };
-        await this.run(cleanup, adbPath(), ['-s', app.serial, 'shell', 'am', 'force-stop', app.packageName], app.cwd);
+        // Run 转 Attach 需要保留附加目标进程；交出 Run 的启动归属后，Attach 只负责调试连接与分离。
+        if (!(this.activeAction === 'runApp' && this.repeatAction?.message.action === 'debugAttach')) {
+          const cleanup: Operation = { controller: new AbortController(), done: Promise.resolve() };
+          await this.run(cleanup, adbPath(), ['-s', app.serial, 'shell', 'am', 'force-stop', app.packageName], app.cwd);
+        }
         this.launched = undefined;
       }
     }).then(async () => {

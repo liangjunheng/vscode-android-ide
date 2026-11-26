@@ -1425,13 +1425,13 @@ test('android-build run installs selected package and stop owns original serial'
   await f.controller.dispose();
 });
 
-// 功能点：设备工具栏固定 Dual，当前动作清理后重执行。
-// 受影响对象：AndroidBuildController、Run、Debug Launch、Debug Attach 和 Stop。
-// 复现路径：刷新可安装可调试变体，启动每个动作，再点同一动作及 Stop。
-// 测试范围：固定模式、互斥、清理等待、Attach 不停止进程和普通 Run。
+// 功能点：设备工具栏固定 Dual，当前动作清理后重执行及跨模式切换。
+// 受影响对象：AndroidBuildController.handle/stop、Run、Debug Launch、Debug Attach 和 Stop。
+// 复现路径：刷新可安装可调试变体，启动每个动作，再点同一动作、其他模式及 Stop。
+// 测试范围：固定模式、切换矩阵、加载互斥、能力检查、清理失败与等待、Stop 撤销、Attach 不停止外部进程。
 // 执行入口：node --test --test-name-pattern="debug toolbar" tests/android-build.test.js。
-// 预期结果：重执行仅在旧会话清理后启动，只有 Launch 请求终止应用。
-// 判据：调用、状态和清理顺序全匹配；真机行为另验。
+// 预期结果：仅在旧会话清理成功后重执行或切换；Launch 禁止切到 Attach；非法请求不清理原会话。
+// 判据：调用、状态和清理顺序全匹配；使用受控宿主替身，不代替真机行为。
 test('android-build debug toolbar repeats Dual actions after cleanup', async t => {
   const f = fixture(t); await f.action('refresh');
   await assert.rejects(f.action('debugMode', 'native'), /Invalid build panel action/);
@@ -1439,7 +1439,7 @@ test('android-build debug toolbar repeats Dual actions after cleanup', async t =
     await f.action(action, undefined, 'phone');
     assert.equal(f.last().activeAction, action);
     assert.equal(f.debugCalls.at(-1)[1].mode, 'dual');
-    await assert.rejects(f.action('runApp', undefined, 'phone'), /Stop the current/);
+    if (action === 'debugLaunch') await assert.rejects(f.action('debugAttach', undefined, 'phone'), /Stop Debug Launch/);
     const gate = Promise.withResolvers(), before = f.debugCalls.length;
     f.groupCleanup = gate.promise;
     const repeat = f.action(action, undefined, 'phone');
@@ -1459,6 +1459,67 @@ test('android-build debug toolbar repeats Dual actions after cleanup', async t =
   assert.ok(f.calls.at(-1).args.includes('start'));
   assert.ok(!f.calls.at(-1).args.includes('-D'));
   await f.action('stop'); await f.controller.dispose();
+});
+
+// 功能：验证运行中的工具栏切换矩阵与清理屏障。
+// 输入：受控安装、启动、调试连接和清理 Promise；前置条件是 AGP 能力有效。
+// 输出：精确检查切换顺序、Run 转 Attach 保留目标、失败及取消不误启动。
+// 验证：node --test --test-name-pattern="debug toolbar switches" tests/android-build.test.js。
+test('android-build debug toolbar switches modes without overlapping sessions', async t => {
+  for (const [from, to] of [['runApp', 'debugAttach'], ['runApp', 'debugLaunch'], ['debugAttach', 'runApp'], ['debugAttach', 'debugLaunch'], ['debugLaunch', 'runApp']]) {
+    const f = fixture(t); await f.action('refresh'); await f.action(from, undefined, 'phone');
+    const before = f.calls.length, debugBefore = f.debugCalls.length;
+    await f.action(to, undefined, 'phone');
+    assert.equal(f.last().toolbarAction, to, from + ' -> ' + to);
+    assert.equal(f.last().busy, false); assert.equal(f.last().running, true);
+    const calls = f.calls.slice(before);
+    assert.equal(calls.some(call => call.args.includes('force-stop')), from !== 'debugAttach' && to !== 'debugAttach');
+    assert.equal(f.debugCalls.length, debugBefore + (to === 'runApp' ? 0 : 1));
+    if (from === 'debugAttach' || from === 'debugLaunch') assert.equal(f.debugStops.at(-1), false);
+    if (to === 'debugAttach') assert.equal(calls.some(call => call.args.includes('start') || call.args.includes(':app:installDebug')), false);
+    await f.action('stop');
+    if (to === 'debugAttach') assert.equal(f.calls.slice(before).some(call => call.args.includes('force-stop')), false);
+    await f.controller.dispose();
+  }
+  const f = fixture(t); await f.action('refresh'); await f.action('debugAttach', undefined, 'phone');
+  const gate = Promise.withResolvers(); f.groupCleanup = gate.promise;
+  const before = f.calls.length, debugBefore = f.debugCalls.length;
+  const switching = f.action('debugLaunch', undefined, 'phone');
+  assert.equal(await pendingState(switching), 'pending'); assert.equal(f.last().stopping, true);
+  assert.equal(f.calls.length, before); assert.equal(f.debugCalls.length, debugBefore);
+  const stopped = f.action('stop'); gate.resolve(); await Promise.all([switching, stopped]);
+  assert.equal(f.last().running, false); assert.equal(f.debugCalls.length, debugBefore);
+  f.groupCleanup = undefined; await f.controller.dispose();
+});
+
+// 功能：验证非法切换与清理异常不会破坏原会话或启动新动作。
+// 输入：非法设备、缺失安装能力、加载中的不同动作及可控清理失败。
+// 输出：请求被拒绝且无新启动；清理失败保留可重试 Stop，成功后才恢复空闲。
+// 验证：node --test --test-name-pattern="debug toolbar rejects" tests/android-build.test.js。
+test('android-build debug toolbar rejects invalid switching and preserves cleanup failures', async t => {
+  const f = fixture(t); await f.action('refresh'); await f.action('debugAttach', undefined, 'phone');
+  const before = f.debugCalls.length;
+  await assert.rejects(f.action('runApp', undefined, ''), /online device/);
+  const project = f.controller.projects[0];
+  const target = project.variants.find(item => item.name === 'debug');
+  const tasks = project.tasks, variantTasks = project.variantTasks;
+  target.installable = false;
+  project.tasks = tasks.filter(task => task !== ':app:installDebug');
+  project.variantTasks = variantTasks.filter(task => task.path !== ':app:installDebug');
+  await assert.rejects(f.action('runApp', undefined, 'phone'), /no Gradle install task/);
+  target.installable = true; project.tasks = tasks; project.variantTasks = variantTasks;
+  assert.equal(f.last().toolbarAction, 'debugAttach'); assert.equal(f.debugStops, undefined);
+  f.groupCleanup = Promise.reject(new Error('controlled cleanup failure')); f.groupCleanup.catch(() => {});
+  await assert.rejects(f.action('debugLaunch', undefined, 'phone'), /controlled cleanup failure/);
+  assert.equal(f.last().cleanupFailed, true); assert.equal(f.debugCalls.length, before);
+  await assert.rejects(f.action('runApp', undefined, 'phone'), /already running/);
+  f.groupCleanup = undefined; await f.action('stop');
+  const gate = Promise.withResolvers(); f.connection = gate.promise;
+  const loading = f.action('debugAttach', undefined, 'phone');
+  await new Promise(resolve => setImmediate(resolve));
+  await assert.rejects(f.action('debugLaunch', undefined, 'phone'), /already running/);
+  await assert.rejects(f.action('runApp', undefined, 'phone'), /already running/);
+  gate.resolve(); await loading; await f.action('stop'); await f.controller.dispose();
 });
 
 /**

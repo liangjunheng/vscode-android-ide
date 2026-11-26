@@ -431,9 +431,9 @@ test('Device Tools browser clips long device labels', {skip:!enabled,timeout:600
 
 /**
  * 功能点：真实构建栏变体、调试能力与单次初始化的控件交互。
- * 受影响对象：browserBase、deviceToolsFixture、initBuildPanel、variants、targetDebuggable、Debug Mode及Attach图标。
+ * 受影响对象：browserBase、deviceToolsFixture、initBuildPanel、variants、targetDebuggable、三个启动按钮、Stop及Attach图标。
  * 复现路径：Node>=22并启用Edge；启动前读取生产Device Tools模板/CSS/icons，仅加载build-panel.js并初始化一次；投递标准/多维风味Debug和Release快照，鼠标展开变体后搜索获得焦点，首次下键进入 Debug，再下键移动到 Release 并 Enter 提交。
- * 测试范围：单次sync及选择消息、真实三模式选项、变体独立无勾选槽而其他下拉保留、变体 popup 外宽/left 对齐父行且设备仍对齐 select、能力字段独立于名称、普通Run与调试Run边界、busy/running/stopping、深浅主题/窄屏换行及命中区、PNG像素与页面异常。
+ * 测试范围：单次sync及选择消息、独立启动/Stop按钮、变体独立无勾选槽而其他下拉保留、变体 popup 外宽/left 对齐父行且设备仍对齐 select、能力字段独立于名称、普通Run与调试启动边界、busy/running/stopping、深浅主题/窄屏换行、PNG像素与页面异常。
  * 执行入口：LOGCAT_BROWSER=1 node --test --test-name-pattern="run mode" tests/logcat-browser.test.js；npm test按环境决定是否启用浏览器。
  * 预期结果：调试由targetDebuggable决定，安装/普通Run由targetInstallable决定，Debug Launch同时要求两者；活动任务可停止。
  * 判据：单次选择只发送一条精确消息，sync仅一次、__pageErrors为空、disabled符合能力、像素误差不超过3且截图核对通过；不替代真机验收。
@@ -459,16 +459,16 @@ test('Device Tools run mode browser matches device picker and icon-only actions'
   for(const theme of ['dark','light'])for(const width of [240,360,480]){
     await page.viewport(width);
     await page.evaluate('document.body.className='+JSON.stringify('vscode-'+theme)+';document.body.style.setProperty("--vscode-menu-background",'+JSON.stringify(theme==='light'?'#fff':'#252526')+');document.body.style.setProperty("--vscode-menu-foreground",'+JSON.stringify(theme==='light'?'#202020':'#ccc')+');document.body.style.setProperty("--vscode-dropdown-background",'+JSON.stringify(theme==='light'?'#fff':'#333')+')');
-    const sizes=await page.evaluate('(()=>{const box=e=>{const r=e.getBoundingClientRect();const c=getComputedStyle(e);return{left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height,cssWidth:c.width,minWidth:c.minWidth,maxWidth:c.maxWidth,flex:c.flex,display:c.display}};const toolbar=document.querySelector(".build-target-toolbar"),target=document.getElementById("build-target"),run=document.getElementById("build-run"),mode=document.getElementById("build-debug-mode"),controls=document.querySelector(".build-debug-controls");return{toolbar:box(toolbar),target:box(target),run:box(run),mode:box(mode),controls:box(controls)}})()');
-    assert.equal(Math.round(sizes.run.width),26);assert.ok(sizes.toolbar.width>0);assert.ok(sizes.mode.width>=60,JSON.stringify({width,sizes}));
+    const sizes=await page.evaluate('(()=>{const box=e=>{const r=e.getBoundingClientRect();const c=getComputedStyle(e);return{left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height,cssWidth:c.width,minWidth:c.minWidth,maxWidth:c.maxWidth,flex:c.flex,display:c.display}};const toolbar=document.querySelector(".build-target-toolbar"),target=document.getElementById("build-target"),run=document.getElementById("build-run"),controls=document.querySelector(".build-debug-controls");return{toolbar:box(toolbar),target:box(target),run:box(run),controls:box(controls)}})()');
+    assert.equal(Math.round(sizes.run.width),26);assert.ok(sizes.toolbar.width>0);
     await page.evaluate('document.body.style.setProperty("--vscode-icon-foreground",'+JSON.stringify(theme==='light'?'#333333':'#dddddd')+')');
-    const attachGeometry=await page.evaluate('(()=>{const e=document.querySelector("#build-debug-attach-image svg"),r=e.getBoundingClientRect(),c=getComputedStyle(e);return{width:r.width,height:r.height,fill:c.fill,background:c.backgroundColor,pauseHidden:document.getElementById("build-debug-attach-icon").hidden}})()');
-    assert.equal(attachGeometry.width,16);assert.equal(attachGeometry.height,16);
-    assert.equal(attachGeometry.fill,theme==='light'?'rgb(51, 51, 51)':'rgb(221, 221, 221)');
-    assert.equal(attachGeometry.background,'rgba(0, 0, 0, 0)');assert.equal(attachGeometry.pauseHidden,true);
+    const attachGeometry=await page.evaluate('(()=>{const e=document.querySelector("#build-debug-attach-image svg"),r=e.getBoundingClientRect(),c=getComputedStyle(e);return{width:r.width,height:r.height,fill:c.fill,background:c.backgroundColor}})()');
+    assert.equal(attachGeometry.width,18);assert.equal(attachGeometry.height,18);
+    assert.equal(attachGeometry.fill,'rgb(115, 201, 145)');
+    assert.equal(attachGeometry.background,'rgba(0, 0, 0, 0)');
     const properties=['backgroundColor','color','borderRadius','padding','borderWidth','boxShadow','maxHeight','overflowY','fontSize'];
     const styles=[];
-    for(const id of ['dev','build-target','build-debug-mode']){
+    for(const id of ['dev','build-target']){
       const point=await page.evaluate('(()=>{const r=document.getElementById('+JSON.stringify(id)+').getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()');
       await page.mouse('mousePressed',point.x,point.y);await page.mouse('mouseReleased',point.x,point.y);await page.frames();
       const actual=await page.evaluate('(()=>{const s=document.getElementById('+JSON.stringify(id)+'),p=getComputedStyle(s,"::picker(select)"),o=getComputedStyle(s.selectedOptions[0]),r=s.getBoundingClientRect(),first=s.options[0].getBoundingClientRect();return{open:s.matches(":open"),appearance:getComputedStyle(s).appearance,popup:Object.fromEntries('+JSON.stringify(properties)+'.map(k=>[k,p[k]])),option:{height:o.minHeight,padding:o.padding,radius:o.borderRadius,background:o.backgroundColor,check:getComputedStyle(s.selectedOptions[0],"::checkmark").content},left:r.left,firstLeft:first.left,firstRight:first.right,inset:parseFloat(p.paddingLeft)+parseFloat(p.borderLeftWidth)}})()');
@@ -476,39 +476,27 @@ test('Device Tools run mode browser matches device picker and icon-only actions'
       if(id==='build-target')await variantPickerGeometry(page);
       assert.ok(actual.firstLeft>=0&&actual.firstRight<=width,JSON.stringify({width,id,actual}));styles.push(actual);await page.key('Escape');
     }
-    assert.deepEqual(styles[0].popup,styles[1].popup);assert.deepEqual(styles[1].popup,styles[2].popup);
-    const {check:deviceCheck,...deviceOption}=styles[0].option,{check:targetCheck,...targetOption}=styles[1].option,{check:modeCheck,...modeOption}=styles[2].option;
-    assert.deepEqual(deviceOption,targetOption);assert.deepEqual(targetOption,modeOption);
-    assert.equal(targetCheck,'none');assert.equal(deviceCheck,modeCheck);assert.notEqual(deviceCheck,'none');
+    assert.deepEqual(styles[0].popup,styles[1].popup);
+    const {check:deviceCheck,...deviceOption}=styles[0].option,{check:targetCheck,...targetOption}=styles[1].option;
+    assert.deepEqual(deviceOption,targetOption);
+    assert.equal(targetCheck,'none');assert.notEqual(deviceCheck,'none');
     assert.ok(sizes.target.width>0,JSON.stringify({width,sizes}));
-    if(width<=420)assert.ok(sizes.controls.top>=sizes.run.bottom,JSON.stringify({width,sizes}));
-    else assert.ok(sizes.controls.left>=sizes.run.right&&Math.abs(sizes.controls.top-sizes.run.top)<4,JSON.stringify({width,sizes}));
+    if (width <= 260) assert.ok(sizes.controls.top >= sizes.target.bottom, JSON.stringify({width,sizes}));
+    else assert.ok(sizes.controls.left >= sizes.target.right && Math.abs(sizes.controls.top - sizes.target.top) < 4,JSON.stringify({width,sizes}));
     for(const box of [sizes.toolbar,sizes.target,sizes.run,sizes.controls])assert.ok(box.left>=0&&box.right<=width&&box.bottom<=720,JSON.stringify({width,box}));
     if(width===360)await page.screenshot('run-mode-'+theme);
   }
-  for(const mode of ['dual','jvm','native']){
-    await page.post({...state,debugMode:mode});
-    assert.equal(await page.evaluate('document.getElementById("build-debug-mode").value'),mode);
-    assert.equal(await page.evaluate('document.querySelector("#build-debug-mode selectedcontent").textContent'),mode[0].toUpperCase()+mode.slice(1));
-    assert.deepEqual(await page.evaluate('[...document.querySelectorAll("#build-debug-mode option")].map(option=>option.textContent)'),['Dual (Jvm + Native)','Jvm Only','Native Only']);
-    const modePoint=await page.evaluate('(()=>{const r=document.getElementById("build-debug-mode").getBoundingClientRect();return{x:r.left+r.width/2,y:r.top+r.height/2}})()');
-    await page.mouse('mousePressed',modePoint.x,modePoint.y);await page.mouse('mouseReleased',modePoint.x,modePoint.y);await page.frames();
-    assert.ok(await page.evaluate('document.getElementById("build-debug-mode").matches(":open")'));
-    assert.ok((await page.evaluate('getComputedStyle(document.getElementById("build-debug-mode"),"::picker(select)").minWidth')).includes('190'));
-    await page.key('Escape');
-    assert.equal(await page.evaluate('document.getElementById("build-debug-launch-icon").className'),'codicon codicon-debug');
-    assert.equal(await page.evaluate('document.getElementById("build-debug-attach-image").hidden'),false);
-    assert.equal(await page.evaluate('document.getElementById("build-debug-attach-icon").hidden'),true);
-    await page.click('build-debug-launch');assert.equal(await page.evaluate('window.__hostMessages.at(-1).action'),'debugLaunch');
-    await page.click('build-debug-attach');assert.equal(await page.evaluate('window.__hostMessages.at(-1).action'),'debugAttach');
-    await page.post({...state,debugMode:mode,running:true});assert.equal(await page.evaluate('document.getElementById("build-debug-mode").disabled'),true);
-    await page.post({...state,debugMode:mode,running:false,status:'Stopped'});assert.equal(await page.evaluate('document.getElementById("build-debug-mode").disabled'),false);
+  for (const [button, activeAction, action] of [['build-run','run','runApp'], ['build-debug-launch','debugLaunch','debugLaunch'], ['build-debug-attach','debugAttach','debugAttach']]) {
+    await page.post({...state,running:true,activeAction,toolbarAction:action});
+    assert.deepEqual(await page.evaluate('[...document.querySelectorAll(".build-debug-controls > button.active")].map(e=>e.id)'),[button,'build-stop']);
+    await page.click(button); assert.equal(await page.evaluate('window.__hostMessages.at(-1).action'),action);
+    await page.click('build-stop'); assert.equal(await page.evaluate('window.__hostMessages.at(-1).action'),'stop');
   }
   // 能力由宿主明确提供，故意与名称后缀相反，防止前端重新依赖targetVariant猜测。
   await page.post({ ...state, targetVariant: 'Release', targetDebuggable: true });
-  assert.deepEqual(await page.evaluate('["build-debug-mode","build-debug-launch","build-debug-attach"].map(id=>document.getElementById(id).disabled)'), [false,false,false]);
+  assert.deepEqual(await page.evaluate('["build-debug-launch","build-debug-attach"].map(id=>document.getElementById(id).disabled)'), [false,false]);
   await page.post({ ...state, targetVariant: 'Debug', targetDebuggable: false });
-  assert.deepEqual(await page.evaluate('["build-debug-mode","build-debug-launch","build-debug-attach"].map(id=>document.getElementById(id).disabled)'), [true,true,true]);
+  assert.deepEqual(await page.evaluate('["build-debug-launch","build-debug-attach"].map(id=>document.getElementById(id).disabled)'), [true,true]);
   await page.viewport(480);
   const variants = { ...state, targets: [
     { id: ':app:CnPhoneDebug', label: 'CnPhoneDebugApp', kind: 'application', buildable: true, debuggable: true, installable: true },
@@ -528,23 +516,93 @@ test('Device Tools run mode browser matches device picker and icon-only actions'
   await page.key('ArrowDown'); await page.key('Enter');
   assert.deepEqual(await page.evaluate('window.__hostMessages.slice(' + beforeTargetSelection + ')'), [{ type: 'buildPanel', action: 'target', value: ':app:CnPhoneRelease' }]);
   await page.post({ ...variants, target: ':app:CnPhoneRelease', targetVariant: 'CnPhoneRelease', targetDebuggable: false, targetInstallable: false });
-  assert.deepEqual(await page.evaluate('["build-debug-mode","build-debug-launch","build-debug-attach","build-run","build-install","build-build","build-target"].map(id=>document.getElementById(id).disabled)'), [true,true,true,true,true,false,false]);
+  assert.deepEqual(await page.evaluate('["build-debug-launch","build-debug-attach","build-run","build-install","build-build","build-target"].map(id=>document.getElementById(id).disabled)'), [true,true,true,true,false,false]);
   await page.screenshot('variants-release-controls');
   await page.post({ ...variants, targetInstallable: false });
-  assert.deepEqual(await page.evaluate('["build-debug-mode","build-debug-launch","build-debug-attach","build-run","build-install","build-build"].map(id=>document.getElementById(id).disabled)'), [false,true,false,true,true,false]);
+  assert.deepEqual(await page.evaluate('["build-debug-launch","build-debug-attach","build-run","build-install","build-build"].map(id=>document.getElementById(id).disabled)'), [true,false,true,true,false]);
   await page.post(variants);
-  const debugPoint = await page.evaluate('(()=>{const r=document.getElementById("build-debug-mode").getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()');
-  await page.mouse('mousePressed', debugPoint.x, debugPoint.y); await page.mouse('mouseReleased', debugPoint.x, debugPoint.y); await page.frames();
-  assert.equal(await page.evaluate('document.getElementById("build-debug-mode").matches(":open")'), true);
-  await page.screenshot('variants-debug-modes-open');
-  const beforeDebugSelection = await page.evaluate('window.__hostMessages.length');
-  await page.key('ArrowDown'); await page.key('Enter');
-  assert.deepEqual(await page.evaluate('window.__hostMessages.slice(' + beforeDebugSelection + ')'), [{ type: 'buildPanel', action: 'debugMode', value: 'jvm' }]);
-  for (const phase of [{busy:true}, {running:true}, {stopping:true}]) {
-    await page.post({ ...variants, ...phase, activeAction: 'debugLaunch' });
-    assert.deepEqual(await page.evaluate('["build-debug-mode","build-debug-launch","build-debug-attach"].map(id=>document.getElementById(id).disabled)'), [true,false,true]);
-  }
+  await page.post({...variants,stopping:true,activeAction:'debugLaunch'});
+  assert.deepEqual(await page.evaluate('[...document.querySelectorAll(".build-debug-controls > button")].map(e=>e.disabled)'),[true,true,true,false]);
   await page.post(state);assert.equal(await page.evaluate('document.getElementById("build-run-icon").className'),'codicon codicon-play');
+  assert.deepEqual(await page.evaluate('window.__pageErrors'), []);
+});
+
+/**
+ * 功能点：工具栏颜色、右下Loading、右下蓝点及真实浏览器点击。
+ * 受影响对象：Device Tools 生产模板、build-panel.js/css、三个启动按钮和 Stop。
+ * 复现路径：Node>=22 与 Edge，240/480px、深浅主题下投递加载/运行/停止/失败快照，点击每个可用动作。
+ * 测试范围：Run/Launch/Attach颜色、Run启用时悬停与按下反馈及禁用时保持背景、8px Loading右下各内缩2px及90%不透明度、5px蓝点右下各内缩5px及主图标中心可见、真实坐标命中区、状态矩阵、布局不跳动、禁用和零页面异常。
+ * 执行入口：LOGCAT_BROWSER=1 node --test --test-name-pattern="toolbar activity" tests/logcat-browser.test.js。
+ * 预期结果：绿色启动、红色Stop、Loading转蓝点，按钮矩阵与点击消息一致，停止保留角标后清除。
+ * 判据：真实计算样式、矩形及宿主消息全部满足断言；不替代真机调试连接验证。
+ */
+// 功能：在实际浏览器中验证独立状态角标及运行矩阵。
+// 输入：生产页面及宿主快照，前置条件是 Edge 可启动。
+// 输出：几何、颜色、动画、点击消息断言及深浅主题截图。
+// 验证：上述 toolbar activity 浏览器入口。
+test('Device Tools browser toolbar activity colors and mode matrix', { skip: !enabled, timeout: 60000 }, async t => {
+  const c = new AbortController(), deadline = setTimeout(() => c.abort(new Error('工具栏浏览器验证超时')), 45000);
+  t.after(() => clearTimeout(deadline));
+  const page = await browserBase(t, await deviceToolsFixture(), c.signal);
+  const ids = ['build-run', 'build-debug-launch', 'build-debug-attach'];
+  const state = { type: 'buildState', project: 'root', projects: [{ id: 'root', label: 'Project' }],
+    targets: [{ id: ':app:assembleDebug', label: 'Debug', kind: 'application', debuggable: true, installable: true, buildable: true }],
+    target: ':app:assembleDebug', targetBuildable: true, targetDebuggable: true, targetInstallable: true, busy: false, running: false };
+  await page.post({ type: 'devices', serial: 'phone' });
+  for (const theme of ['dark', 'light']) for (const width of [240, 480]) {
+    await page.viewport(width);
+    await page.evaluate('document.body.className=' + JSON.stringify('vscode-' + theme));
+    await page.post(state);
+    const baseline = await page.evaluate('Array.from(document.querySelectorAll(".build-debug-controls>button"),e=>{const r=e.getBoundingClientRect();return [r.x,r.y,r.width,r.height]})');
+    await page.evaluate('document.body.style.setProperty("--vscode-button-secondaryBackground","rgb(18, 52, 86)");document.body.style.setProperty("--vscode-toolbar-hoverBackground","rgb(171, 205, 239)")');
+    for (const id of ids) {
+      const point = await page.evaluate('(()=>{const r=document.getElementById(' + JSON.stringify(id) + ').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()');
+      assert.equal(await page.evaluate('getComputedStyle(document.getElementById(' + JSON.stringify(id) + ')).backgroundColor'), id === 'build-run' ? 'rgb(18, 52, 86)' : 'rgba(0, 0, 0, 0)');
+      await page.mouse('mouseMoved', point.x, point.y); await page.frames();
+      assert.equal(await page.evaluate('getComputedStyle(document.getElementById(' + JSON.stringify(id) + ')).backgroundColor'), 'rgb(171, 205, 239)', id + ' hover');
+      await page.mouse('mousePressed', point.x, point.y); await page.frames();
+      assert.equal(await page.evaluate('getComputedStyle(document.getElementById(' + JSON.stringify(id) + ')).backgroundColor'), 'rgb(171, 205, 239)', id + ' press');
+      await page.mouse('mouseReleased', point.x, point.y); await page.mouse('mouseMoved', 0, 0); await page.frames();
+    }
+    await page.post({ ...state, targetInstallable: false });
+    const disabledPoint = await page.evaluate('(()=>{const r=document.getElementById("build-run").getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()');
+    const messagesBeforeDisabled = await page.evaluate('window.__hostMessages.length');
+    await page.mouse('mouseMoved', disabledPoint.x, disabledPoint.y); await page.frames();
+    assert.equal(await page.evaluate('getComputedStyle(document.getElementById("build-run")).backgroundColor'), 'rgb(18, 52, 86)', '禁用Run不显示悬停背景');
+    await page.mouse('mousePressed', disabledPoint.x, disabledPoint.y); await page.frames();
+    assert.equal(await page.evaluate('getComputedStyle(document.getElementById("build-run")).backgroundColor'), 'rgb(18, 52, 86)', '禁用Run不显示按下背景');
+    await page.mouse('mouseReleased', disabledPoint.x, disabledPoint.y); await page.mouse('mouseMoved', 0, 0); await page.frames();
+    assert.equal(await page.evaluate('window.__hostMessages.length'), messagesBeforeDisabled);
+    await page.post(state);
+    for (const [index, action] of ['runApp', 'debugLaunch', 'debugAttach'].entries()) {
+      await page.post({ ...state, toolbarAction: action, operationAction: action, busy: true });
+      const loading = await page.evaluate('(()=>{const e=document.getElementById(' + JSON.stringify(ids[index]) + '),s=getComputedStyle(e,"::after");return {activity:e.dataset.activity,animation:s.animationName,width:s.width,height:s.height,right:s.right,bottom:s.bottom,opacity:s.opacity,pointer:s.pointerEvents,color:getComputedStyle(e).color}})()');
+      assert.deepEqual(loading, { activity: 'loading', animation: 'build-action-spin', width: '8px', height: '8px', right: '2px', bottom: '2px', opacity: '0.9', pointer: 'none', color: 'rgb(115, 201, 145)' });
+      await page.post({ ...state, toolbarAction: action, running: true });
+      assert.deepEqual(await page.evaluate('Array.from(document.querySelectorAll(".build-debug-controls>button"),e=>{const r=e.getBoundingClientRect();return [r.x,r.y,r.width,r.height]})'), baseline);
+      assert.deepEqual(await page.evaluate('Array.from(document.querySelectorAll(".build-debug-controls>button"),e=>e.disabled)'), [false, false, action === 'debugLaunch', false]);
+      assert.deepEqual(await page.evaluate('(()=>{const s=getComputedStyle(document.getElementById(' + JSON.stringify(ids[index]) + '),"::after");return [s.width,s.height,s.right,s.bottom,s.backgroundColor]})()'), ['5px', '5px', '5px', '5px', 'rgb(55, 148, 255)']);
+      assert.equal(await page.evaluate('getComputedStyle(document.getElementById("build-stop")).color'), 'rgb(241, 76, 76)');
+      const geometry = await page.evaluate('(()=>{const e=document.getElementById(' + JSON.stringify(ids[index]) + '),r=e.getBoundingClientRect(),i=e.firstElementChild.getBoundingClientRect(),s=getComputedStyle(e,"::after"),w=parseFloat(s.width),h=parseFloat(s.height),x=r.right-parseFloat(s.right)-w,y=r.bottom-parseFloat(s.bottom)-h;return {distance:Math.hypot(i.x+i.width/2-x-w/2,i.y+i.height/2-y-h/2),radius:w/2,right:x+w,bottom:y+h,viewport:innerWidth}})()');
+      assert.ok(geometry.distance > geometry.radius, JSON.stringify(geometry));
+      assert.ok(geometry.right <= geometry.viewport, JSON.stringify(geometry));
+      for (const [i, next] of ['runApp', 'debugLaunch', 'debugAttach'].entries()) {
+        const point = await page.evaluate('(()=>{const r=document.getElementById(' + JSON.stringify(ids[i]) + ').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()');
+        const before = await page.evaluate('window.__hostMessages.length');
+        await page.mouse('mousePressed', point.x, point.y); await page.mouse('mouseReleased', point.x, point.y); await page.frames();
+        if (action === 'debugLaunch' && next === 'debugAttach') assert.equal(await page.evaluate('window.__hostMessages.length'), before);
+        else assert.equal(await page.evaluate('window.__hostMessages.at(-1).action'), next);
+      }
+      await page.post({ ...state, toolbarAction: action, stopping: true });
+      assert.equal(await page.evaluate('document.getElementById(' + JSON.stringify(ids[index]) + ').dataset.activity'), 'running');
+      await page.post({ ...state, toolbarAction: action, running: true, status: 'Failed', error: 'Start failed' });
+      assert.equal(await page.evaluate('document.getElementById(' + JSON.stringify(ids[index]) + ').dataset.activity'), 'idle');
+    }
+    await page.post({ ...state, toolbarAction: 'debugAttach', running: true });
+    await page.screenshot('toolbar-activity-' + theme + '-' + width);
+  }
+  await page.post(state);
+  assert.deepEqual(await page.evaluate('Array.from(document.querySelectorAll(".build-debug-controls>button:not(#build-stop)"),e=>e.dataset.activity)'), ['idle', 'idle', 'idle']);
   assert.deepEqual(await page.evaluate('window.__pageErrors'), []);
 });
 
@@ -956,18 +1014,18 @@ test('variant capabilities', { skip: !enabled, timeout: 60000 }, async t => {
       document.body.style.backgroundColor=${JSON.stringify(bg)};document.body.style.color=${JSON.stringify(fg)};})()`);
     const closed = await page.evaluate(`(() => {const box=e=>{const r=e.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height}};
       const selected=document.querySelector('#build-target selectedcontent');return {overflow:document.documentElement.scrollWidth>innerWidth,
-      controls:['build-target','build-target-build','build-run','build-debug-mode','build-debug-launch','build-debug-attach'].map(id=>({id,...box(document.getElementById(id))})),
+      controls:['build-target','build-run','build-debug-launch','build-debug-attach','build-stop'].map(id=>({id,...box(document.getElementById(id))})),
       text:selected.textContent,icons:[...selected.querySelectorAll('.variant-option-capabilities')].map(e=>({display:getComputedStyle(e).display,height:e.getBoundingClientRect().height})),visibleIcons:[...selected.querySelectorAll('.codicon')].filter(e=>e.getClientRects().length>0).length}})()`);
     assert.equal(closed.overflow, false); assert.equal(closed.text, targets[0].label); assert.equal(closed.icons.length, 1); assert.equal(closed.visibleIcons, 0);
     for (const icon of closed.icons) { assert.equal(icon.display, 'none'); assert.equal(icon.height, 0); }
     for (const box of closed.controls) {
       assert.ok(box.left >= 0 && box.right <= width && box.width > 0 && box.bottom <= 720, JSON.stringify({width,box}));
-      if (box.id !== 'build-target' && box.id !== 'build-debug-mode') { assert.equal(box.width, 26); assert.equal(box.height, 26); }
+      if (box.id !== 'build-target') { assert.equal(box.width, 26); assert.equal(box.height, 26); }
     }
-    const [target, build, run, mode] = closed.controls;
-    assert.ok(target.right <= build.left && build.right <= run.left, 'Build 位于 Run 左侧且不重叠');
-    if(width===240)assert.ok(mode.top>=run.bottom,'窄屏调试组换行但不缩小按钮');
-    else assert.ok(mode.left>=run.right&&Math.abs(mode.top-run.top)<4,'宽屏保留同排分组');
+    const [target, run, launch, attach, stop] = closed.controls;
+    assert.ok(run.right <= launch.left && launch.right <= attach.left && attach.right <= stop.left);
+    if (width <= 260) assert.ok(run.top >= target.bottom, '窄屏动作组整体换行');
+    else assert.ok(target.right <= run.left && Math.abs(target.top - run.top) < 4, '动作组在变体右侧');
     await page.screenshot('variant-capabilities-' + theme + '-' + width + '-closed');
     await open();
     await variantPickerGeometry(page);
@@ -978,7 +1036,7 @@ test('variant capabilities', { skip: !enabled, timeout: 60000 }, async t => {
       options:[...s.options].map(option=>({text:option.textContent,label:box(option.querySelector('.variant-option-label')),badges:box(option.querySelector('.variant-option-capabilities')),
         children:[...option.children].map(child=>child.className),icons:[...option.querySelectorAll('.variant-option-capabilities .codicon')].map(icon=>({name:icon.className,...box(icon),font:getComputedStyle(icon).fontSize})),
         before:getComputedStyle(option,'::before').content,beforeDisplay:getComputedStyle(option,'::before').display,check:getComputedStyle(option,'::checkmark').content,checkDisplay:getComputedStyle(option,'::checkmark').display})),
-      other:['dev','build-project','build-debug-mode'].map(id=>{const option=document.getElementById(id).options[0];return {before:getComputedStyle(option,'::before').content,check:getComputedStyle(option,'::checkmark').content}})} })()`);
+      other:['dev','build-project'].map(id=>{const option=document.getElementById(id).options[0];return {before:getComputedStyle(option,'::before').content,check:getComputedStyle(option,'::checkmark').content}})} })()`);
     assert.ok(geometry.input.width>40&&geometry.input.height>=28,JSON.stringify(geometry)); assert.equal(geometry.input.font,'13px');
     assert.equal(geometry.input.color,light?'rgb(32, 32, 32)':'rgb(204, 204, 204)'); assert.equal(geometry.input.background,light?'rgb(255, 255, 255)':'rgb(37, 37, 38)');
     let right = geometry.input.right;
@@ -1044,25 +1102,24 @@ test('variant capabilities', { skip: !enabled, timeout: 60000 }, async t => {
   for(const [index,expected] of [[0,[false,false,false,false,false,false]],[1,[false,false,true,true,false,true]],[2,[false,true,true,false,true,false]],[3,[false,true,true,true,true,true]],[4,[false,true,true,true,true,true]],[5,[true,true,true,true,true,true]],[6,[true,true,true,true,true,true]],[8,[true,false,false,false,false,false]]]) {
     const item=targets[index],library=item.kind==='library';
     await page.post({...state,target:item.id,targetBuildable:item.buildable,targetDebuggable:library?false:item.debuggable,targetInstallable:library?false:item.installable});
-    assert.deepEqual(await page.evaluate('["build-build","build-debug-mode","build-debug-launch","build-run","build-debug-attach","build-install"].map(id=>document.getElementById(id).disabled)'),expected,item.id);
-    assert.equal(await page.evaluate('document.getElementById("build-target-build").disabled===document.getElementById("build-build").disabled'),true);
+    assert.deepEqual(await page.evaluate('["build-build","build-debug-launch","build-run","build-debug-attach","build-install"].map(id=>document.getElementById(id).disabled)'),expected.filter((_,index)=>index!==1),item.id);
   }
   await page.post({type:'devices',serial:''});
   const libraryState={...state,target:targets[4].id,targetBuildable:true,targetDebuggable:false,targetInstallable:false};
   await page.post(libraryState);
-  assert.deepEqual(await page.evaluate('["build-run","build-debug-mode","build-debug-launch","build-debug-attach","build-install"].map(id=>document.getElementById(id).disabled)'),[true,true,true,true,true]);
-  for(const id of ['build-target-build','build-build']) {
+  assert.deepEqual(await page.evaluate('["build-run","build-debug-launch","build-debug-attach","build-install"].map(id=>document.getElementById(id).disabled)'),[true,true,true,true]);
+  for(const id of ['build-build']) {
     const before=await page.evaluate('window.__hostMessages.length');await pointer('#'+id);
     assert.deepEqual(await page.evaluate('window.__hostMessages.slice('+before+')'),[{type:'buildPanel',action:'build'}]);
   }
   for(const change of [{busy:true,activeAction:'build'},{stopping:true},{targetBuildable:false},{targetBuildable:undefined}]) {
     await page.post({...libraryState,...change});
-    assert.deepEqual(await page.evaluate('["build-target-build","build-build","build-run"].map(id=>document.getElementById(id).disabled)'),[true,true,true]);
+    assert.deepEqual(await page.evaluate('["build-build","build-run"].map(id=>document.getElementById(id).disabled)'),[true,true]);
     const before=await page.evaluate('window.__hostMessages.length');
-    for(const id of ['build-target-build','build-build','build-run'])await pointer('#'+id);
+    for(const id of ['build-build','build-run'])await pointer('#'+id);
     assert.deepEqual(await page.evaluate('window.__hostMessages.slice('+before+')'),[],'禁用双 Build 和 Run 不发送 build/run/stop');
   }
-  await page.post(libraryState);assert.deepEqual(await page.evaluate('["build-target-build","build-build"].map(id=>document.getElementById(id).disabled)'),[false,false]);
+  await page.post(libraryState);assert.deepEqual(await page.evaluate('["build-build"].map(id=>document.getElementById(id).disabled)'),[false]);
   assert.equal(await page.evaluate('window.__hostMessages.filter(message=>message.action==="sync").length'),1);
   assert.deepEqual(await page.evaluate('window.__pageErrors'),[]);
 });

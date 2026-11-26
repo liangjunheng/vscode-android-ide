@@ -6,7 +6,7 @@
 #build-project{appearance:none;-webkit-appearance:none;border:0;background:transparent;min-width:0;flex:1;color:inherit;font:inherit;text-overflow:ellipsis;cursor:pointer}#build-project:focus-visible,#build-target:focus-visible{outline:0;box-shadow:0 0 0 1px var(--vscode-focusBorder);border-radius:4px}
 #build-root-count{flex:none;color:var(--vscode-descriptionForeground);font-size:10px;white-space:nowrap}
 .build-surface{display:flex;flex-direction:column;gap:5px;border:1px solid var(--vscode-panel-border,#444);border-radius:6px;padding:6px;min-width:0;background:var(--vscode-editorWidget-background)}
-.build-target-toolbar{display:flex;align-items:center;gap:3px;min-width:0;width:100%}
+.build-target-toolbar{display:flex;align-items:center;gap:1px;min-width:0;width:100%}
 .build-target-row{display:flex;align-items:center;gap:6px;height:29px;border:1px solid var(--vscode-dropdown-border,var(--vscode-panel-border,#444));border-radius:4px;padding:0 6px;background:var(--vscode-dropdown-background);min-width:0;flex:1 1 0;anchor-name:--variant-row}
 .build-target-control{display:flex;align-items:center;gap:3px;min-width:0;flex:1;height:100%}
 #build-target{border:0;background:transparent;color:var(--vscode-dropdown-foreground);font:inherit;min-width:0;width:100%;height:100%;flex:1}
@@ -15,7 +15,7 @@
 #build-target:open{animation-name:variant-search-open}
 @keyframes variant-search-open{from{outline-offset:1px}to{outline-offset:1px}}
 @keyframes variant-search-closed{from{outline-offset:1px}to{outline-offset:1px}}
-/* 原生 picker 锚定包含 package、select、Build、Run 的父行边框盒，而非内部 select；沿用浏览器横向对齐及上下翻转，不引入偏移监听。明确限定三种宽度，防止长名称的固有尺寸撑宽弹窗。 */
+/* 原生 picker 锚定包含 package、select 的变体父行边框盒，而非内部 select；沿用浏览器横向对齐及上下翻转，不引入偏移监听。明确限定三种宽度，防止长名称的固有尺寸撑宽弹窗。 */
 /* 几何验证设计：tests/logcat-browser.test.js 的 variants 场景需覆盖240/480px、缩放、展开时调整面板、短/长完整名称及向上展开；读取父行 rect 与 picker 外框，宽度和左边界差均不超过1px且不越视口，文字与能力图标不重叠。 */
 #build-target::picker(select){position-anchor:--variant-row;width:anchor-size(width);min-width:anchor-size(width);max-width:min(anchor-size(width),calc(100vw - 8px));max-height:min(320px,calc(100vh - 8px))}
 #build-target>[data-variant-search]{display:flex;align-items:center;gap:4px;position:sticky;top:-4px;z-index:1;box-sizing:border-box;padding:4px 0 6px;background:var(--popup-bg);color:var(--popup-fg)}
@@ -37,26 +37,29 @@
 #build-target-search-empty{padding:6px 10px;color:var(--vscode-descriptionForeground);font:inherit;white-space:normal;overflow-wrap:anywhere}
 /* dropdowns.css 后加载且将 option 设为 flex，必须显式保证过滤选项与空提示完全退出布局。 */
 #build-target option[hidden],#build-target-search-empty[hidden]{display:none!important}
-.build-target-run-separator{width:1px;height:18px;flex:0 0 1px;background:var(--vscode-panel-border,#555)}
-#build-run,#build-target-build{width:26px;height:26px;min-width:26px;flex:0 0 26px;justify-content:center;padding:0;background:var(--vscode-button-secondaryBackground);font:inherit}
+#build-run{width:26px;height:26px;min-width:26px;flex:0 0 26px;justify-content:center;padding:0;background:var(--vscode-button-secondaryBackground);font:inherit}
+/* Run 的专用背景优先级高于全局按钮，启用时显式恢复悬停和按下反馈，禁用时维持原背景；验证：toolbar activity 浏览器入口。 */
+#build-run:not(:disabled):hover,#build-run:not(:disabled):active{background:var(--vscode-toolbar-hoverBackground)}
 /* 窄面板将调试组移至下一行，保留变体文字空间及所有按钮命中区；验证入口：tests/logcat-browser.test.js 的240px布局。 */
-@media(max-width:420px){.build-target-toolbar{flex-wrap:wrap}.build-target-toolbar>.build-target-row{flex-basis:100%}.build-target-toolbar>.build-debug-separator{display:none}}
+@media(max-width:260px){.build-target-toolbar{flex-wrap:wrap;justify-content:flex-end}.build-target-toolbar>.build-target-row{flex-basis:100%}}
 #build-run .codicon{color:var(--vscode-testing-iconPassed,#73c991)}
-.build-debug-separator{width:1px;height:18px;flex:0 0 1px;background:var(--vscode-panel-border,#555)}
-.build-debug-controls{display:flex;align-items:center;gap:0;min-width:160px;width:160px;height:29px;flex:0 0 160px;padding:0 3px 0 6px;border:1px solid var(--vscode-dropdown-border,var(--vscode-panel-border,#444));border-radius:4px;background:var(--vscode-dropdown-background);box-sizing:border-box}
-.build-debug-mode{width:90px!important;height:100%;min-width:90px!important;flex:0 0 90px!important;padding:0 6px;border:0;background:transparent;color:var(--vscode-dropdown-foreground);font:inherit;box-sizing:border-box;white-space:nowrap}
-.build-debug-mode>button{display:flex;align-items:center;gap:8px;width:100%;height:100%;padding:0;border:0;background:transparent;color:inherit;font:inherit;text-align:start}
-.build-debug-mode>button selectedcontent{display:block;min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.build-debug-actions-separator{width:1px;height:18px;flex:0 0 1px;margin-inline:3px;background:var(--vscode-panel-border,#555)}
-.build-debug-controls>button{width:26px;height:26px;min-width:26px;border-radius:3px}
+.build-debug-controls{display:flex;align-items:center;gap:1px;min-width:0;width:auto;height:29px;flex:0 0 auto;padding:0;border:0;border-radius:0;background:transparent;box-sizing:border-box}
+/* 8px Loading在按钮右下角距右边、下边各2px，透明度90%；5px蓝点距右边、下边各5px；保持26px命中区。验证：tests/logcat-browser.test.js 的 toolbar activity 定位、几何、交互和坐标点击。 */
+.build-debug-controls>button{position:relative;width:26px;height:26px;min-width:26px;border-radius:3px;padding:0;color:var(--vscode-testing-iconPassed,#73c991)}
+.build-debug-controls .build-debug-attach-image{color:inherit}
+.build-debug-controls>#build-stop{color:var(--vscode-testing-iconFailed,#f14c4c)}
+.build-debug-controls>button[data-activity="loading"]::after,.build-debug-controls>button[data-activity="running"]::after{content:"";position:absolute;right:0;bottom:0;width:8px;height:8px;box-sizing:border-box;border-radius:50%;pointer-events:none}
+.build-debug-controls>button[data-activity="loading"]::after{right:2px;bottom:2px;opacity:.9;border:1px solid var(--vscode-descriptionForeground);border-top-color:transparent;animation:build-action-spin .8s linear infinite}
+.build-debug-controls>button[data-activity="running"]::after{right:5px;bottom:5px;width:5px;height:5px;background:var(--vscode-charts-blue,#3794ff)}
+@keyframes build-action-spin{to{transform:rotate(360deg)}}
 .build-debug-image{display:block;max-width:18px;max-height:18px;width:auto;height:auto;object-fit:contain}
 .build-debug-image[hidden],#build-debug-attach-icon[hidden]{display:none!important}
-.build-debug-attach-image{display:flex;align-items:center;justify-content:center;width:16px;height:16px;color:var(--vscode-icon-foreground)}
+.build-debug-attach-image{display:flex;align-items:center;justify-content:center;width:18px;height:18px;color:var(--vscode-icon-foreground)}
 .build-debug-attach-image[hidden],#build-debug-attach-icon[hidden]{display:none!important}
-.build-debug-attach-image svg{display:block;width:16px;height:16px}
+.build-debug-attach-image svg{display:block;width:18px;height:18px}
 .build-device-row{display:flex;align-items:center;gap:4px;min-width:0}
 #tab{height:28px;gap:6px;padding:2px 6px;flex:1}
-/* 与构建风味共用16px图标槽及零内边距；Device Tools browser回归对比真机/模拟器的尺寸、左留白和文字间距。 */
+/* 与构建风味共用16px图标槽及零内边距；Attach图标为18px；Device Tools browser回归对比真机/模拟器的尺寸、左留白和文字间距。 */
 .build-target-row>.codicon,#tab>#tic-d,#tab>#tic-l{width:16px;height:16px;flex:0 0 16px;padding:0;margin:0;align-items:center;justify-content:center;box-sizing:border-box}
 #tab svg{display:block;width:16px;height:16px;padding:0;margin:0;flex:none}
 #tab #dev{padding-inline-start:0}

@@ -2,7 +2,7 @@
  * 功能点：构建面板行为、布局与扩展注册接线。
  * 受影响对象：extension.activate/deactivate、构建栏、RunningDeviceView、LogcatView。
  * 复现路径：Node>=22，执行真实页面脚本与activate，隔离调试注册边界。
- * 测试范围：UI消息与状态、双向接线、registerAndroidDebugging及registerJvmDebugger参数和停用释放。
+ * 测试范围：UI消息与状态、Device Tools 普通Run不继承Logcat调试模式、双向接线、registerAndroidDebugging及registerJvmDebugger参数和停用释放。
  * 执行入口：node --test tests/build-panel-ui.test.js。
  * 预期结果：UI契约不变，包信息延迟读取，停用等待调试注册返回的dispose。
  * 判据：消息、布局、注册参数及释放断言全部满足。
@@ -38,7 +38,7 @@ function fixture(initialVisible = true, logcat = false) {
       // 验证：variant capabilities 的标签、安全文本及图标无文本断言。
       get textContent() { return this._text + this.children.map(child => child.textContent).join(''); },
       set textContent(value) { for (const child of [...this.children]) child.remove(); this._text = String(value); },
-      classList: { toggle() {} },
+      classList: { classes: new Set(), toggle(name, force) { if (force) this.classes.add(name); else this.classes.delete(name); }, contains(name) { return this.classes.has(name); } },
       get nextSibling() { return this.parentNode?.children[this.parentNode.children.indexOf(this) + 1] || null; },
       get options() { return this.children.flatMap(child => child.tagName === 'OPTION' ? [child] : child.tagName === 'OPTGROUP' ? child.options : []); },
       setAttribute(key, value) { this[key] = String(value); },
@@ -107,7 +107,7 @@ function fixture(initialVisible = true, logcat = false) {
     }
     return nodes[id];
   };
-  document.getElementById = id => logcat && ['build-mirror', 'build-explorer', 'build-processes', 'build-logcat', 'device-explorer', 'build-project', 'build-target', 'build-project-loading', 'build-target-loading', 'build-status', 'build-edit-config', 'build-root-count', 'build-progress', 'build-build', 'build-install', 'build-refresh', 'build-output', 'build-debug-mode', 'build-debug-launch', 'build-debug-attach'].includes(id) ? null : get(id);
+  document.getElementById = id => logcat && ['build-mirror', 'build-explorer', 'build-processes', 'build-logcat', 'device-explorer', 'build-project', 'build-target', 'build-project-loading', 'build-target-loading', 'build-status', 'build-edit-config', 'build-root-count', 'build-progress', 'build-build', 'build-install', 'build-refresh', 'build-output', 'build-debug-launch', 'build-debug-attach'].includes(id) ? null : get(id);
   document.createElement = element;
   vm.runInNewContext(js + ';initBuildPanel(send);', { document, send: m => sent.push(m), addEventListener: (type, fn) => { receive = fn; } });
   return { get, sent, document, receive: data => receive({ data }) };
@@ -146,12 +146,12 @@ test('Device Tools edit config follows the JDK error status, not arbitrary failu
   assert.equal(logcat.document.getElementById('build-edit-config'), null);
 });
 
-// 功能点：验证 Device Tools 的 variants 内 Run、调试模式选择、Launch 和 Attach 控件。
-// 受影响对象：build-panel.js 状态渲染、模式选择消息、Run/Debug 动作消息和构建栏状态控件。
-// 复现路径：创建包含 Debug 变体的 fixture，接收 buildState，选择 Native，点击 Run/Launch/Attach，再切换 busy、running、错误和空目标。
-// 测试范围：覆盖默认 Dual、模式切换、三类启动动作、设备缺失、停止状态、变体 Build 单次消息和既有 Build/Install/Logcat 回归。
-// 执行入口：node --test tests/build-panel-ui.test.js --test-name-pattern="build panel UI renders"。
-// 预期结果：模式和动作消息携带正确值，控件禁用状态跟随宿主快照，旧构建动作不回归。
+// 功能点：验证 Device Tools 的独立 Run、Launch、Attach 与 Stop 控件。
+// 受影响对象：build-panel.js 状态渲染、启动/停止动作消息和构建栏状态控件。
+// 复现路径：创建可安装可调试变体的 fixture，接收 buildState，点击三个启动入口与 Stop，再切换 busy、running、错误和空目标。
+// 测试范围：三类启动动作、运行可用性矩阵、设备缺失、停止状态和既有 Build/Install/Logcat 消息回归。
+// 执行入口：node --test --test-name-pattern="build panel UI renders" tests/build-panel-ui.test.js。
+// 预期结果：动作消息准确，禁用状态与角标跟随宿主快照，原有构建动作不回归。
 // 判据：测试退出码为 0 且全部断言通过为成功；任一消息、状态或结构断言失败为失败。
 test('build panel UI renders safe options and routes all commands', () => {
   const f = fixture(), get = f.get;
@@ -179,7 +179,6 @@ test('build panel UI renders safe options and routes all commands', () => {
   f.receive({ type: 'devices', serial: 'phone' });
   f.receive({ type: 'deviceLoading', loading: false });
   assert.equal(get('build-device-loading').hidden, true);
-  assert.equal(get('build-debug-mode').disabled, false);
   assert.equal(get('build-debug-launch').disabled, false);
   assert.equal(get('build-debug-attach').disabled, false);
   assert.equal(get('build-run').disabled, false);
@@ -200,60 +199,45 @@ test('build panel UI renders safe options and routes all commands', () => {
   assert.equal(f.sent.at(-1).value, 'root');
   get('build-target').onchange({ target: get('build-target') });
   assert.equal(f.sent.at(-1).action, 'target');
-  assert.equal(get('build-debug-mode').value, 'dual');
-  assert.equal(get('build-debug-mode').querySelector('selectedcontent').textContent, 'Dual');
-  assert.match(css, /\.build-debug-controls\{[^}]*min-width:160px;[^}]*width:160px;[^}]*flex:0 0 160px/);
-  assert.match(css, /\.build-debug-mode\{[^}]*width:90px!important;[^}]*min-width:90px!important;[^}]*flex:0 0 90px!important/);
-  assert.equal(get('build-debug-launch-icon').className, 'codicon codicon-debug');
-  assert.equal(get('build-debug-attach-image').hidden, false);
-  assert.equal(get('build-debug-attach-icon').hidden, true);
-  get('build-debug-mode').value = 'native';
-  get('build-debug-mode').onchange();
-  assert.equal(f.sent.at(-1).action, 'debugMode');
-  assert.equal(f.sent.at(-1).value, 'native');
-  f.receive({ ...state, debugMode: 'native' });
-  assert.equal(get('build-debug-mode').value, 'native');
-  assert.equal(get('build-debug-mode').querySelector('selectedcontent').textContent, 'Native');
-  for (const action of ['run', 'build', 'install', 'refresh', 'output']) { const before = f.sent.length; get('build-' + action).onclick(); assert.equal(f.sent.length, before + 1); assert.equal(f.sent.at(-1).action, action); }
-  const beforeBuild = f.sent.length; get('build-target-build').onclick();
-  assert.equal(f.sent.length, beforeBuild + 1); assert.equal(f.sent.at(-1).action, 'build');
-  get('build-debug-launch').onclick(); assert.equal(f.sent.at(-1).action, 'debugLaunch'); assert.equal(f.sent.at(-1).value, 'native');
-  get('build-debug-attach').onclick(); assert.equal(f.sent.at(-1).action, 'debugAttach'); assert.equal(f.sent.at(-1).value, 'native');
-  f.receive({ ...state, activeAction: 'debugLaunch', busy: true, running: true });
-  assert.equal(get('build-run').disabled, true);
-  assert.equal(get('build-debug-launch').disabled, false);
-  assert.equal(get('build-debug-attach').disabled, true);
-  assert.match(get('build-debug-launch-icon').className, /debug-pause/);
-  f.receive({ ...state, activeAction: 'debugAttach', busy: true, running: true });
-  assert.equal(get('build-run').disabled, true);
-  assert.equal(get('build-debug-launch').disabled, true);
-  assert.equal(get('build-debug-attach').disabled, false);
-  assert.equal(get('build-debug-attach-image').hidden, true);
-  assert.equal(get('build-debug-attach-icon').hidden, false);
-  assert.equal(get('build-debug-attach-icon').className, 'codicon codicon-debug-pause');
+  for (const [id, action] of [['run','runApp'], ['build','build'], ['install','install'], ['refresh','refresh'], ['output','output']]) {
+    get('build-' + id).onclick(); assert.equal(f.sent.at(-1).action, action);
+  }
+  const buttons = [['build-run','run','runApp'], ['build-debug-launch','debugLaunch','debugLaunch'], ['build-debug-attach','debugAttach','debugAttach']];
+  for (const [current, activeAction, action] of buttons) {
+    f.receive({ ...state, activeAction, toolbarAction: action, running: true });
+    for (const [id] of buttons) {
+      assert.equal(get(id).disabled, action === 'debugLaunch' && id === 'build-debug-attach');
+      assert.equal(get(id).classList.contains('active'), id === current);
+      assert.equal(get(id)['data-activity'], id === current ? 'running' : 'idle');
+    }
+    assert.equal(get('build-stop').disabled, false);
+    assert.equal(get('build-stop').classList.contains('active'), true);
+    get(current).onclick(); assert.equal(f.sent.at(-1).action, action);
+    get('build-stop').onclick(); assert.equal(f.sent.at(-1).action, 'stop');
+  }
   assert.equal(get('build-wifi').onclick, undefined);
   assert.equal(f.sent.some(message => message.type === 'pairDevice'), false);
   f.receive({ type: 'error', text: 'ADB timeout' });
   assert.equal(get('build-status').textContent, 'ADB timeout');
   assert.equal(get('build-status').classList?.failed, undefined);
-  f.receive({ ...state, activeAction: 'run', busy: true, gradleLoading: false, deviceLoading: false, status: 'Starting Android debugger' });
+  f.receive({ ...state, activeAction: 'run', toolbarAction: 'runApp', operationAction: 'runApp', busy: true, gradleLoading: false, deviceLoading: false, status: 'Starting Android debugger' });
   assert.equal(get('build-project-loading').hidden, true);
   assert.equal(get('build-target-loading').hidden, true);
   assert.equal(get('build-refresh').disabled, false);
-  f.receive({ ...state, activeAction: 'run', busy: true, gradleLoading: true, deviceLoading: false, status: 'Gradle :app:installDebug' });
+  f.receive({ ...state, activeAction: 'run', toolbarAction: 'runApp', operationAction: 'runApp', busy: true, gradleLoading: true, deviceLoading: false, status: 'Gradle :app:installDebug' });
   assert.equal(get('build-project-loading').hidden, false);
   assert.equal(get('build-target-loading').hidden, false);
   assert.equal(get('build-device-loading').hidden, true);
-  assert.match(get('build-run-icon').className, /debug-pause/);
+  assert.equal(get('build-run-icon').className, 'codicon codicon-play');
   assert.equal(get('build-run').disabled, false);
   assert.equal(get('build-target').disabled, true);
   assert.equal(get('build-logcat').disabled, false);
   get('build-run').onclick();
-  assert.equal(f.sent.at(-1).action, 'stop');
-  f.receive({ ...state, activeAction: 'run', busy: false, running: true });
-  assert.match(get('build-run-icon').className, /debug-pause/);
+  assert.equal(f.sent.at(-1).action, 'runApp');
+  f.receive({ ...state, activeAction: 'run', toolbarAction: 'runApp', busy: false, running: true });
+  assert.equal(get('build-run-icon').className, 'codicon codicon-play');
   get('build-run').onclick();
-  assert.equal(f.sent.at(-1).action, 'stop');
+  assert.equal(f.sent.at(-1).action, 'runApp');
   f.receive({ ...state, error: 'Build failed' });
   for (const id of ['build-project-loading', 'build-target-loading', 'build-device-loading']) assert.equal(get(id).hidden, true);
   assert.equal(get('build-status').textContent, 'Build failed');
@@ -264,7 +248,6 @@ test('build panel UI renders safe options and routes all commands', () => {
   assert.equal(get('build-target').options[0].textContent, 'No Android variants');
   assert.equal(get('build-run').disabled, true);
   f.receive({ ...state, target: ':app:Release', targetVariant: 'release', targetDebuggable: false });
-  assert.equal(get('build-debug-mode').disabled, true);
   assert.equal(get('build-debug-launch').disabled, true);
   assert.equal(get('build-debug-attach').disabled, true);
 });
@@ -579,20 +562,18 @@ test('variant capabilities', () => {
   for (const [index, expected] of [[0,[false,false,false,false,false,false]],[1,[false,false,true,true,false,true]], [2,[false,true,true,false,true,false]], [3,[false,true,true,true,true,true]], [4,[false,true,true,true,true,true]], [5,[true,true,true,true,true,true]], [6,[true,true,true,true,true,true]],[8,[true,false,false,false,false,false]]]) {
     const item = targets[index], library = item.kind === 'library';
     f.receive({ ...state, target: item.id, targetBuildable: item.buildable, targetDebuggable: library ? false : item.debuggable, targetInstallable: library ? false : item.installable });
-    assert.deepEqual(['build-build','build-debug-mode','build-debug-launch','build-run','build-debug-attach','build-install'].map(id => f.get(id).disabled), expected, item.id);
-    assert.equal(f.get('build-target-build').disabled, f.get('build-build').disabled);
+    assert.deepEqual(['build-build','build-debug-launch','build-run','build-debug-attach','build-install'].map(id => f.get(id).disabled), expected.filter((_, index) => index !== 1), item.id);
   }
   f.receive({ type: 'devices', serial: '' });
   const libraryState = { ...state, target: targets[4].id, targetBuildable: true, targetDebuggable: false, targetInstallable: false };
   f.receive(libraryState);
-  for (const id of ['build-build', 'build-target-build']) {
+  for (const id of ['build-build']) {
     const before = f.sent.length; f.get(id).onclick();
     assert.equal(f.sent.length, before + 1); assert.deepEqual({ ...f.sent.at(-1) }, { type: 'buildPanel', action: 'build', value: undefined });
   }
   for (const change of [{ busy: true, activeAction: 'build' }, { stopping: true }, { targetBuildable: false }, { targetBuildable: undefined }]) {
     f.receive({ ...libraryState, ...change });
-    assert.equal(f.get('build-build').disabled, true); assert.equal(f.get('build-target-build').disabled, true);
-    const before = f.sent.length; f.get('build-target-build').onclick(); f.get('build-run').onclick();
+    const before = f.sent.length; f.get('build-build').onclick(); f.get('build-run').onclick();
     assert.equal(f.sent.length, before, '禁用 Build/Run 不发送 build、run 或 stop');
   }
 });
@@ -614,7 +595,7 @@ test('variant controls follow AGP debuggable capability instead of names', () =>
   f.receive({ type: 'devices', serial: 'phone' });
   for (const variant of ['Debug', 'DemoDebug', 'CnPhoneDebug']) {
     f.receive({ ...state, targetVariant: variant });
-    for (const id of ['build-debug-mode', 'build-debug-launch', 'build-debug-attach', 'build-run', 'build-install', 'build-build']) assert.equal(f.get(id).disabled, false, variant + id);
+    for (const id of ['build-debug-launch', 'build-debug-attach', 'build-run', 'build-install', 'build-build']) assert.equal(f.get(id).disabled, false, variant + id);
   }
   f.receive({ ...state, target: ':app:CnPhoneRelease', targetVariant: 'CnPhoneRelease', targetDebuggable: false, targetInstallable: false });
   assert.deepEqual(f.get('build-target').options.map(option => ({ id: option.value, label: option.textContent })), state.targets.map(({ id, label }) => ({ id, label })));
@@ -623,7 +604,6 @@ test('variant controls follow AGP debuggable capability instead of names', () =>
   assert.equal(f.get('build-run').disabled, true);
   assert.equal(f.get('build-install').disabled, true);
   f.receive({ ...state, targetInstallable: false });
-  assert.equal(f.get('build-debug-mode').disabled, false);
   assert.equal(f.get('build-debug-attach').disabled, false);
   assert.equal(f.get('build-debug-launch').disabled, true);
   assert.equal(f.get('build-run').disabled, true);
@@ -631,31 +611,86 @@ test('variant controls follow AGP debuggable capability instead of names', () =>
   f.receive({ ...state, targetDebuggable: false, targetInstallable: true });
   assert.equal(f.get('build-run').disabled, false);
   assert.equal(f.get('build-install').disabled, false);
-  for (const id of ['build-debug-mode', 'build-debug-launch', 'build-debug-attach']) assert.equal(f.get(id).disabled, true, id);
+  for (const id of ['build-debug-launch', 'build-debug-attach']) assert.equal(f.get(id).disabled, true, id);
   for (const phase of [{ busy: true }, { running: true }, { stopping: true }]) {
-    f.receive({ ...state, ...phase, activeAction: 'debugLaunch' });
-    assert.equal(f.get('build-debug-mode').disabled, true);
-    assert.equal(f.get('build-debug-launch').disabled, false);
+    f.receive({ ...state, ...phase, activeAction: 'debugLaunch', toolbarAction: 'debugLaunch', operationAction: 'debugLaunch' });
+    assert.equal(f.get('build-debug-launch').disabled, !!phase.stopping);
     assert.equal(f.get('build-debug-attach').disabled, true);
   }
   f.receive({ ...state, targetVariant: 'DebugDemoRelease', targetDebuggable: false });
-  assert.equal(f.get('build-debug-mode').disabled, true);
+  // Device Tools 的 Run 固定为普通启动，不继承 Logcat 下拉所选的调试模式；Logcat 专项继续验证不可调试时禁用。
   f.receive({ ...state, runMode: 'debug-0', runModes: [{ id: 'run', label: 'Application', action: 'run' }, { id: 'debug-0', label: 'Debug', action: 'debug' }], targetDebuggable: false });
-  assert.equal(f.get('build-run').disabled, true);
+  assert.equal(f.get('build-run').disabled, false);
   f.receive({ ...state, runMode: 'run', targetDebuggable: false });
   assert.equal(f.get('build-run').disabled, false);
   for (const name of ['Release', 'DebugCallstack', 'Production']) {
     f.receive({ ...state, targetVariant: name, targetDebuggable: true });
-    assert.equal(f.get('build-debug-mode').disabled, false, name);
     assert.equal(f.get('build-debug-attach').disabled, false, name);
   }
   f.receive({ ...state, targetVariant: 'Debug', targetDebuggable: false });
-  assert.equal(f.get('build-debug-mode').disabled, true);
   f.receive({ ...state, targetDebuggable: undefined });
-  assert.equal(f.get('build-debug-mode').disabled, true);
   f.receive(state); f.receive({ type: 'devices', serial: '' });
-  assert.equal(f.get('build-debug-mode').disabled, false);
   assert.equal(f.get('build-debug-attach').disabled, true);
+});
+
+/**
+ * 功能点：设备工具栏颜色、角标和运行按钮矩阵。
+ * 受影响对象：initBuildPanel.render、Run/Launch/Attach/Stop、build-panel.css。
+ * 复现路径：有效设备和可安装可调试变体，依次发送各动作加载、运行、停止、失败及空闲快照，并点击可用按钮。
+ * 测试范围：完整矩阵、操作归属、无设备/无能力、Gradle互斥、停止保留角标、失败清除、真实消息与Logcat隔离。
+ * 执行入口：node --test --test-name-pattern="toolbar activity" tests/build-panel-ui.test.js。
+ * 预期结果：角标与宿主一致，可用按钮发送真实动作，停止及失败后无残留。
+ * 判据：所有角标、禁用态、消息与样式契约断言通过；视觉布局由浏览器同功能入口验证。
+ */
+// 功能：逐项验证工具栏状态映射，不替换生产状态逻辑。
+// 输入：完整宿主快照和真实脚本初始化夹具。
+// 输出：加载、运行、停止及能力矩阵断言。
+// 验证：上述 toolbar activity 定向入口。
+test('toolbar activity follows lifecycle and execution availability matrix', () => {
+  const f = fixture(), ids = ['build-run', 'build-debug-launch', 'build-debug-attach'];
+  const state = { type: 'buildState', project: 'root', projects: [{ id: 'root', label: 'Project' }],
+    targets: [{ id: ':app:assembleDebug', label: 'Debug', kind: 'application', buildable: true, installable: true, debuggable: true }],
+    target: ':app:assembleDebug', targetBuildable: true, targetInstallable: true, targetDebuggable: true, busy: false, running: false };
+  f.receive({ type: 'devices', serial: 'phone' });
+  for (const [index, action] of ['runApp', 'debugLaunch', 'debugAttach'].entries()) {
+    const active = { ...state, toolbarAction: action, operationAction: action };
+    f.receive({ ...active, busy: true });
+    assert.deepEqual(ids.map(id => f.get(id).disabled), ids.map((_, i) => i !== index));
+    assert.deepEqual(ids.map(id => f.get(id)['data-activity']), ids.map((_, i) => i === index ? 'loading' : 'idle'));
+    f.receive({ ...active, stopping: true });
+    assert.deepEqual(ids.map(id => f.get(id).disabled), [true, true, true]);
+    assert.equal(f.get(ids[index])['data-activity'], 'loading');
+    f.receive({ ...active, running: true });
+    assert.deepEqual(ids.map(id => f.get(id).disabled), [false, false, action === 'debugLaunch']);
+    assert.deepEqual(ids.map(id => f.get(id)['data-activity']), ids.map((_, i) => i === index ? 'running' : 'idle'));
+    for (const [i, next] of ['runApp', 'debugLaunch', 'debugAttach'].entries()) {
+      const before = f.sent.length; f.get(ids[i]).onclick();
+      if (action === 'debugLaunch' && next === 'debugAttach') assert.equal(f.sent.length, before);
+      else assert.equal(f.sent.at(-1).action, next);
+    }
+    f.receive({ ...active, stopping: true });
+    assert.equal(f.get(ids[index])['data-activity'], 'running');
+    f.receive({ ...state, error: 'Start failed' });
+    assert.deepEqual(ids.map(id => f.get(id)['data-activity']), ['idle', 'idle', 'idle']);
+    f.receive(state); assert.equal(f.get('build-stop').disabled, true);
+    f.receive({ ...active, running: true, targetInstallable: false });
+    assert.deepEqual(ids.map(id => f.get(id).disabled), [true, true, action === 'debugLaunch']);
+    f.receive({ ...active, running: true, targetDebuggable: false });
+    assert.deepEqual(ids.map(id => f.get(id).disabled), [false, true, true]);
+  }
+  f.receive({ ...state, busy: true, operationAction: 'refresh' });
+  assert.deepEqual(ids.map(id => f.get(id).disabled), [true, true, true]);
+  f.receive({ ...state, running: true, activeAction: 'run' });
+  assert.deepEqual(ids.map(id => f.get(id).disabled), [true, true, true]);
+  assert.deepEqual(ids.map(id => f.get(id)['data-activity']), ['idle', 'idle', 'idle']);
+  f.receive({ ...state, running: true, busy: true, toolbarAction: 'debugAttach', operationAction: 'build' });
+  assert.deepEqual(ids.map(id => f.get(id).disabled), [true, true, true]);
+  assert.equal(f.get('build-debug-attach')['data-activity'], 'running');
+  f.receive(state); f.receive({ type: 'devices', serial: '' });
+  assert.deepEqual(ids.map(id => f.get(id).disabled), [true, true, true]);
+  assert.match(css, /build-debug-controls>#build-stop\{color:var\(--vscode-testing-iconFailed/);
+  assert.match(css, /data-activity="loading"/); assert.match(css, /data-activity="running"/);
+  assert.doesNotMatch(css, /build-debug-controls>button\.active/);
 });
 
 /** 功能点：停止中的按钮状态；受影响对象：共享构建栏；复现路径：Starting转为资源清理快照；测试范围：无设备、重复停止及禁止新启动；执行入口：本文件及真实浏览器回归；预期结果：停止按钮始终可用且只发送stop；判据：按钮和消息断言全部通过。 */
@@ -670,11 +705,9 @@ test('stopping state keeps only stop available without restoring running status'
       assert.equal(f.get('build-run-mode').disabled, true);
       f.get('build-run').onclick(); f.get('build-run').onclick();
     } else {
-      assert.equal(f.get('build-debug-mode').disabled, true);
-      assert.equal(f.get('build-debug-launch').disabled, false);
+      assert.equal(f.get('build-debug-launch').disabled, true);
       assert.equal(f.get('build-debug-attach').disabled, true);
-      assert.equal(f.get('build-debug-launch-icon').className, 'codicon codicon-debug-pause');
-      f.get('build-debug-launch').onclick(); f.get('build-debug-launch').onclick();
+      f.get('build-stop').onclick(); f.get('build-stop').onclick();
     }
     assert.deepEqual(f.sent.slice(-2).map(message => message.action), ['stop', 'stop']);
   }
@@ -698,14 +731,13 @@ test('build panel displays cached variants without ending the real refresh loadi
     assert.equal(f.get('build-project').options[0].textContent, 'Cached project');
     assert.equal(f.get('build-target').value, ':app:DemoDebug');
     for (const id of ['build-project-loading', 'build-target-loading']) assert.equal(f.get(id).hidden, false);
-    for (const id of ['build-project', 'build-target', 'build-build', 'build-target-build', 'build-install']) assert.equal(f.get(id).disabled, true);
+    for (const id of ['build-project', 'build-target', 'build-build', 'build-install']) assert.equal(f.get(id).disabled, true);
     assert.equal(f.get('build-status').textContent, 'Discovering Gradle tasks');
   }
   f.receive({ ...cached, busy: false, targets: [{ id: ':app:PaidDebug', label: 'app | PaidDebug', kind: 'application', buildable: true, debuggable: true, installable: true }], target: ':app:PaidDebug', status: 'Ready' });
   assert.equal(f.get('build-target').value, ':app:PaidDebug');
   for (const id of ['build-project-loading', 'build-target-loading']) assert.equal(f.get(id).hidden, true);
   assert.equal(f.get('build-build').disabled, false);
-  assert.equal(f.get('build-target-build').disabled, false);
   f.receive({ ...cached, busy: false, targets: [], target: '', status: 'Failed', error: 'Gradle refresh failed' });
   assert.equal(f.get('build-target-loading').hidden, true);
   assert.equal(f.get('build-status').textContent, 'Gradle refresh failed');
@@ -827,15 +859,10 @@ test('build panel bridge routes selected serial and publishes snapshots', async 
   assert.ok(css.includes('body.mirror-hidden #wrap'));
   assert.ok(css.includes('repeat(5,minmax(16px,26px))'));
   assert.ok(targetRow.includes('id="build-target"'));
-  assert.ok(targetRow.includes('id="build-run"'));
-  assert.equal(targetRow.split('id="build-target-build"').length, 2);
-  assert.ok(targetRow.indexOf('id="build-target"') < targetRow.indexOf('id="build-target-build"'));
-  assert.ok(targetRow.indexOf('id="build-target-build"') < targetRow.indexOf('id="build-run"'));
-  assert.ok(targetRow.includes('id="build-debug-mode"'));
-  assert.ok(targetRow.includes('value="dual">Dual (Jvm + Native)'));
-  assert.ok(targetRow.includes('value="jvm">Jvm Only'));
-  assert.ok(targetRow.includes('value="native">Native Only'));
-  assert.ok(targetRow.includes('class="build-debug-actions-separator"'));
+  const [variant, execution] = targetRow.split('<div class="build-debug-controls"');
+  assert.doesNotMatch(variant, /id="build-(run|target-build)"/);
+  assert.doesNotMatch(targetRow, /id="build-debug-mode"/);
+  assert.deepEqual([...execution.matchAll(/<button id="([^"]+)"/g)].map(match => match[1]), ['build-run', 'build-debug-launch', 'build-debug-attach', 'build-stop']);
   assert.ok(targetRow.includes('id="build-debug-launch-icon" class="codicon codicon-debug"'));
   assert.ok(targetRow.includes('id="build-debug-attach-image" class="build-debug-attach-image"'));
   const attachSvg = fs.readFileSync(path.join(__dirname, '../media/icons/debug-attach.svg'), 'utf8');
@@ -853,7 +880,15 @@ test('build panel bridge routes selected serial and publishes snapshots', async 
   assert.ok(css.includes('min-width:0'));
   assert.ok(css.includes('@media(max-width:260px)'));
 });
-// 执行真实activate/deactivate；保留构建双向接线，核对注册参数、延迟包读取与异步释放。
+// 功能点：构建栏与当前扩展异步激活入口的接线。
+// 受影响对象：extension.activate/deactivate、构建控制器、Device Tools/Logcat动作与调试注册。
+// 复现路径：使用当前导入路径的受控依赖，等待ADB初始化与activate完成，再投递两侧选择/运行/停止并等待停用。
+// 测试范围：固定依赖注入、初始化顺序、双向动作快照、延迟包信息、错误传播及异步释放；不启动真实ADB。
+// 执行入口：node --test --test-name-pattern="build panel integration" tests/build-panel-ui.test.js。
+// 预期结果：两侧动作共用控制器，初始化和停用顺序准确，未知依赖不会加载真实模块。
+// 判据：所有消息、参数、次数和Promise状态断言通过。
+// 功能：执行真实异步扩展生命周期并检查共享面板接线。
+// 输入：受控宿主、构建和ADB依赖；输出接线和清理顺序断言；验证：上述执行入口。
 test('build panel integration owns controller and connects both directions', async () => {
   const calls = [], commandNames = [], module = { exports: {} }, subscriptions = [];
   class FixtureJdkError extends Error {}
@@ -884,10 +919,10 @@ test('build panel integration owns controller and connects both directions', asy
     return { onDidCreate: () => ({ dispose() {} }), onDidChange: () => ({ dispose() {} }), onDidDelete: () => ({ dispose() {} }), dispose() {} };
   };
   vscode.commands.executeCommand = async () => {};
-  const deps = { 'node:path': path, './androidSdkSetting': { async selectAndroidSdkRoot() {} }, './deviceExplorer': { DeviceExplorerController: class { async setContext() {} async handle() {} async dispose() {} } }, vscode, './androidBuild': { AndroidBuildController: Build }, './runningDevices': { RunningDeviceView: Running }, './deviceManager': { registerDeviceManager() {} }, './logcat': { LogcatView: class { constructor(ext, selection, action) { logcat = this; this.action = action; } publishBuildState(message) { this.message = message; } } }, './extendedControls': {}, './android-debugger/debugging': { registerAndroidDebugging: (context, selectedPackage) => { debuggingContexts.push(context); packageResolvers.push(selectedPackage); return debugging; } }, './android-debugger/jvm-debugger/adapter': { registerJvmDebugger: context => { jvmRegistrations.push(context); } }, './gradleJavaHome': { ensureGradleJavaHome: async () => {}, selectGradleJavaHome: async () => {}, GradleJdkError: FixtureJdkError } };
+  const deps = { 'node:path': path, './androidSdkSetting': { async selectAndroidSdkRoot() {} }, './deviceExplorer': { DeviceExplorerController: class { async setContext() {} async handle() {} async dispose() {} } }, vscode, './android-compiler/androidBuild': { AndroidBuildController: Build }, './runningDevices': { RunningDeviceView: Running }, './deviceManager': { registerDeviceManager() {} }, './logcat': { LogcatView: class { constructor(ext, selection, action) { logcat = this; this.action = action; } publishBuildState(message) { this.message = message; } } }, './extendedControls': {}, './android-debugger/debugging': { registerAndroidDebugging: (context, selectedPackage) => { debuggingContexts.push(context); packageResolvers.push(selectedPackage); return debugging; } }, './android-debugger/jvm-debugger/adapter': { registerJvmDebugger: context => { jvmRegistrations.push(context); } }, './android-compiler/gradleJavaHome': { ensureGradleJavaHome: async () => {}, selectGradleJavaHome: async () => {}, GradleJdkError: FixtureJdkError }, './adb-server/adb-server': { ensureAdbServer: async () => {}, stopAdbServer: async () => {} } };
   const source = fs.readFileSync(path.join(__dirname, '../src/extension.ts'), 'utf8');
   vm.runInNewContext(transformSync(source, { loader: 'ts', format: 'cjs' }).code, { module, exports: module.exports, require: id => id === './runtimeContext' ? require('./runtime-context-loader.cjs')() : deps[id] });
-  module.exports.activate(extensionContext);
+  await module.exports.activate(extensionContext);
   assert.ok(subscriptions.includes(build));
   assert.equal(build.cache, extensionContext.workspaceState);
   assert.deepEqual(calls.filter(call => call[0] === 'initialize'), [['initialize']]);

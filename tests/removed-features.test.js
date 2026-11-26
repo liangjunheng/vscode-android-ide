@@ -53,6 +53,7 @@ test('Device Tools retains combined run debug action and Show Logcat', () => {
   const targetStart = source.indexOf('<div class="build-target-toolbar">');
   const targetEnd = source.indexOf('<div class="build-device-row">', targetStart);
   const target = source.slice(targetStart, targetEnd);
-  for (const id of ['build-run', 'build-debug-mode', 'build-debug-launch', 'build-debug-attach']) assert.match(target, new RegExp('id="' + id + '"'));
+  assert.doesNotMatch(target, /id="build-(debug-mode|target-build)"/);
+  assert.deepEqual([...target.matchAll(/<button id="([^"]+)"/g)].map(match => match[1]), ['build-run', 'build-debug-launch', 'build-debug-attach', 'build-stop']);
   assert.match(read('media/build-panel.css'), /grid-template-columns:repeat\(5,minmax\(16px,26px\)\)/);
 });

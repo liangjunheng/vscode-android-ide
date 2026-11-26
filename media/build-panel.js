@@ -6,7 +6,7 @@ function initBuildPanel(send) {
   const get = (id) => document.getElementById(id);
   const project = get('build-project'), target = get('build-target');
   const status = get('build-status'), editConfig = get('build-edit-config'), run = get('build-run'), runMode = get('build-run-mode');
-  const debugMode = get('build-debug-mode'), debugLaunch = get('build-debug-launch'), debugAttach = get('build-debug-attach');
+  const debugLaunch = get('build-debug-launch'), debugAttach = get('build-debug-attach'), stop = get('build-stop');
   const deviceTools = !!get('build-mirror');
   const capabilities = [
     { key: 'debuggable', label: 'Debuggable', icon: 'debug' },
@@ -14,7 +14,7 @@ function initBuildPanel(send) {
     { key: 'buildable', label: 'Buildable', icon: 'tools' },
   ];
   const variantMetadata = new WeakMap();
-  let state = { busy: false, deviceLoading: true, targets: [], runModes: [], debugMode: 'dual' }, serial = '';
+  let state = { busy: false, deviceLoading: true, targets: [], runModes: [] }, serial = '';
   let viewMode = document.body.dataset.deviceViewMode || (document.body.dataset.mirrorVisible === 'false' ? 'hidden' : 'mirror');
 
   // 功能：为原生变体 select 一次性创建搜索、能力筛选与空结果提示，并管理键盘和开合。
@@ -251,51 +251,51 @@ function initBuildPanel(send) {
     select.value = value || '';
   }
 
-  // 功能：根据宿主快照刷新 Run、调试模式和 Launch/Attach 控件。
-  // 输入：构建状态、当前设备、变体和调试模式；前置条件是共享控件已初始化。
-  // 输出：按 AGP 真实能力更新控件并保留活动停止入口；更新变体过滤，项目切换或禁用时关闭搜索。
+  // 功能：根据宿主快照更新设备工具栏的四个动作及 Logcat 原有运行控件。
+  // 输入：操作归属、忙碌与清理状态、设备及 AGP 变体能力；前置条件是共享控件已初始化。
+  // 输出：按加载/运行矩阵启用动作；角标只跟随所属操作，清理时保留，失败时清除；Logcat 行为保持不变。
   // 验证：node --test tests/build-panel-ui.test.js；LOGCAT_BROWSER=1 node --test tests/logcat-browser.test.js。
   function render() {
     const stoppable = state.busy || state.running || state.stopping;
     const selectedMode = runMode ? (state.runModes || []).find(mode => mode.id === (runMode.value || state.runMode)) || { action: 'run' } : { action: 'run' };
     const modeAction = selectedMode.action;
-    const activeAction = state.activeAction || (!debugMode && stoppable ? 'run' : undefined);
-    const activeRun = activeAction === 'run';
+    const activeAction = deviceTools ? state.toolbarAction : (state.activeAction || (stoppable ? 'run' : undefined));
+    const activeRun = activeAction === (deviceTools ? 'runApp' : 'run');
     const activeLaunch = activeAction === 'debugLaunch';
     const activeAttach = activeAction === 'debugAttach';
     const debugVariant = state.targetDebuggable === true;
     const selectedRunIsDebug = runMode && modeAction === 'debug';
     if (runMode) runMode.disabled = stoppable;
-    if (debugMode) {
-      debugMode.value = state.debugMode || 'dual';
-      debugMode.disabled = stoppable || !debugVariant;
-      const selected = debugMode.querySelector('selectedcontent');
-      const labels = { dual: 'Dual', jvm: 'Jvm', native: 'Native' };
-      if (selected) selected.textContent = labels[debugMode.value] || 'Dual';
-    }
-    if (debugLaunch) debugLaunch.disabled = (stoppable && !activeLaunch) || (!stoppable && (!debugVariant || !state.targetInstallable || !serial || !state.target));
-    if (debugAttach) debugAttach.disabled = (stoppable && !activeAttach) || (!stoppable && (!debugVariant || !serial || !state.target));
-    run.disabled = stoppable && !activeRun || (!stoppable && (!serial || !state.target || (selectedRunIsDebug ? !debugVariant : !state.targetInstallable)));
-    run.title = activeRun && stoppable ? 'Stop task or app' : 'Build, install and run';
-    run.setAttribute('aria-label', activeRun && stoppable ? 'Stop task or app' : 'Run app');
-    run.setAttribute('data-mode', activeRun && stoppable ? 'stop' : 'run');
-    get('build-run-icon').className = 'codicon codicon-' + (activeRun && stoppable ? 'debug-pause' : modeAction === 'debug' ? 'debug-alt' : 'play');
-    if (debugLaunch) { debugLaunch.title = activeLaunch && stoppable ? 'Stop debug launch' : 'Debug launch'; debugLaunch.setAttribute('aria-label', debugLaunch.title); debugLaunch.setAttribute('data-mode', activeLaunch && stoppable ? 'stop' : 'debugLaunch'); }
-    if (debugAttach) { debugAttach.title = activeAttach && stoppable ? 'Stop debug attach' : 'Debug attach'; debugAttach.setAttribute('aria-label', debugAttach.title); debugAttach.setAttribute('data-mode', activeAttach && stoppable ? 'stop' : 'debugAttach'); }
-    if (debugLaunch) get('build-debug-launch-icon').className = 'codicon codicon-' + (activeLaunch && stoppable ? 'debug-pause' : 'debug');
-    if (debugAttach) {
-      const attachActive = activeAttach && stoppable;
-      get('build-debug-attach-image').hidden = attachActive;
-      get('build-debug-attach-icon').hidden = !attachActive;
-      get('build-debug-attach-icon').className = 'codicon codicon-debug-pause';
-    }
+    const blocked = deviceTools && (state.stopping || !serial || (state.running && !activeAction) || (state.busy && (!activeAction || state.operationAction !== activeAction)));
     if (deviceTools) {
+      run.disabled = !!(blocked || !state.target || !state.targetInstallable || (state.busy && !activeRun));
+      debugLaunch.disabled = !!(blocked || !state.target || !debugVariant || !state.targetInstallable || (state.busy && !activeLaunch));
+      debugAttach.disabled = !!(blocked || !state.target || !debugVariant || activeLaunch || (state.busy && !activeAttach));
+    } else {
+      run.disabled = !!(stoppable ? !activeRun : !serial || !state.target || (selectedRunIsDebug ? !debugVariant : !state.targetInstallable));
+    }
+    run.title = deviceTools ? (activeRun && stoppable ? 'Run again' : 'Run app') : (activeRun && stoppable ? 'Stop task or app' : 'Build, install and run');
+    run.setAttribute('aria-label', !deviceTools && !stoppable ? 'Run app' : run.title);
+    run.setAttribute('data-mode', activeRun && stoppable ? (deviceTools ? 'repeat' : 'stop') : 'run');
+    get('build-run-icon').className = 'codicon codicon-' + (deviceTools ? 'play' : activeRun && stoppable ? 'debug-pause' : selectedRunIsDebug ? 'debug-alt' : 'play');
+    if (stop) { stop.disabled = !stoppable; stop.classList.toggle('active', stoppable); }
+    run.classList.toggle('active', activeRun && stoppable);
+    if (debugLaunch) { debugLaunch.title = activeLaunch && stoppable ? 'Debug Launch again' : 'Debug Launch'; debugLaunch.setAttribute('aria-label', debugLaunch.title); debugLaunch.setAttribute('data-mode', activeLaunch && stoppable ? 'repeat' : 'debugLaunch'); debugLaunch.classList.toggle('active', activeLaunch && stoppable); }
+    if (debugAttach) { debugAttach.title = activeAttach && stoppable ? 'Debug Attach again' : 'Debug Attach'; debugAttach.setAttribute('aria-label', debugAttach.title); debugAttach.setAttribute('data-mode', activeAttach && stoppable ? 'repeat' : 'debugAttach'); debugAttach.classList.toggle('active', activeAttach && stoppable); }
+    if (deviceTools) {
+      for (const [button, active] of [[run, activeRun], [debugLaunch, activeLaunch], [debugAttach, activeAttach]]) {
+        if (!state.stopping || !active) {
+          const loading = active && state.busy && state.operationAction === activeAction;
+          const failed = state.status === 'Failed' || state.status === 'Cancelled';
+          button.setAttribute('data-activity', failed ? 'idle' : loading ? 'loading' : active && state.running ? 'running' : 'idle');
+          button.setAttribute('aria-busy', String(!!loading));
+        }
+      }
       project.disabled = state.busy || state.stopping;
       target.disabled = state.busy || state.stopping || !state.targets.length;
       variantSearch.update(state.project);
       const buildDisabled = !!(state.busy || state.stopping || state.targetBuildable !== true);
       get('build-build').disabled = buildDisabled;
-      get('build-target-build').disabled = buildDisabled;
       get('build-install').disabled = state.busy || state.stopping || !state.target || !serial || state.targetInstallable !== true;
       const gradleLoading = state.gradleLoading ?? (state.busy && !state.running);
       get('build-project-loading').hidden = !gradleLoading;
@@ -328,24 +328,16 @@ function initBuildPanel(send) {
 
   // 只发送已知动作与宿主返回的选择值，后端再次校验；npm test UI 回归执行每个控件并断言消息。
   function action(name, value) { send({ type: 'buildPanel', action: name, value }); }
-  // 功能：仅从可用 Run 控件启动或停止当前运行任务，隔离纯构建忙碌状态。
-  // 输入：Run 点击及当前宿主状态；前置条件是 render 已同步 disabled。
-  // 输出：可用时发送原有 run/runApp/stop，禁用时不发送动作。
-  // 验证：tests/build-panel-ui.test.js、tests/logcat-browser.test.js：build busy 无 stop，活动 Run 停止入口不变。
-  run.onclick = () => { if (!run.disabled) action(state.busy || state.running || state.stopping ? 'stop' : runMode ? 'run' : 'runApp', runMode?.value); };
-  // 功能：从变体栏发起既有 build 动作，构建期间不会借用 Run 的停止入口。
-  // 输入：Build 按钮点击；前置条件是 Device Tools 存在且快照允许构建。
-  // 输出：发送一次 buildPanel/build，无需设备；忙碌、停止或不可构建时不发送。
-  // 验证：tests/build-panel-ui.test.js、tests/logcat-browser.test.js：双 Build 同步、无设备库构建及 busy 不误发 stop。
-  if (deviceTools) get('build-target-build').onclick = () => { if (!state.busy && !state.stopping && state.targetBuildable === true) action('build'); };
+  // 功能：路由 Run 点击；输入：已同步禁用态的控件和宿主快照。
+  // 输出：设备栏发送 runApp 供宿主启动或重执行；Logcat 保持原有 Run/Stop 行为。
+  // 验证：tests/build-panel-ui.test.js、tests/logcat-browser.test.js。
+  run.onclick = () => { if (!run.disabled) action(deviceTools ? 'runApp' : (state.busy || state.running || state.stopping ? 'stop' : runMode ? 'run' : 'runApp'), runMode?.value); };
+  // 功能：回传 Logcat 选择的运行配置；输入 select 值；输出 runMode 消息；验证：tests/build-panel-ui.test.js。
   if (runMode) runMode.onchange = () => { state.runMode = runMode.value; render(); action('runMode', runMode.value); };
-  if (debugMode) debugMode.onchange = () => {
-    if (state.busy || state.running || state.stopping) { render(); return; }
-    state.debugMode = debugMode.value;
-    action('debugMode', state.debugMode);
-  };
-  if (debugLaunch) debugLaunch.onclick = () => action(state.busy || state.running || state.stopping ? 'stop' : 'debugLaunch', state.debugMode || 'dual');
-  if (debugAttach) debugAttach.onclick = () => action(state.busy || state.running || state.stopping ? 'stop' : 'debugAttach', state.debugMode || 'dual');
+  // 功能：处理设备栏调试与停止点击；输入宿主同步的可用性；输出固定动作；验证：tests/build-panel-ui.test.js、tests/logcat-browser.test.js。
+  if (debugLaunch) debugLaunch.onclick = () => { if (!debugLaunch.disabled) action('debugLaunch'); };
+  if (debugAttach) debugAttach.onclick = () => { if (!debugAttach.disabled) action('debugAttach'); };
+  if (stop) stop.onclick = () => { if (!stop.disabled) action('stop'); };
   // Logcat 只绑定模式与启停；npm test build panel UI 验证删去控件无DOM依赖且 Device Tools 保留全部动作。
   if (deviceTools) {
     // 功能：在用户切换项目时先关闭旧项目变体搜索，再发送原有项目动作。
@@ -358,7 +350,10 @@ function initBuildPanel(send) {
     // 输出：仅发送一次既有 target 动作，搜索和清查询均不发送。
     // 验证：tests/build-panel-ui.test.js；tests/logcat-browser.test.js：搜索 Enter/失焦无动作、鼠标及原生 option Enter 单次动作。
     target.onchange = (event) => { if (event.target === target) action('target', target.value); };
-    for (const name of ['build', 'install', 'refresh', 'output']) get('build-' + name).onclick = () => action(name);
+    for (const name of ['build', 'install', 'refresh', 'output']) {
+      const button = get('build-' + name);
+      button.onclick = () => { if (!button.disabled) action(name); };
+    }
     get('build-logcat').onclick = () => send({ type: 'logcat' });
     // 功能：从状态行打开 JDK 配置；输入宿主已标记的 JDK 失败；输出固定消息，不拼接错误中的命令；验证：tests/build-panel-ui.test.js。
     editConfig.onclick = () => { if (!editConfig.hidden) send({ type: 'editGradleConfig' }); };
@@ -382,7 +377,6 @@ function initBuildPanel(send) {
         options(runMode, message.runModes || [{ id: 'run', label: 'Application', action: 'run' }], message.runMode || runMode.value || 'run', 'No run mode');
         state.runMode = runMode.value;
       }
-      state.debugMode = message.debugMode || state.debugMode || 'dual';
       render();
     } else if (message.type === 'deviceViewMode') { viewMode = message.mode; render();
     } else if (message.type === 'mirrorVisibility') { viewMode = message.mode || (message.visible ? 'mirror' : 'hidden'); render();
