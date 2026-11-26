@@ -103,6 +103,24 @@ test('显式无效 JDK 不回落，权限与保存错误传播', async () => {
   await assert.rejects(f.api.selectGradleJavaHome(), /read-only/);
 });
 
+test('失效项目 JDK 不标记当前，也不回落到 JAVA_HOME', async () => {
+  const f = fixture({ javaHome: 'C:/system-jdk' });
+  f.state.local.set('C:/project', 'C:/missing');
+  f.state.missing = true;
+  await f.api.selectGradleJavaHome('C:/project');
+  const manual = f.state.picks[0].find(item => item.label === 'Enter a JDK path manually');
+  assert.equal(manual.detail, 'Source: Manual input');
+  assert.equal(f.state.picks[0].some(item => item.label.startsWith('$(target) ')), false);
+});
+
+test('有效项目 JDK 优先于 JAVA_HOME 并标记实际使用路径', async () => {
+  const f = fixture({ javaHome: 'C:/system-jdk' });
+  f.state.local.set('C:/project', 'C:/project-jdk');
+  await f.api.selectGradleJavaHome('C:/project');
+  assert.equal(f.state.picks[0][0].label, '$(target) C:/project-jdk');
+  assert.equal(f.state.picks[0][0].detail, 'Source: .vscode/android-ide.local.json · gradleJavaHome');
+});
+
 test('候选按 Source 排序且非缺失目录读取错误不被吞掉', async () => {
   const f = fixture({ entries: ['zulu', 'adoptium'].map(name => ({ name, isDirectory: () => true })) });
   await f.api.selectGradleJavaHome();

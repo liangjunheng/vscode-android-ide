@@ -95,12 +95,15 @@ export async function ensureGradleJavaHome(reportMissing: (error: GradleJdkError
 /**
  * 功能：打开 Gradle JDK 选择器，供用户查看或更改本扩展的设置。
  * 输入：当前项目根；未明确时先选择唯一工作区。
- * 输出：当前路径置顶并带靶子图标，手动输入排在其后，每项详情显示来源；确认有效路径后保存为当前路径，取消不写入。
+ * 输出：仅实际可用的当前路径带靶子图标并置顶，手动输入紧随其后；确认有效路径后保存为当前路径，取消不写入。
  * 验证：node --test tests/gradle-java-home.test.js tests/mirror-configuration.test.js；隔离 VS Code 菜单用例。
  */
 export async function selectGradleJavaHome(projectRoot?: string): Promise<void> {
   const root = await selectProjectLocalRoot(projectRoot);
-  if (root !== undefined) await chooseAndSaveGradleJavaHome(root, effectiveJavaHome(root));
+  if (root !== undefined) {
+    const selected = effectiveJavaHome(root);
+    await chooseAndSaveGradleJavaHome(root, selected && isUsableJavaHome(selected) ? selected : undefined);
+  }
 }
 
 /**
@@ -129,10 +132,21 @@ function effectiveJavaHome(projectRoot?: string): JavaHomeSelection | undefined 
   return inherited ? { home: inherited, source: 'JAVA_HOME' } : undefined;
 }
 
+/** 功能：判断 Gradle 当前候选是否为可实际使用的 JDK。输入：JDK 路径及来源；输出：有效时为 true，无效时为 false；验证：gradle-java-home.test.js。 */
+function isUsableJavaHome({ home, source }: JavaHomeSelection): boolean {
+  if (typeof home !== 'string' || !path.isAbsolute(home) || (process.platform === 'win32' && path.parse(home).root.length === 1) || /[\x00-\x1f\x7f"]/.test(home)) return false;
+  const java = path.join(home, 'bin', process.platform === 'win32' ? 'java.exe' : 'java');
+  try {
+    return statSync(java, { throwIfNoEntry: false })?.isFile() === true;
+  } catch (error) {
+    throw new GradleJdkError(`Cannot access Java under ${source}: ${String(error)}`, { cause: error });
+  }
+}
+
 /**
  * 功能：从 .jdks 一级子目录和手动输入项中选择 Gradle JDK。
  * 输入：JDK 根目录和可选当前 JDK；目录不存在时按无自动候选处理，其他读取错误继续抛出。
- * 输出：当前路径带靶子图标并排第一，手动输入紧随其后；无当前路径时手动输入排第一，其余选项按 Source 名称排序，每项详情均显示来源。失焦关闭遵循 VS Code 的 closeOnFocusLost 设置，取消或输入空值时返回 undefined。
+ * 输出：仅实际可用的当前路径带靶子图标并排第一，手动输入紧随其后；无当前路径时手动输入排第一，其余选项按 Source 名称排序，每项详情均显示来源。失焦关闭遵循 VS Code 的 closeOnFocusLost 设置，取消或输入空值时返回 undefined。
  * 验证：node --test tests/gradle-java-home.test.js 的当前标记、来源详情、手动输入排序、失焦配置和取消场景。
  */
 async function pickJavaHome(jdksDirectory: string, current?: JavaHomeSelection): Promise<string | undefined> {

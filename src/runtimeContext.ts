@@ -94,9 +94,31 @@ export function resolveBundledLldbServer(root: string, abi: string): string | un
 }
 /** 输入扩展根，输出已随包发布的scrcpy资源位置；runtime-context回归验证真实VSIX资源位置一致。 */
 export function scrcpyServerPath(root: string): string { return path.join(root, 'resources', 'scrcpy', 'scrcpy-server.jar'); }
-/** 输入用户SDK覆盖路径，输出标准SDK候选列表；SDK和android-toolchain回归验证配置/环境优先级。 */
+/**
+ * 功能：为运行时和设置弹窗提供同一组自动发现候选及来源。
+ * 输入：宿主环境变量与用户目录。
+ * 输出：按运行时发现顺序列出非空候选，不检查文件系统。
+ * 验证：node --test tests/runtime-context.test.js tests/android-sdk-setting.test.js。
+ */
+export function automaticSdkCandidates(): { value: string; source: string }[] {
+  return [
+    { value: process.env.ANDROID_HOME ?? '', source: 'ANDROID_HOME' },
+    { value: process.env.ANDROID_SDK_ROOT ?? '', source: 'ANDROID_SDK_ROOT' },
+    { value: path.join(os.homedir(), 'Library', 'Android', 'sdk'), source: 'macOS standard directory' },
+    { value: path.join(os.homedir(), 'Android', 'Sdk'), source: 'Linux standard directory' },
+    { value: path.join(process.env.LOCALAPPDATA ?? '', 'Android', 'Sdk'), source: 'Windows standard directory' },
+  ].filter(candidate => candidate.value);
+}
+
+/**
+ * 功能：提供运行时 SDK 探测顺序。
+ * 输入：可选的用户覆盖路径及宿主的自动发现候选。
+ * 输出：非空覆盖路径在先，其余按自动发现顺序返回。
+ * 验证：node --test tests/runtime-context.test.js tests/android-sdk-setting.test.js。
+ */
 export function sdkCandidates(configured?: string): string[] {
-  return [configured, process.env.ANDROID_HOME, process.env.ANDROID_SDK_ROOT, path.join(os.homedir(), 'Library', 'Android', 'sdk'), path.join(os.homedir(), 'Android', 'Sdk'), path.join(process.env.LOCALAPPDATA ?? '', 'Android', 'Sdk')].filter(Boolean) as string[];
+  const automatic = automaticSdkCandidates().map(candidate => candidate.value);
+  return configured ? [configured, ...automatic] : automatic;
 }
 /** 输入SDK覆盖路径，返回实际存在的根或空串；runtime-context回归覆盖SDK不存在情形。 */
 export function discoverSdkRoot(configured?: string): string { return sdkCandidates(configured).find(root => stat(root)?.isDirectory()) ?? ''; }
