@@ -387,7 +387,12 @@ class DebugRun {
   private report(error: unknown): void { console.warn('W: Android debugger', error); void vscode.window.showErrorMessage(details(error)); }
 }
 
-/** 功能：注册公开配置、只读 tracker 及共享 Attach 输出；输入上下文与项目包来源；输出可等待生命周期及精确会话诊断入口；验证：tests/android-debugging.test.js 和 tests/native-no-abi-device.test.js。 */
+/**
+ * 功能：注册公开配置、只读tracker及共享Attach输出，每次新调试请求先清空旧日志。
+ * 输入：扩展上下文及项目包来源；同一引擎配置重入直接返回，不重复清空。
+ * 输出：可等待生命周期及精确会话诊断入口，不改变连接和资源归属。
+ * 验证：tests/android-debugging.test.js 的 output fresh operation 及 tests/native-no-abi-device.test.js。
+ */
 export function registerAndroidDebugging(context: vscode.ExtensionContext, selectedPackage?: NativePackageResolver): vscode.Disposable & { dispose(): Promise<void>; diagnostic(session: vscode.DebugSession, message: string): void; startupFailed(session: vscode.DebugSession, error: unknown): void } {
   const runs = new Set<DebugRun>();
   const attachOutput = vscode.window.createOutputChannel('Android Attach', { log: true });
@@ -409,8 +414,9 @@ export function registerAndroidDebugging(context: vscode.ExtensionContext, selec
       const config = omitAuto(input);
       const outputId = ++nextOutputId, outputStarted = Date.now();
       const diagnostic = (engine: string, message: string): void => writeDiagnostic(attachOutput, outputId, outputStarted, engine, message);
-      try { attachOutput.show(true); } catch (error) { console.warn('W: Android Attach 输出面板显示失败', error); }
+      try { attachOutput.clear(); } catch (error) { console.warn('W: Android Attach 输出面板清空失败', error); }
       diagnostic('Android', `========== ${config.request === 'launch' ? 'Launch' : 'Attach'} 开始：${config.mode ?? config.type} ==========`);
+      try { attachOutput.show(true); } catch (error) { console.warn('W: Android Attach 输出面板显示失败', error); }
       const source = debugStartupSignal(config), scope = new AbortController();
       const abort = (): void => scope.abort(source?.reason ?? new Error('Debug configuration cancelled'));
       source?.addEventListener('abort', abort, { once: true });

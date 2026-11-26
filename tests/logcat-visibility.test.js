@@ -77,6 +77,39 @@ function fixture() {
 // 等待已完成 Promise 的续体耗尽，无输入/输出；仅用于启动时 void tick 的可观测结果，不驱动生产定时器。
 async function settled() { await new Promise(resolve => setImmediate(resolve)); }
 
+// 功能点：同设备日志进程退出后自动恢复时不清屏。
+// 受影响对象：LogcatView.refreshDevices、start 和 Webview 的 reset/batch 消息。
+// 复现路径：选中在线设备，注入二进制日志后结束流，再驱动现有设备轮询两次；随后手动重启并切换设备。
+// 测试范围：自动恢复、留存历史、限制重连回放、手动重启与切换仍清空。
+// 执行入口：node --test --test-name-pattern="Logcat automatic recovery" tests/logcat-visibility.test.js。
+// 预期结果：同设备自动恢复保留日志，显式重启或换设备建立新日志历史。
+// 判据：自动恢复零新增 reset 且只回放最新一条；显式重启及切换各发送一次 reset。
+// 功能：以可控进程和轮询复现同设备退出；输入二进制帧及设备列表；输出 reset、batch 和参数断言。
+// 验证：上述 Logcat automatic recovery 入口。
+test('Logcat automatic recovery does not reset the visible history', async () => {
+  const f = fixture(), { view, messages } = f.resolve();
+  await f.provider.select('A');
+  await view.receive({ type: 'ready' });
+  f.requests.at(-1).resolve([{ serial: 'A', state: 'device' }]); await settled();
+  const resets = () => messages.filter(message => message.type === 'reset').length;
+  const initial = resets();
+  for (let i = 0; i < 2; i++) {
+    const proc = f.streams.at(-1).proc;
+    proc.stdout.emit('data', binaryFrame({ msg: `日志 ${i}` }));
+    proc.emit('close', 1, null);
+    const pending = [...f.intervals.values()].find(timer => timer.ms === 3000).fn();
+    f.requests.at(-1).resolve([{ serial: 'A', state: 'device' }]); await pending;
+  }
+  assert.deepEqual(messages.filter(message => message.type === 'batch').flatMap(message => message.items.map(item => item.msg)), ['日志 0', '日志 1']);
+  assert.equal(resets(), initial, '同设备自动恢复不得清空历史');
+  for (const { args } of f.streams.slice(1)) assert.deepEqual(Array.from(args.slice(-2)), ['-T', '1']);
+  await view.receive({ type: 'restart' });
+  assert.equal(resets(), initial + 1);
+  await f.provider.select('B');
+  assert.equal(resets(), initial + 2);
+  view.dispose();
+});
+
 // 构造 logger_entry v1 字节帧，供后端真实 parser 回归使用；消息内容不参与边界推断。
 function binaryFrame({ pid = 11, tid = 21, sec = 1577836800, nsec = 0, priority = 4, tag = 'Tag', msg = 'normal' } = {}) {
   const body = Buffer.concat([Buffer.from([priority]), Buffer.from(tag), Buffer.from([0]), Buffer.from(msg), Buffer.from([0])]);

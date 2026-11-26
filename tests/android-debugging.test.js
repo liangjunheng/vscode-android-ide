@@ -92,7 +92,7 @@ function fixture(t) {
     commands: { registerCommand: (...args) => { record('command.register', ...args); return { dispose() {} }; }, executeCommand: async (...args) => { record('command', ...args); } },
     window: {
       showQuickPick: async (...args) => { record('pick', ...args); return hooks.pick ? hooks.pick(...args) : args[0][0]; },
-      createOutputChannel: (name, settings) => { assert.equal(name, 'Android Attach'); assert.equal(settings.log, true); return { appendLine: line => { record('output', name, line); if (hooks.output) hooks.output(line); }, warn: line => { record('output.warn', name, line); if (hooks.outputWarn) hooks.outputWarn(line); }, show: () => { record('output.show'); if (hooks.outputShow) hooks.outputShow(); }, dispose() {} }; },
+      createOutputChannel: (name, settings) => { assert.equal(name, 'Android Attach'); assert.equal(settings.log, true); return { clear: () => { record('output.clear'); }, appendLine: line => { record('output', name, line); if (hooks.output) hooks.output(line); }, warn: line => { record('output.warn', name, line); if (hooks.outputWarn) hooks.outputWarn(line); }, show: () => { record('output.show'); if (hooks.outputShow) hooks.outputShow(); }, dispose() {} }; },
       showErrorMessage: async value => { errors.push(value); },
     },
     debug: {
@@ -202,6 +202,26 @@ function ready(tracker, continued = false) {
 
 /** 功能：声明隔离场景；输入中文名称与步骤；输出带超时诊断的独立真实业务测试。 */
 function scenario(name, body) { test(name, { timeout: 5000 }, async t => bounded(Promise.resolve().then(() => body(fixture(t), t)), name, 4000)); }
+
+/**
+ * 功能点：公开调试启动清空Output，同一引擎配置重入不重复清空。
+ * 受影响对象：Android provider、Android Attach通道与DebugRun准备诊断。
+ * 复现路径：运行Java Attach，把返回引擎配置再次交给provider，再清理并启动另一个调试请求。
+ * 测试范围：连续调试及同一引擎重入。
+ * 执行入口：node --test --test-name-pattern="output fresh operation" tests/android-debugging.test.js。
+ * 预期结果：新请求各清空一次并追加诊断，重入返回同一配置不重复清空。
+ * 判据：清空次数为两次，新请求各有一条开始日志，重入返回同一配置。
+ */
+// 功能：验证Attach通道清空与provider重入边界；验证：上述入口。
+scenario('output fresh operation clears Attach and preserves engine reentry', async h => {
+  const input = config('java', 'attach');
+  const engine = await h.resolve(input);
+  assert.equal(await h.resolve(engine), engine);
+  await h.owner.dispose();
+  await h.resolve(input);
+  assert.equal(h.count('output.clear'), 2);
+  assert.equal(h.entries('output').filter(call => call.args[1].includes('Attach 开始')).length, 2);
+});
 
 /**
  * 功能点：不同配置名附加同一设备和 PID 时只建立一条 JDWP 连接。

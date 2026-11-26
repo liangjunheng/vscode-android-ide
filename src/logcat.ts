@@ -25,6 +25,7 @@ export class LogcatView implements vscode.WebviewViewProvider {
   // 空串为待默认选择；undefined 为明确未选择，断开后不得在下一次查询自动切换。
   private serial: string | undefined = '';
   private proc?: ChildProcess;
+  private displayedSerial?: string;
   private queue: Item[] = [];
   private timer?: NodeJS.Timeout;
   private poll?: NodeJS.Timeout;
@@ -71,6 +72,7 @@ export class LogcatView implements vscode.WebviewViewProvider {
   // 搜索与计数同组，28px等高且相邻6px；LOGCAT_BROWSER=1 的 format and build controls 断言深浅主题/窄屏。设备后仅挂载共享运行模式与启停；node --test tests/build-panel-ui.test.js 验证精简结构及桥接，LOGCAT_BROWSER=1 的 format and build controls 断言标签完整、顺序和窄屏可达。
   resolveWebviewView(view: vscode.WebviewView) {
     this.view = view;
+    this.displayedSerial = undefined;
     const media = vscode.Uri.file(path.join(this.extPath, 'media'));
     const codicons = vscode.Uri.file(path.join(this.extPath, 'media', 'codicons'));
     const w = view.webview;
@@ -120,8 +122,7 @@ export class LogcatView implements vscode.WebviewViewProvider {
     serial = serial || undefined;
     if (this.serial === serial) { return; }
     this.serial = serial;
-    this.start();
-    if (!serial) { this.post({ type: 'reset' }); }
+    this.start(true);
     this.post({ type: 'devices', list: this.devices, serial });
     await this.selectionChanged?.(serial);
   }
@@ -152,7 +153,7 @@ export class LogcatView implements vscode.WebviewViewProvider {
       case 'discoverDevices': await this.refreshDevices(); break;
       case 'select': await this.select(m.serial); break;
       case 'clear': if (this.serial) { await adb(this.serial, 'logcat', '-c').catch(() => {}); } break;
-      case 'restart': this.start(); break;
+      case 'restart': this.start(true); break;
       case 'screenshot': if (this.serial) { vscode.commands.executeCommand('android-ide.screenshot', { serial: this.serial }); } break;
       case 'record': if (this.serial) { vscode.commands.executeCommand('android-ide.screenRecord', { serial: this.serial }); } break;
       case 'copy': await vscode.env.clipboard.writeText(m.text); break;
@@ -215,21 +216,30 @@ export class LogcatView implements vscode.WebviewViewProvider {
   }
 
   /**
-   * 在当前可见设备上启动 Logcat 与项目进程追踪；输入为当前 serial，输出无，事件按接收顺序写入共享队列。
+   * 在当前可见设备上启动 Logcat 与项目进程追踪；输入为当前串号及是否显式开启新日志，输出为日志流与必要的清屏消息。
+   * 同一视图内的同设备自动恢复保留已显示日志；显式重启、切换设备或新视图按新日志启动。
+   * 验证：tests/logcat-visibility.test.js 的 Logcat automatic recovery 用例。
    * 二进制通过 exec-out 原样读取 main/system/crash，避免 adb logcat 文本通道将 LF 改成 CRLF 而破坏帧头长度与消息终止符。
    * parser 与当前 proc 闭包同寿命，旧回调由 proc 身份拒绝，close 在 stdout 结束后检查 EOF 并释放资源。
    * 回归：tests/logcat-visibility.test.js 的 raw exec-out 与 tests/logcat-parser.test.js 的 LF bytes 无设备断言参数、头部 LF/CR、消息换行和坏帧拒绝；连接设备后用 exec-out logcat -B -d -t 1000 交给同一 parser，成功为零 status 且恰好 1000 条。
    * 进程归属由 ready 保存的项目包名决定；提前选设备时先保留快照，扫描完成再合成已知项目行，不新增进程轮询或 agent。
    * 回归：node --test tests/logcat-visibility.test.js tests/device-selection-sync.test.js 无硬件注入 Buffer，断言多行/尾换行、同头独立记录、FATAL、本地毫秒、stderr/error、坏帧/EOF 与旧 partial 隔离；同时覆盖隐藏和选择幂等。
    */
-  private start() {
+  private start(newHistory = false) {
     void this.stopStream().catch(error => vscode.window.showErrorMessage(String(error)));
     const serial = this.serial;
-    if (!serial || !this.view?.visible) { return; }
+    const reset = newHistory || this.displayedSerial !== serial;
+    if (reset) { this.displayedSerial = undefined; }
+    if (!serial || !this.view?.visible) {
+      if (newHistory && !serial) { this.post({ type: 'reset' }); }
+      return;
+    }
+    if (reset) { this.post({ type: 'reset' }); }
     this.pkgs.clear(); this.missing.clear(); this.lastPs = 0; this.psBusy = false;
-    this.post({ type: 'reset' });
-    const proc = spawn(adbPath(), ['-s', serial, 'exec-out', 'logcat', '-B', '-b', 'main', '-b', 'system', '-b', 'crash', '-T', '1000'], { env: { ...process.env, ANDROID_HOME: sdkRoot() } });
+    // 自动恢复最多回放最新一条日志，避免每次重连把千条历史重复插入面板。
+    const proc = spawn(adbPath(), ['-s', serial, 'exec-out', 'logcat', '-B', '-b', 'main', '-b', 'system', '-b', 'crash', '-T', reset ? '1000' : '1'], { env: { ...process.env, ANDROID_HOME: sdkRoot() } });
     this.proc = proc;
+    this.displayedSerial = serial;
     let diagnostic = '';
     const parser = new BinaryLogcatParser(record => {
       if (this.proc !== proc) { return; }

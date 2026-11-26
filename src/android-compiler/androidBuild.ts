@@ -235,10 +235,8 @@ export class AndroidBuildController implements vscode.Disposable {
   private activeAction?: ActiveAction;
   private activeSessionStop?: (destroy: boolean) => Promise<void>;
   private cleanupPending = false;
-  private outputText = '';
   private pendingOutput = '';
   private outputQueued = false;
-  private outputRewrite = false;
   private outputClosed = false;
   private snapshot?: Record<string, any>;
   private readonly output: vscode.OutputChannel;
@@ -285,7 +283,7 @@ export class AndroidBuildController implements vscode.Disposable {
   private flushGradleRefresh(): void {
     if (!this.gradleRefreshPending || this.disposed || this.operation || this.stopping || this.cleanupPending) return;
     this.gradleRefreshPending = false;
-    void this.handle({ type: 'buildPanel', action: 'refresh' }).catch(error => {
+    void this.handle({ type: 'buildPanel', action: 'refresh' }, undefined, false).catch(error => {
       if (!(error instanceof Cancelled)) console.warn('W: Gradle refresh after project path change failed', error);
     });
   }
@@ -296,7 +294,7 @@ export class AndroidBuildController implements vscode.Disposable {
   // 验证：node --test tests/android-build.test.js，覆盖缓存能力保真、旧快照失效、损坏数据及工作区隔离。
   private async restoreAndRefresh(): Promise<void> {
     if (this.disposed) throw new Error('Android build controller is disposed');
-    if (!vscode.workspace.isTrusted) return this.handle({ type: 'buildPanel', action: 'refresh' });
+    if (!vscode.workspace.isTrusted) return this.handle({ type: 'buildPanel', action: 'refresh' }, undefined, false);
     try {
       const selection = this.workspaceState?.get<unknown>(BUILD_SELECTION_KEY);
       if (selection !== undefined) this.selection = validateBuildSelection(selection);
@@ -327,7 +325,7 @@ export class AndroidBuildController implements vscode.Disposable {
       this.state('Failed', String(error));
       throw error;
     }
-    return this.handle({ type: 'buildPanel', action: 'refresh' });
+    return this.handle({ type: 'buildPanel', action: 'refresh' }, undefined, false);
   }
 
   // 只读所选项目/模块/变体applicationId，可限定所属workspace；未知交Native/Explorer后备解析，真实故障不吞。
@@ -382,31 +380,35 @@ export class AndroidBuildController implements vscode.Disposable {
     this.post(this.snapshot);
   }
 
-  // 功能：保留有界日志并合并当前微任务批次输出，避免每个数据片段重传历史日志。
-  // 输入：原始命令、阶段或错误日志；输出：完整末尾日志及排队的增量，同批溢出时仅重写一次。
-  // 验证：android-build.test.js 的输出合并、上限、命令顺序与销毁回归。
+  // 功能：为一次新操作重置输出和待写批次，旧微任务不会把上一次文本写回。
+  // 输入：已通过入口互斥检查的新动作；输出：清空通道及内存日志，不改变通道可见性。
+  // 验证：tests/android-build.test.js 的 output fresh operation 用例。
+  private resetOutput(): void {
+    this.pendingOutput = '';
+    this.output.clear();
+  }
+
+  // 功能：合并当前微任务的日志增量，不缓存或重传已写入通道的历史。
+  // 输入：原始命令、阶段或错误日志；输出：仅排队等待增量写入，子进程返回值的长度限制不受影响。
+  // 验证：android-build.test.js 的 output batches、output appends 与销毁回归。
   private log(text: string): void {
     if (this.outputClosed || !text) return;
-    const combined = this.outputText + text;
-    this.outputText = combined.slice(-LIMIT);
-    if (combined.length > LIMIT) { this.outputRewrite = true; this.pendingOutput = ''; }
-    else if (!this.outputRewrite) this.pendingOutput += text;
+    this.pendingOutput += text;
     if (!this.outputQueued) {
       this.outputQueued = true;
       void Promise.resolve().then(() => this.flushOutput()).catch(error => console.warn('W: Failed to update Android Build output', error));
     }
   }
 
-  // 功能：将待输出批次写入原通道；输入当前有界缓冲；输出增量追加或截断重写，不访问已销毁通道。
-  // 验证：android-build.test.js 的多片段、截断及销毁后微任务回归。
+  // 功能：将当前批次增量追加到通道，绝不重写正在显示的历史。
+  // 输入：排队批次及通道生命周期；输出：至多一次追加，销毁后不写入。
+  // 验证：android-build.test.js 的跨阈值增量及销毁后微任务回归。
   private flushOutput(): void {
     if (!this.outputQueued) return;
     this.outputQueued = false;
-    const pending = this.pendingOutput, rewrite = this.outputRewrite;
-    this.pendingOutput = ''; this.outputRewrite = false;
-    if (this.outputClosed) return;
-    if (rewrite) this.output.replace(this.outputText);
-    else if (pending) this.output.append(pending);
+    const pending = this.pendingOutput;
+    this.pendingOutput = '';
+    if (!this.outputClosed && pending) this.output.append(pending);
   }
 
   // 每个异步阶段校验取消和信任；npm test trust/cancel 断言无后续命令及伪成功。
@@ -770,20 +772,24 @@ export class AndroidBuildController implements vscode.Disposable {
     }
   }
 
-  // 功能：独占分派面板动作；加载期仅当前动作可重执行，运行期允许工具栏模式切换，Launch 禁止切至 Attach。
-  // 输入：面板动作、选择值和设备序列号；相同刷新共享进行中的 Promise，切换前校验当前目标能力。
+  // 功能：分派面板动作并为实际新执行建立独立输出；加载期仅当前动作可重执行，运行期允许工具栏模式切换，Launch 禁止切至 Attach。
+  // 输入：面板动作、选择值、设备序列号和刷新是否显式触发；后台刷新不清空输出，相同刷新共享进行中的 Promise。
   // 输出：重执行与切换均等待旧资源完整释放，清理失败时不启动新任务，Logcat 原有运行约束不变。
-  // 验证：node --test tests/android-build.test.js，覆盖 debug toolbar 的切换矩阵、能力、清理等待、失败、取消及原有操作回归。
-  async handle(message: any, serial?: string): Promise<void> {
+  // 验证：node --test tests/android-build.test.js，覆盖 output fresh operation、operation output、debug toolbar 切换矩阵、能力、清理等待、失败、取消及原有操作回归。
+  async handle(message: any, serial?: string, explicitRefresh = true): Promise<void> {
     const started = performance.now();
     if (this.disposed) throw new Error('Android build controller is disposed');
     if (!message || message.type !== 'buildPanel' || !['sync', 'refresh', 'project', 'target', 'build', 'install', 'run', 'runMode', 'debug', 'stop', 'output', ...TOOLBAR_ACTIONS].includes(message.action)) throw new Error('Invalid build panel action');
     if (message.action === 'sync') {
       if (this.snapshot) { this.post(this.snapshot); return; }
-      return this.handle({ type: 'buildPanel', action: 'refresh' });
+      return this.handle({ type: 'buildPanel', action: 'refresh' }, undefined, false);
     }
     if (message.action === 'output') { this.output.show(true); return; }
-    if (message.action === 'stop') { this.repeatAction = undefined; return this.stop(); }
+    if (message.action === 'stop') {
+      if (!this.stopping) this.resetOutput();
+      this.repeatAction = undefined;
+      return this.stop();
+    }
     if (message.action === 'refresh' && !this.stopping && !this.operation?.controller.signal.aborted && this.operation?.action === 'refresh') return this.operation.done;
     if (this.stopping || this.cleanupPending) throw new Error('An Android operation is already running');
     const toolbarAction = TOOLBAR_ACTIONS.find(action => action === message.action);
@@ -818,14 +824,16 @@ export class AndroidBuildController implements vscode.Disposable {
       return;
     }
     const operation: Operation = { controller: new AbortController(), done: Promise.resolve(), action: message.action };
-    this.operation = operation;
     const visible = ['build', 'install', 'run', 'runApp', 'debug', 'debugLaunch', 'debugAttach'].includes(message.action);
+    const reportsOutput = visible || (message.action === 'refresh' && explicitRefresh);
     let result = '失败';
-    if (visible) {
-      this.output.show(true);
+    if (reportsOutput) {
+      this.resetOutput();
       this.log('\n--- 操作开始 ---\naction=' + message.action + ' project=' + (this.projectId || '未选择')
-        + ' target=' + (this.targetId || '未选择') + ' device=' + (message.action === 'build' ? '不需要' : serial || '未选择') + '\n');
+        + ' target=' + (this.targetId || '未选择') + ' device=' + (message.action === 'build' || message.action === 'refresh' ? '不需要' : serial || '未选择') + '\n');
+      if (visible) { this.flushOutput(); this.output.show(true); }
     }
+    this.operation = operation;
     const active = activeToolbarAction(message.action);
     if (active) this.activeAction = active;
     this.state(message.action === 'refresh' ? 'Discovering Gradle tasks' : message.action + ': ' + this.targetId);
@@ -834,7 +842,7 @@ export class AndroidBuildController implements vscode.Disposable {
         const status = await this.execute(operation, message.action, serial, message.value);
         this.check(operation);
         result = status === 'Debug cancelled' ? '已取消' : '成功';
-        if (visible) this.log('[结果] ' + status + '\n');
+        if (reportsOutput) this.log('[结果] ' + status + '\n');
         if (this.operation === operation) {
           this.operation = undefined;
           if (!this.debugSession && !this.launched && !this.stopping) this.activeAction = undefined;
@@ -843,7 +851,7 @@ export class AndroidBuildController implements vscode.Disposable {
       } catch (error) {
         const cancelled = operation.controller.signal.aborted || error instanceof Cancelled;
         result = cancelled ? '已取消；资源清理可能仍在进行，以 Stop 结果为准' : '失败';
-        if (visible) this.log('[结果] ' + result + '：' + String(error) + '\n');
+        if (reportsOutput) this.log('[结果] ' + result + '：' + String(error) + '\n');
         if (this.operation === operation) {
           if (message.action === 'refresh') { this.projects = []; this.cachedProjects = undefined; this.projectId = ''; this.targetId = ''; }
           this.operation = undefined;
@@ -853,7 +861,7 @@ export class AndroidBuildController implements vscode.Disposable {
         }
         throw error;
       } finally {
-        if (visible) this.log('[总耗时] action=' + message.action + ' ' + (performance.now() - started).toFixed(1) + ' ms；' + result + '\n');
+        if (reportsOutput) this.log('[总耗时] action=' + message.action + ' ' + (performance.now() - started).toFixed(1) + ' ms；' + result + '\n');
         this.flushGradleRefresh();
       }
     })();

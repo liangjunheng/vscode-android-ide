@@ -150,11 +150,12 @@ function fixture(t, platform = 'linux') {
   const metadata = path.join(metaDir, 'output-metadata.json');
   fs.writeFileSync(metadata, JSON.stringify({ variantName: 'debug', applicationId: 'com.example.app', elements: [{ outputFile: 'app.apk' }] }));
   const f = { root, metadata, calls: [], messages: [], notifications: [], configs: [], debugCalls: [], debugTerminationListeners: new Set(), hold: false, closeOnKill: true, fail: null, offline: false, launchOutput: '', debugResult: true, choose: true, pickIndex: undefined, roots: [root], tasks, variants: structuredClone(appVariants) };
-  // 功能：记录通道显示、增量追加与有界替换，不访问已销毁通道。
+  // 功能：记录通道清空、显示、增量追加与有界替换，不访问已销毁通道。
   // 输入：控制器原始文本和 preserveFocus 参数。
   // 输出：当前文本、实际写入量及显示调用，验证同批日志不重传历史。
   // 验证：operation output、输出合并及原输出长度回归。
-  const createChannel = () => ({ text: '', shown: 0, shows: [], replacements: [], writes: [], disposed: false,
+  const createChannel = () => ({ text: '', shown: 0, shows: [], clears: 0, replacements: [], writes: [], disposed: false,
+    clear() { assert.equal(this.disposed, false); this.clears++; this.text = ''; this.writes = []; },
     append(s) { assert.equal(this.disposed, false); this.writes.push(s); this.text += s; },
     replace(s) { assert.equal(this.disposed, false); this.writes.push(s); this.text = s; this.replacements.push(s); },
     show(...args) { this.shown++; this.shows.push(args); }, dispose() { this.disposed = true; } });
@@ -1115,7 +1116,7 @@ test('android-build actual Tooling API discovers the selected project variants',
   const states = [];
   const vscode = {
     workspace: { isTrusted: true, findFiles: async () => [{ fsPath: path.join(root, 'settings.gradle.kts') }] },
-    window: { createOutputChannel: () => ({ append() {}, replace() {}, dispose() {} }) },
+    window: { createOutputChannel: () => ({ clear() {}, append() {}, replace() {}, dispose() {} }) },
   };
   const gradleHome = gradleHomeFixture(vscode, () => process.env.JAVA_HOME);
   const module = { exports: {} };
@@ -2081,7 +2082,7 @@ test('android-build real Windows source runner preserves generated init path wit
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'device tools init runner ')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const script = path.join(root, 'generated ! init.gradle'); fs.writeFileSync(script, '// fixture');
   fs.writeFileSync(path.join(root, 'gradlew.bat'), '@echo off\r\necho FIRST=%1\r\necho SECOND=%~2\r\nif not exist "%~2" exit /b 91\r\nif not "%~3"==":app:__dshSourceIndex" exit /b 92\r\n');
-  const module = { exports: {} }, channel = { append() {}, replace() {}, show() {}, dispose() {} };
+  const module = { exports: {} }, channel = { clear() {}, append() {}, replace() {}, show() {}, dispose() {} };
   const gradleHome = gradleHomeFixture({}, () => path.join(root, 'jdk'));
   vm.runInNewContext(transformSync(source, { loader: 'ts', format: 'cjs' }).code, { module, exports: module.exports, process, Buffer, AbortController, appVariants, require: id => id.includes('adb-server/adb-server') ? { ensureAdbServer: async () => 5037 } : (id === './buildInputTracker' || id === './android-compiler/buildInputTracker') ? { BuildInputTracker: class { addProject() {} setProjects() {} isCurrent() { return false; } markBuilt() {} runBuild(root, variant, run) { return run(); } dispose() {} } } : id === './gradleJavaHome' ? gradleHome : id === 'vscode' ? { workspace: { isTrusted: true }, window: { createOutputChannel: () => channel } } : (id === './android-debugger' || id === '../android-debugger') ? { getAndroidDebugConfigurations: () => [], selectAndroidDebugConfiguration: () => undefined, startAndroidDebugging: async () => undefined } : (id === './android-debugger/device' || id === '../android-debugger/device') ? { DebugDevice: class { constructor(serial, projectRoot) { this.serial = serial; this.projectRoot = projectRoot; } async launch() { return 777; } } } : (id === './android-debugger' || id === '../android-debugger') ? { getAndroidDebugConfigurations: () => [] } : id === './autoConfig' || (id === './android-debugger/autoConfig' || id === '../android-debugger/autoConfig') ? autoApi : (id === './gradleTooling' || id === './android-compiler/gradleTooling') ? { GradleToolingClient: class { async dispose() {} } } : (id === './sdk' || id === '../sdk') ? { sdkRoot: () => undefined } : (id === './androidProjectModel' || id === './android-compiler/androidProjectModel') ? {} : require(id) });
   const controller = new module.exports.AndroidBuildController(() => {});
@@ -2274,7 +2275,7 @@ test('android-build real Windows Run stop kills only its owned child', { skip: p
     // 输入：真实日志、preserveFocus 参数和销毁请求。
     // 输出：文本、精确显示序列及销毁状态。
     // 验证：本用例 Run 后及两次 Stop 后的显示断言和最终清理。
-    channel = { text: '', shows: [], disposed: false, append(text) { this.text += text; }, replace(text) { this.text = text; }, show(...args) { this.shows.push(args); }, dispose() { this.disposed = true; } };
+    channel = { text: '', shows: [], disposed: false, append(text) { this.text += text; }, clear() { this.text = ''; }, replace(text) { this.text = text; }, show(...args) { this.shows.push(args); }, dispose() { this.disposed = true; } };
     // 工作区仅暴露此临时 wrapper；输入发现请求，输出唯一工程；验证：refresh 的项目和目标断言。
     const vscode = {
       workspace: { isTrusted: true, workspaceFolders: [{ uri: { fsPath: root } }], findFiles: async () => [{ fsPath: wrapper }] },
@@ -2384,9 +2385,9 @@ test('android-build Windows wrapper and adb have distinct safe command paths', a
 // 功能点：执行类操作自动显示真实输出、阶段和单调总耗时。
 // 受影响对象：handle、execute、stop、OutputChannel、run/runGradle、DebugDevice.launch 和真实 index/startup 连接门闩。
 // 复现路径：刷新受控工程后分别挂起构建 close、设备检查、安装、Run 启动、Launch PID、宿主接受和独立 connection；使用注入时钟推进。
-// 测试范围：全部执行动作、六模式连接、成功/拒绝/取消单次结算、Stop 成败、禁用能力零命令、历史保留、无关动作及信任/并发不弹出。
+// 测试范围：全部执行动作、六模式连接、成功/拒绝/取消单次结算、Stop 成败、禁用能力零命令、清空旧日志、无关动作及信任/并发不弹出。
 // 执行入口：node --test --test-name-pattern="operation output" tests/android-build.test.js；原有输出长度及全部取消用例继续由本文件完整入口执行。
-// 预期结果：仅执行类动作调用 show(true)，真实边界前无伪成功；耗时截止构建完成、Run 启动或真实连接，不包含会话存活期。
+// 预期结果：实际执行动作先清空旧输出；刷新不抢焦点，其他启动动作调用 show(true)，真实边界前无伪成功。
 // 判据：显示参数、阶段顺序、精确毫秒数、Promise pending、原错误、单次耗时及资源屏障断言全部满足；不替代实际宿主/真机验收。
 // 功能：集中验证单一操作输出契约，复用真实控制器和调试连接注册模块。
 // 输入：Node 测试上下文及具有独立时钟、连接和子进程门闩的夹具。
@@ -2415,21 +2416,21 @@ test('android-build operation output', async t => {
     f.held.finish(); await build;
     await f.action('output');
     assert.deepEqual(f.channel.shows, [[true], [true]]);
-    assert.equal(f.channel.text.includes('[总耗时] action=refresh'), false);
     assert.equal(f.channel.text.includes('[总耗时] action=target'), false);
+    assert.equal(f.channel.text.includes('[总耗时] action=refresh'), false, '新Build已清除先前刷新输出');
     f.hold = false; await f.controller.dispose();
   });
 
   // 功能：验证无设备构建、真实 stdout/stderr 和 close 结算。
   // 输入：挂起的 assemble 子进程、旧日志和确定单调时间。
-  // 输出：close 前 pending，之后单次精确总耗时，不清除历史。
+  // 输出：close 前 pending，之后单次精确总耗时，开始时清除旧日志。
   // 验证：operation output 的构建子用例及原有长度回归。
   await t.test('build records actual output and finishes only after close', async t => {
     const f = fixture(t); await f.action('refresh');
     f.controller.log('保留此前日志\n');
     await Promise.resolve();
     f.now = 100; f.hold = true;
-    const start = f.channel.text.length;
+    const start = 0;
     const build = f.action('build', undefined, 'ignored-phone');
     await Promise.resolve();
     assert.deepEqual(f.channel.shows, [[true]]);
@@ -2443,7 +2444,7 @@ test('android-build operation output', async t => {
     assert.doesNotMatch(f.channel.text.slice(start), /assemble 完成|Build succeeded|\[总耗时\]/);
     f.now = 148.25; f.held.finish(); await build;
     const text = f.channel.text.slice(start);
-    assert.ok(f.channel.text.includes('保留此前日志\n'));
+    assert.equal(f.channel.text.includes('保留此前日志\n'), false);
     assert.match(text, /assemble 完成\n\[结果\] Build succeeded\n\[总耗时\] action=build 48\.3 ms；成功/);
     assert.equal((text.match(/\[总耗时\]/g) || []).length, 1);
     assert.equal(f.calls.filter(call => call.args.includes('get-state')).length, 0);
@@ -2462,7 +2463,7 @@ test('android-build operation output', async t => {
       f.now = 100; f.hold = true;
       const launch = Promise.withResolvers();
       f.launchGate = launch.promise;
-      const start = f.channel.text.length;
+      const start = 0;
       const pending = f.action(action, undefined, 'usb-1');
       await Promise.resolve();
       assert.deepEqual(f.channel.shows, [[true]]);
@@ -2505,8 +2506,14 @@ test('android-build operation output', async t => {
       f.onDebugStart = () => hostStarted.resolve();
       f.launchEntered = () => launching.resolve(); f.launchGate = launch.promise;
       f.now = 200;
-      const start = f.channel.text.length, before = f.calls.length;
+      f.controller.log('上一轮调试诊断\n');
+      await Promise.resolve();
+      const clears = f.channel.clears, before = f.calls.length;
+      const start = 0;
       const pending = f.action(action, undefined, 'phone');
+      assert.equal(f.channel.clears, clears + 1);
+      assert.doesNotMatch(f.channel.text, /上一轮调试诊断/);
+      assert.ok(f.channel.text.includes('action=' + action));
       assert.deepEqual(f.channel.shows, [[true]]);
       if (action === 'debugLaunch') {
         await launching.promise;
@@ -2555,7 +2562,7 @@ test('android-build operation output', async t => {
   await t.test('failure and forbidden capabilities retain diagnostics and settle once', async t => {
     const f = fixture(t); await f.action('refresh');
     f.now = 10; f.hold = true;
-    let start = f.channel.text.length;
+    let start = 0;
     const build = f.action('build');
     const rejected = assert.rejects(build, /original compiler failure/);
     f.held.stderr.emit('data', Buffer.from('original compiler failure')); f.now = 35; f.held.finish(1);
@@ -2569,7 +2576,7 @@ test('android-build operation output', async t => {
     f.tasks += '\nlibrary:assembleDebug'; await f.action('refresh'); await f.action('target', ':library:assembleDebug');
     const before = f.calls.length, shows = f.channel.shown;
     for (const action of ['install', 'run', 'runApp', 'debug', 'debugLaunch', 'debugAttach']) {
-      start = f.channel.text.length;
+      start = 0;
       await assert.rejects(f.action(action, undefined, 'phone'), /no Gradle install task|not debuggable according to AGP/);
       text = f.channel.text.slice(start);
       assert.match(text, /\[结果\] 失败：Error: The selected Android variant/);
@@ -2592,7 +2599,7 @@ test('android-build operation output', async t => {
       if (scenario === 'host') f.debugResult = false;
       if (scenario === 'connection') { f.connection = connection.promise; f.onDebugStart = () => entered.resolve(); }
       if (scenario === 'picker') f.choose = false;
-      const start = f.channel.text.length;
+      const start = 0;
       const pending = f.action('debug', undefined, 'phone');
       if (scenario === 'picker') await pending;
       else {
@@ -2625,7 +2632,7 @@ test('android-build operation output', async t => {
     f.connection = connection.promise;
     f.onDebugStart = () => { entered.resolve(); return host.promise; };
     f.now = 100;
-    const start = f.channel.text.length;
+    const start = 0;
     const pending = f.action('debugAttach', undefined, 'phone');
     const rejected = assert.rejects(pending, /cancelled/);
     await entered.promise;
@@ -2653,7 +2660,7 @@ test('android-build operation output', async t => {
   await t.test('cancel waits for child close and Stop failure retains its diagnostic', async t => {
     const f = fixture(t); await f.action('refresh');
     f.now = 10; f.hold = true; f.closeOnKill = false;
-    let start = f.channel.text.length;
+    let start = 0;
     const pending = f.action('build'), rejected = assert.rejects(pending, /cancelled/);
     f.now = 20;
     const stopping = f.action('stop');
@@ -2668,7 +2675,7 @@ test('android-build operation output', async t => {
     assert.equal((text.match(/\[总耗时\] action=stop/g) || []).length, 1);
     f.hold = false; await f.action('run', undefined, 'phone');
     f.now = 100; f.hold = true;
-    start = f.channel.text.length;
+    start = 0;
     const failed = f.action('stop');
     const stopRejected = assert.rejects(failed, /actual force-stop failure/);
     assert.equal(await pendingState(failed), 'pending');
@@ -2683,12 +2690,78 @@ test('android-build operation output', async t => {
   });
 });
 
+/**
+ * 功能点：每次执行建立新Output边界。
+ * 受影响对象：handle/resetOutput、输出缓冲、Run/Launch/Attach/Build/Install/Refresh/Stop及Output按钮。
+ * 复现路径：刷新模型后写入已显示及尚未flush的旧日志，分别执行按钮、重复停止、只显示和被拒绝请求。
+ * 测试范围：普通执行与调试启动均清空一次，重复Stop及刷新共享，选择及仅显示不清空。
+ * 执行入口：node --test --test-name-pattern="output fresh operation" tests/android-build.test.js。
+ * 预期结果：新动作只包含当次日志；仅显示或被互斥拒绝时不清空诊断。
+ * 判据：clear次数、文本、消息和Promise状态均满足断言。
+ */
+// 功能：验证每个执行入口清空旧输出且不破坏在途操作。
+// 输入：真实控制器夹具和挂起的子进程；输出清空次数及日志归属断言；验证：上述入口。
+test('android-build output fresh operation clears once and preserves shared requests', async t => {
+  const f = fixture(t); await f.action('refresh');
+  for (const action of ['build', 'install', 'run', 'debug', 'runApp', 'debugAttach', 'debugLaunch', 'refresh']) {
+    f.controller.log('上一轮尚未写入的日志\n');
+    const clears = f.channel.clears;
+    await f.action(action, undefined, 'phone'); await Promise.resolve();
+    assert.equal(f.channel.clears, clears + 1, action);
+    assert.doesNotMatch(f.channel.text, /上一轮尚未写入的日志/);
+    assert.match(f.channel.text, new RegExp('action=' + action));
+    const current = f.channel.text, count = f.channel.clears;
+    await f.action('output'); await f.action('sync');
+    assert.equal(f.channel.clears, count); assert.equal(f.channel.text, current);
+    if (f.last().running) await f.action('stop');
+  }
+  await f.action('runMode', 'debug-0');
+  const debugRunClears = f.channel.clears;
+  await f.action('run', undefined, 'phone');
+  assert.equal(f.channel.clears, debugRunClears + 1);
+  assert.doesNotMatch(f.channel.text, /待保留的当前日志/);
+  assert.match(f.channel.text, /action=run/);
+  await f.action('stop');
+  await f.action('runMode', 'run');
+  f.controller.log('待保留的当前日志\n'); await Promise.resolve();
+  const beforeSelection = f.channel.clears;
+  await f.action('target', ':app:assembleDebug');
+  assert.equal(f.channel.clears, beforeSelection); assert.match(f.channel.text, /待保留的当前日志/);
+  f.hold = true;
+  const build = f.action('build');
+  const rejected = assert.rejects(build, /cancelled/);
+  const beforeReject = f.channel.clears;
+  await assert.rejects(f.action('install', undefined, 'phone'), /already running/);
+  assert.equal(f.channel.clears, beforeReject);
+  const stop = f.action('stop'), duplicate = f.action('stop');
+  assert.equal(f.channel.clears, beforeReject + 1);
+  await Promise.all([stop, duplicate, rejected]);
+  assert.match(f.channel.text, /Stop 开始/);
+  f.hold = false;
+  await f.action('runApp', undefined, 'phone');
+  const switchClears = f.channel.clears;
+  await f.action('debugAttach', undefined, 'phone');
+  assert.equal(f.channel.clears, switchClears + 1);
+  assert.doesNotMatch(f.channel.text, /action=runApp/);
+  assert.match(f.channel.text, /action=debugAttach/);
+  await f.action('stop');
+  const refreshGate = Promise.withResolvers(), query = f.controller.tooling.query;
+  f.controller.tooling.query = async (...args) => { await refreshGate.promise; return query.apply(f.controller.tooling, args); };
+  const refreshing = f.action('refresh'), refreshClears = f.channel.clears;
+  const sharedRefresh = f.action('refresh');
+  assert.equal(f.channel.clears, refreshClears, '共享刷新不再次清空');
+  refreshGate.resolve(); await Promise.all([refreshing, sharedRefresh]);
+  f.controller.tooling.query = query;
+  await f.controller.dispose();
+});
+
 // 功能点：日志增量与批次合并；受影响对象：log/flushOutput、OutputChannel及销毁。
-// 复现路径：模拟连续 stdout/stderr、小片段跨微任务及溢出，核对保留文本和实际发送量。
-// 测试范围：同批合并、增量追加、256KB截断、销毁前排空和销毁后零写入。
-// 执行入口：node --test --test-name-pattern="output" tests/android-build.test.js。
-// 预期结果：文本、顺序、末尾保留及Stop日志不丢失；判据：同批写入一次，上限内只发送增量，溢出批次仅重写有界尾部。
-test('android-build output batches chunks and appends only new text until truncation', async t => {
+// 复现路径：先写满原256Ki字符阈值，再跨100个微任务各送128字符，核对写入次数和字符数。
+// 测试范围：同批合并、跨原阈值持续增量追加、销毁后零写入。
+// 执行入口：node --test --test-name-pattern="output batches" tests/android-build.test.js。
+// 预期结果：超过原阈值不触发整段替换，新增日志不丢失。
+// 判据：追加101次、替换0次；越过阈值后仅发送12800字符，输出内容与输入完全相同。
+test('android-build output batches chunks and appends beyond the former limit without replacement', async t => {
   const f = fixture(t), chunk = 'x'.repeat(128);
   for (let index = 0; index < 2048; index++) f.controller.log(chunk);
   assert.equal(f.channel.writes.length, 0);
@@ -2697,12 +2770,14 @@ test('android-build output batches chunks and appends only new text until trunca
   assert.equal(f.channel.writes[0].length, 256 * 1024);
   assert.equal(f.channel.text, chunk.repeat(2048));
   assert.equal(f.channel.replacements.length, 0);
-  f.controller.log('尾部\n');
-  f.controller.log('错误\n');
-  await Promise.resolve();
-  assert.equal(f.channel.writes.length, 2);
-  assert.equal(f.channel.replacements.length, 1);
-  assert.equal(f.channel.text, (chunk.repeat(2048) + '尾部\n错误\n').slice(-256 * 1024));
+  for (let index = 0; index < 100; index++) {
+    f.controller.log(chunk);
+    await Promise.resolve();
+  }
+  assert.equal(f.channel.writes.length, 101);
+  assert.equal(f.channel.replacements.length, 0);
+  assert.equal(f.channel.writes.slice(1).reduce((sum, text) => sum + text.length, 0), 12800);
+  assert.equal(f.channel.text, chunk.repeat(2148));
   await f.controller.dispose();
   const writes = f.channel.writes.length;
   f.controller.log('销毁后不得发送');
@@ -2722,11 +2797,14 @@ test('android-build output appends across batches without resending previous tex
   await f.controller.dispose();
 });
 
-// npm test：输出有界且 output 动作显示真实通道，dispose 取消活动进程后才释放。
-test('android-build output bound and disposal order', async t => {
+// 功能点：显示长输出及销毁顺序；受影响对象：OutputChannel、output 和 dispose。
+// 复现路径：写入30万字符、打开输出、启动构建并在运行中销毁。
+// 测试范围：完整长批次、显示、取消及释放；执行入口：node --test --test-name-pattern="output long batch" tests/android-build.test.js。
+// 预期结果与判据：长批次无截断、只显示一次，活动构建取消后通道才释放。
+test('android-build output long batch and disposal order', async t => {
   const f = fixture(t); f.controller.log('a'.repeat(300000));
   await Promise.resolve();
-  assert.equal(f.channel.text.length, 256 * 1024);
+  assert.equal(f.channel.text.length, 300000);
   await f.action('output'); assert.equal(f.channel.shown, 1);
   await f.action('refresh'); f.hold = true;
   const pending = f.action('build'); const rejected = assert.rejects(pending, /cancelled/);
@@ -2739,7 +2817,7 @@ test('android-build real Windows wrapper executes in a path with spaces', { skip
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'device tools real wrapper '));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.writeFileSync(path.join(root, 'gradlew.bat'), '@echo off\r\nif "%1"=="tasks" (\r\necho app:assembleDebug - APK\r\necho app:installDebug - Install\r\n) else (\r\necho EXECUTED %*\r\n)\r\n');
-  const channel = { text: '', append(s) { this.text += s; }, replace(s) { this.text = s; }, show() {}, dispose() {} };
+  const channel = { text: '', clear() { this.text = ''; }, append(s) { this.text += s; }, replace(s) { this.text = s; }, show() {}, dispose() {} };
   const vscode = { workspace: { isTrusted: true, findFiles: async () => [{ fsPath: path.join(root, 'gradlew.bat') }] }, window: { createOutputChannel: () => channel } };
   const gradleHome = gradleHomeFixture(vscode, () => path.join(root, 'jdk'));
   const module = { exports: {} };

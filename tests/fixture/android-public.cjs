@@ -65,7 +65,8 @@ function fixture(options = {}) {
       // 功能：记录选择项并返回用户决定；输入宿主项目及令牌；输出可控选择。
       async showQuickPick(items, settings, token) { f.picks.push({ items, settings, token }); return options.pick ? options.pick(items, token) : items[0]; },
       showErrorMessage: async text => f.errors.push(text),
-      createOutputChannel(name, settings) { assert.equal(name, 'Android Attach'); assert.equal(settings.log, true); return { appendLine: text => f.calls.push(['log', text]), warn: text => f.calls.push(['warn', text]), show() {}, dispose() {} }; },
+      // 功能：记录共享诊断通道的新操作清空与逐行输出；输入通道名及log选项；输出可审计调用，不连接真实宿主。
+      createOutputChannel(name, settings) { assert.equal(name, 'Android Attach'); assert.equal(settings.log, true); return { clear: () => f.calls.push(['log.clear']), appendLine: text => f.calls.push(['log', text]), warn: text => f.calls.push(['warn', text]), show() {}, dispose() {} }; },
     },
     Uri: { joinPath: (uri, ...segments) => ({ fsPath: path.join(uri.fsPath, ...segments) }) },
     DebugAdapterExecutable: class {
