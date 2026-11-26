@@ -107,24 +107,34 @@ export class DeviceExplorerProcesses {
   private readonly adb: AdbSmartSocket;
   constructor(readonly serial: string, socketFactory?: SocketFactory) { this.adb = new AdbSmartSocket(socketFactory); }
 
-  // 首次tracker帧后关闭发现连接，同批HELO失败PID共享一次真实元数据查询；元数据共享回归验证零重复shell与EOF/Abort不返回伪空集合。
+  // 功能：发现可调试进程并读取 HELO；输入为可选取消信号。
+  // 输出：首帧后关闭发现连接，HELO 失败时共享一次仅针对该帧 PID 的元数据查询。
+  // 验证：node --test tests/device-explorer-processes.test.js。
   async list(signal?: AbortSignal): Promise<ExplorerProcess[]> {
     let stop: (() => Promise<void>) | undefined;
     try {
       const pids = await new Promise<number[]>((resolve, reject) => { stop = this.adb.trackJdwp(this.serial, resolve, reject, signal); });
       await stop?.(); stop = undefined;
-      let metadata: Promise<string> | undefined; const loadMetadata = () => metadata ??= this.loadDeviceMetadata(signal); return await Promise.all(pids.map(pid => this.describe(pid, signal, loadMetadata)));
+      let metadata: Promise<string> | undefined;
+      const loadMetadata = () => metadata ??= this.loadDeviceMetadata(pids, signal);
+      return await Promise.all(pids.map(pid => this.describe(pid, loadMetadata, signal)));
     } finally { await stop?.(); }
   }
 
-  // 功能：后台仅按批读取 shell 元数据，不建立 JDWP；输入 tracker PID，先发布未知行再补充真实字段。
-  // 输出：查询失败保留行错误并通知 onError，取消/移除/stop 回收连接；验证见后台 watch 协议回归。
-  watch(onUpdate: (rows: ExplorerProcess[]) => void, onError: (error: Error) => void, signal?: AbortSignal): () => Promise<void> {
+  // 功能：后台仅为每帧新增 PID 批量读取 Shell 元数据，不建立 JDWP；输入快照回调、错误回调和可选取消信号。
+  // 输出：先发布 PID，再补充字段；仅仍在列表中的未结算查询计入加载，追踪失败结束加载，取消后不再发布。
+  // 验证：node --test tests/device-explorer-processes.test.js，覆盖占位、成功、失败、移除与取消。
+  watch(onUpdate: (rows: ExplorerProcess[], loading: boolean) => void, onError: (error: Error, loading: boolean) => void, signal?: AbortSignal): () => Promise<void> {
     const controller = new AbortController(); const abort = () => controller.abort(signal?.reason);
     signal?.addEventListener('abort', abort, { once: true }); if (signal?.aborted) { abort(); }
-    const records = new Map<number, { controller: AbortController; row: ExplorerProcess; done: Promise<void> }>();
+    const records = new Map<number, { controller: AbortController; row: ExplorerProcess; loading: boolean; done: Promise<void> }>();
     const owned = new Set<Promise<void>>();
-    const publish = () => { if (!controller.signal.aborted) { onUpdate([...records.values()].map(record => record.row)); } };
+    // 功能：取当前 PID 快照；输入为 watch 的存活记录，输出行及是否仍有待补全的存活 PID。验证：后台 watch 协议回归。
+    const publish = () => {
+      if (controller.signal.aborted) { return; }
+      const current = [...records.values()];
+      onUpdate(current.map(record => record.row), current.some(record => record.loading));
+    };
     const stopTracker = this.adb.trackJdwp(this.serial, pids => {
       let metadata: Promise<DeviceMetadata> | undefined;
       const batch = new AbortController(), children: AbortController[] = [];
@@ -132,47 +142,58 @@ export class DeviceExplorerProcesses {
       const cancelMetadata = () => { if (children.every(child => child.signal.aborted)) { batch.abort(); } };
       const active = new Set(pids);
       for (const [pid, record] of records) { if (!active.has(pid)) { record.controller.abort(); records.delete(pid); } }
-      for (const pid of pids) {
-        if (records.has(pid)) { continue; }
+      const added = pids.filter(pid => !records.has(pid));
+      for (const pid of added) {
         const child = new AbortController(); const cancel = () => child.abort(controller.signal.reason); controller.signal.addEventListener('abort', cancel, { once: true });
         children.push(child); child.signal.addEventListener('abort', cancelMetadata, { once: true });
-        const record = { controller: child, row: { pid, debugger: 'unknown' } as ExplorerProcess, done: Promise.resolve() };
+        const record = { controller: child, row: { pid, debugger: 'unknown' } as ExplorerProcess, loading: true, done: Promise.resolve() };
         records.set(pid, record);
-        record.done = (metadata ??= this.loadDeviceMetadata(batch.signal).then(parseDeviceMetadata)).then(snapshot => {
+        record.done = (metadata ??= this.loadDeviceMetadata(added, batch.signal).then(parseDeviceMetadata)).then(snapshot => {
           if (child.signal.aborted) { return; }
           const process = snapshot.processes.get(pid);
           record.row = { ...parseProcessSnapshot(snapshot.ps, pid), abi: processAbi(process?.executable, snapshot.abi64, snapshot.abi), vm: process?.vm, debugger: 'unknown' };
+          record.loading = false;
           publish();
         }, error => {
           if (child.signal.aborted) { return; }
-          record.row = { pid, debugger: 'error', error: String(error) }; publish();
-          onError(error instanceof Error ? error : new Error(String(error)));
+          record.row = { pid, debugger: 'error', error: String(error) };
+          record.loading = false;
+          publish();
+          onError(error instanceof Error ? error : new Error(String(error)), [...records.values()].some(record => record.loading));
         }).finally(() => { child.signal.removeEventListener('abort', cancelMetadata); controller.signal.removeEventListener('abort', cancel); owned.delete(record.done); });
         owned.add(record.done);
       }
       publish();
-    }, error => { if (!controller.signal.aborted) { onError(error); } }, controller.signal);
+    }, error => {
+      if (controller.signal.aborted) { return; }
+      for (const record of records.values()) { if (record.loading) { record.controller.abort(); } }
+      onError(error, false);
+    }, controller.signal);
     return async () => { controller.abort(); await stopTracker(); await Promise.allSettled([...owned]); records.clear(); signal?.removeEventListener('abort', abort); };
   }
 
   /**
-   * 从所选设备读取一次进程快照，返回供 parseDeviceMetadata 解析的 UTF-8 文本。
-   * signal 取消由 shell v2 回收连接，非零退出向调用方传播；无权限的可选 /proc exe 保持缺失，不猜测 VM。
-   * 元数据共享回归分别模拟HELO失败、shell非零与取消，断言PID身份/单次查询/原始错误及全部连接关闭；可选exe权限拒绝不伪造VM。
+   * 功能：一次读取 ps、设备 ABI，并仅对指定 PID 读取 /proc exe。
+   * 输入：非空的正整数 PID 集合和可选取消信号；PID 来自 track-jdwp。
+   * 输出：供解析器读取的 UTF-8 快照；进程退出或 exe 不可读时该字段缺失，Shell 非零退出向调用方传播。
+   * 验证：node --test tests/device-explorer-processes.test.js，核对 PID 范围、单次查询和取消。
    */
-  private async loadDeviceMetadata(signal?: AbortSignal): Promise<string> {
+  private async loadDeviceMetadata(pids: readonly number[], signal?: AbortSignal): Promise<string> {
+    if (!pids.length || pids.some(pid => !Number.isSafeInteger(pid) || pid <= 0)) { throw new Error('Invalid process metadata PIDs'); }
     const command = 'ps -A -o PID,USER,NAME,ARGS && { '
       + "printf '__DEX_EXE__\n'; "
-      + 'for entry in /proc/[0-9]*/exe; do '
-      + 'if executable=$(readlink "$entry" 2>/dev/null); then '
-      + "pid=${entry#/proc/}; pid=${pid%/exe}; printf '%s\\t%s\\n' \"$pid\" \"$executable\"; fi; done; "
+      + `for pid in ${pids.join(' ')}; do `
+      + 'if executable=$(readlink "/proc/$pid/exe" 2>/dev/null); then '
+      + "printf '%s\\t%s\\n' \"$pid\" \"$executable\"; fi; done; "
       + "printf '__DEX_VM__\n__DEX_ABI64__\n'; "
       + "getprop ro.product.cpu.abilist64 && printf '__DEX_ABI__\n' && getprop ro.product.cpu.abilist32; }";
     return (await this.adb.shell(this.serial, command, signal)).toString('utf8');
   }
 
-  // 请求DDMS HELO，失败时按PID读取共享设备快照且仍保留原始调试错误；元数据共享回归断言字段隔离、未知值和失败可见。
-  private async describe(pid: number, signal?: AbortSignal, loadMetadata?: () => Promise<string>): Promise<ExplorerProcess> {
+  // 功能：请求指定 PID 的 DDMS HELO；输入 PID、批次快照读取函数及可选取消信号。
+  // 输出：HELO 信息，或失败时保留原始错误并补充共享快照中的字段。
+  // 验证：node --test tests/device-explorer-processes.test.js，检查字段隔离、未知值和失败可见性。
+  private async describe(pid: number, loadMetadata: () => Promise<string>, signal?: AbortSignal): Promise<ExplorerProcess> {
     let waiting = false;
     const request = Buffer.alloc(12); request.write('HELO', 0, 'ascii'); request.writeUInt32BE(4, 4); request.writeUInt32BE(1, 8);
     try {
@@ -188,7 +209,7 @@ export class DeviceExplorerProcesses {
     } catch (error) {
       signal?.throwIfAborted();
       try {
-        const text = await (loadMetadata ? loadMetadata() : this.loadDeviceMetadata(signal));
+        const text = await loadMetadata();
         const metadata = parseDeviceMetadata(text);
         const process = metadata.processes.get(pid);
         const row = parseProcessSnapshot(metadata.ps, pid);

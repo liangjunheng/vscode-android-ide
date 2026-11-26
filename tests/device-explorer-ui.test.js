@@ -7,6 +7,31 @@ function errorText(b){return b.root.querySelector('.explorer-error-text')?.textC
 // CSS回归直接读取独立Processes资源，验证窄面板左右padding和卡片间距不会只依赖浏览器矩阵。
 test('Processes CSS keeps compact balanced list spacing',()=>{assert.match(processesCss,/\.process-list\{[^}]*padding:2px[^}]*scrollbar-gutter:stable both-edges\}/);assert.match(processesCss,/\.process-card\{[^}]*margin:0 0 10px;padding:5px/);});
 
+// 功能点：Processes 加载条的消息接线。
+// 受影响对象：共享消息接收器、进程控件、空态与错误浮层。
+// 复现路径：Node>=22，在模拟 Webview 发送开始、占位、完成、失败和设备切换消息。
+// 测试范围：空结果、部分结果、错误以及设备归属。
+// 执行入口：node --test tests/device-explorer-ui.test.js。
+// 预期结果：Filter 行下方加载样式跟随快照，加载时不误报空结果，切换后不继承旧进度。
+// 判据：CSS 位置选择器和各阶段 DOM 断言全部通过。
+test('Processes loading follows the active snapshot below the filter', () => {
+  const b = boot(), receive = b.api.receive;
+  const busy = () => b.root.querySelector('.processes-view')['aria-busy'];
+  const list = () => b.root.querySelector('.process-list');
+  receive({ type: 'explorerState', serial: 's', tab: 'processes', active: true });
+  receive({ type: 'explorerProcesses', serial: 's', processes: [], loading: true });
+  assert.equal(busy(), 'true'); assert.equal(list().children.length, 0);
+  assert.match(processesCss, /\.processes-view\[aria-busy="true"\] \.process-controls::after\{[^}]*top:100%/);
+  receive({ type: 'explorerProcesses', serial: 's', processes: [{ pid: 1 }], loading: true });
+  assert.equal(busy(), 'true'); assert.equal(list().children[0].className, 'process-card');
+  receive({ type: 'explorerProcesses', serial: 's', processes: [], loading: false, error: 'read failed' });
+  assert.equal(busy(), 'false'); assert.equal(errorText(b), 'read failed');
+  assert.equal(list().children[0].textContent, 'No processes');
+  receive({ type: 'explorerProcesses', serial: 's', processes: [], loading: true });
+  receive({ type: 'explorerState', serial: 'other', tab: 'processes', active: true });
+  assert.equal(busy(), 'false');
+});
+
 // 进入Files时根目录尚未返回显示Loading，收到空根目录及完成进度后才显示Empty directory。
 test('Explorer shows loading before the initial root snapshot',()=>{
   const b=boot();b.api.receive({type:'explorerState',serial:'s',tab:'files',active:true});

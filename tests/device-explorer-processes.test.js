@@ -96,7 +96,8 @@ test('HELO failure falls back to device process metadata', async () => {
   const commands = p.commands.filter(c => c.startsWith('shell,v2,raw:'));
   assert.equal(commands.length, 1);
   assert.match(commands[0], /^shell,v2,raw:ps -A -o PID,USER,NAME,ARGS &&/);
-  assert.ok(commands[0].includes('readlink "$entry"'));
+  assert.match(commands[0], /for pid in 123 456; do if executable=\$\(readlink "\/proc\/\$pid\/exe"/);
+  assert.doesNotMatch(commands[0], /\/proc\/\[/);
   assert.ok(commands[0].includes('getprop ro.product.cpu.abilist32'));
   assert.ok(p.sockets.every(s => s.destroyed));
 });
@@ -139,18 +140,36 @@ test('metadata fallback cancellation releases sockets', { timeout: 2000 }, async
  * 功能点：后台 watch 仅用 shell 元数据，不占用前台调试连接。
  * 受影响对象：DeviceExplorerProcesses.watch、快照解析、AdbSmartSocket、Processes/Logcat 后台订阅者。
  * 复现路径：Node>=22 且安装 esbuild；真实 TS 模块连接内存 Duplex；tracker 新增同批 PID，扣住 shell 或显式 JDWP 回复。
- * 测试范围：初始未知/同批共享、下一批 fresh、shell 非零/EOF、移除/取消/stop、异常 tracker、独占并发与监听释放；list/kill 旧协议不变。
- * 执行入口：node --test tests/device-explorer-processes.test.js；仅设计，本任务不执行。
- * 预期结果：后台零 jdwp 服务与 HELO，包/PID/ABI/UID 按真实快照更新，VM 不猜测，错误显式，显式查询成功。
+ * 测试范围：初始未知/同批共享、仅查询新增 PID、重复帧不重查、shell 非零/EOF、空快照、移除/取消/stop、异常 tracker、独占并发与监听释放；显式 list 的共享查询仅限首帧 PID。
+ * 执行入口：node --test tests/device-explorer-processes.test.js。
+ * 预期结果：后台零 jdwp 服务与 HELO；包/PID/ABI/UID 按快照更新；等待元数据为加载，结算或无剩余 PID 时结束，错误显式。
  * 判据：全部严格断言成立且自有 socket 原生 close/监听清零；任意后台 JDWP、伪 Default/ART 或泄漏均失败；fake 规则不证明真机端口根因。
  */
+// 功能点：空 JDWP 快照不启动元数据查询。
+// 受影响对象：DeviceExplorerProcesses.watch、批次 PID 集合、加载状态与 Shell 查询。
+// 复现路径：Node>=22，内存 ADB 对端先返回空 track-jdwp 帧，再返回新增 PID；检查所有已发命令。
+// 测试范围：空首帧、空快照后的新增 PID、无空 PID Shell 查询和加载状态。
+// 执行入口：node --test tests/device-explorer-processes.test.js。
+// 预期结果：空帧立即发布空列表且 loading=false；新增 PID 才启动一次仅包含该 PID 的 Shell 查询。
+// 判据：空帧阶段无 shell 命令，新增阶段命令和 loading 状态符合断言。
+test('watch skips metadata query for an empty JDWP snapshot', async () => {
+  const p = peer({ pids: '' }), updates = [];
+  const stop = new DeviceExplorerProcesses('phone', p.factory).watch((rows, loading) => updates.push({ rows, loading }), () => assert.fail('空快照不应报错'));
+  try {
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(updates[0].rows.length, 0); assert.equal(updates[0].loading, false);
+    assert.equal(p.commands.some(command => command.startsWith('shell,v2,raw:')), false);
+  } finally { await stop(); }
+  assertReleased(p);
+});
+
 // 功能：逐批推送新增 PID；成功和失败后的下一批都重新查询，不复用旧 Promise。
 for (const firstError of [false, true]) test('watch shell metadata stays fresh for new PIDs ' + firstError, { timeout: 2000 }, async () => {
   let snapshot = 'PID USER NAME ARGS\n123 u0_a123 com.example.first com.example.first\n';
   const options = { pids: '123\n', metadata: () => snapshot, shellError: firstError ? 'permission denied' : undefined };
   const p = peer(options), errors = [], first = deferred(), second = deferred();
-  const stop = new DeviceExplorerProcesses('phone', p.factory).watch(rows => {
-    if (rows.some(row => row.pid === 123 && (row.name || row.error))) first.resolve(rows);
+  const stop = new DeviceExplorerProcesses('phone', p.factory).watch((rows, loading) => {
+    if (!loading && rows.length === 1 && rows.some(row => row.pid === 123 && (row.name || row.error))) first.resolve(rows);
     if (rows.some(row => row.pid === 456 && row.name)) second.resolve(rows);
   }, error => errors.push(error));
   try {
@@ -160,12 +179,16 @@ for (const firstError of [false, true]) test('watch shell metadata stays fresh f
     if (firstError) assert.match(initial[0].error, /permission denied/);
     options.shellError = undefined;
     snapshot = 'PID USER NAME ARGS\n456 u10_a234 com.example.second com.example.second\n';
-    p.feed(p.trackers[0], frame('456\n'));
+    p.feed(p.trackers[0], frame('123\n456\n'));
     const rows = await second.promise;
-    assert.equal(rows.length, 1); assert.equal(rows[0].pid, 456);
-    assert.equal(rows[0].packageName, 'com.example.second'); assert.equal(rows[0].userId, 10);
-    assert.equal(rows[0].debugger, 'unknown'); assert.equal(rows[0].error, undefined);
-    assert.equal(p.commands.filter(c => c.startsWith('shell,v2,raw:')).length, 2);
+    assert.equal(rows.length, 2); assert.equal(rows[0], initial[0]);
+    assert.equal(rows[1].pid, 456);
+    assert.equal(rows[1].packageName, 'com.example.second'); assert.equal(rows[1].userId, 10);
+    assert.equal(rows[1].debugger, 'unknown'); assert.equal(rows[1].error, undefined);
+    const commands = p.commands.filter(c => c.startsWith('shell,v2,raw:'));
+    assert.equal(commands.length, 2);
+    assert.match(commands[0], /for pid in 123; do/);
+    assert.match(commands[1], /for pid in 456; do/);
     assert.equal(p.commands.some(c => c.startsWith('jdwp:')), false); assert.equal(p.packets.length, 0);
     assert.equal(errors.length, firstError ? 1 : 0);
     if (firstError) assert.match(String(errors[0]), /permission denied/);
@@ -175,11 +198,11 @@ for (const firstError of [false, true]) test('watch shell metadata stays fresh f
 
 // 功能：扣住同批 shell，检查先发未知行、每批只查询一次，以及各 PID 包/ABI/UID 隔离和 VM 缺失。
 test('watch shares shell metadata and publishes unknown before real identity', { timeout: 2000 }, async () => {
-  const entered = deferred(), ready = deferred(), updates = [], errors = [];
+  const entered = deferred(), ready = deferred(), updates = [], errors = [], loadingStates = [];
   const metadata = 'PID USER NAME ARGS\n123 u0_a1 com.example.first args\n456 u10_a2 com.example.second args\n789 u0_a3 com.example.third args\n__DEX_EXE__\n123\t/system/bin/app_process64\n456\t/system/bin/app_process32\n789\t/system/bin/unknown64\n__DEX_VM__\n__DEX_ABI64__\narm64-v8a\n__DEX_ABI__\narmeabi-v7a';
   const p = peer({ pids: '123\n456\n789\n999\n', holdShell: true, onShell: s => entered.resolve(s) });
-  const stop = new DeviceExplorerProcesses('phone', p.factory).watch(rows => {
-    updates.push(rows); if (rows.filter(row => row.name).length === 3) ready.resolve(rows);
+  const stop = new DeviceExplorerProcesses('phone', p.factory).watch((rows, loading) => {
+    updates.push(rows); loadingStates.push(loading); if (!loading) ready.resolve(rows);
   }, error => errors.push(error));
   try {
     const shell = await entered.promise;
@@ -190,6 +213,7 @@ test('watch shares shell metadata and publishes unknown before real identity', {
     assert.equal(rows[0].packageName, 'com.example.first'); assert.equal(rows[0].abi, '64-bit (arm64)'); assert.equal(rows[0].userId, 0);
     assert.equal(rows[1].packageName, 'com.example.second'); assert.equal(rows[1].abi, '32-bit (armeabi-v7a)'); assert.equal(rows[1].userId, 10);
     assert.equal(rows[2].abi, undefined); assert.equal(rows[3].name, undefined); assert.equal(rows[3].userId, undefined);
+    assert.equal(loadingStates[0], true); assert.equal(loadingStates.at(-1), false); assert.ok(loadingStates.slice(0, -1).every(Boolean));
     assert.ok(rows.every(row => row.debugger === 'unknown' && row.vm === undefined && row.error === undefined));
     assert.equal(p.commands.filter(c => c.startsWith('shell,v2,raw:')).length, 1);
     assert.equal(p.commands.some(c => c.startsWith('jdwp:')), false); assert.deepEqual(errors, []);
@@ -214,17 +238,17 @@ for (const shellEof of [true, false]) test('watch shell failures retain errors a
 
 // 功能：在真实 shell 读取中移除全部 PID、外部取消或 stop，完成事件确认关闭，无延时和轮询。
 for (const mode of ['remove', 'abort', 'stop']) test('watch pending metadata releases on ' + mode, { timeout: 2000 }, async () => {
-  const entered = deferred(), updates = [], errors = [], controller = new AbortController();
+  const entered = deferred(), updates = [], errors = [], loadingStates = [], controller = new AbortController();
   const p = peer({ pids: '123\n456\n', holdShell: true, onShell: s => entered.resolve(s) });
-  const stop = new DeviceExplorerProcesses('phone', p.factory).watch(rows => updates.push(rows), error => errors.push(error), controller.signal);
+  const stop = new DeviceExplorerProcesses('phone', p.factory).watch((rows, loading) => { updates.push(rows); loadingStates.push(loading); }, error => errors.push(error), controller.signal);
   try {
     const shell = await entered.promise, closed = new Promise(resolve => shell.once('close', resolve));
     if (mode === 'remove') p.feed(p.trackers[0], frame(''));
     else if (mode === 'abort') controller.abort();
     else await stop();
     await closed;
-    if (mode === 'remove') assert.equal(updates.at(-1).length, 0);
-    else assert.ok(updates.every(rows => rows.every(row => row.debugger === 'unknown')));
+    if (mode === 'remove') { assert.equal(updates.at(-1).length, 0); assert.deepEqual(loadingStates, [true, false]); }
+    else { assert.ok(updates.every(rows => rows.every(row => row.debugger === 'unknown'))); assert.deepEqual(loadingStates, [true]); }
     assert.deepEqual(errors, []); assert.equal(p.commands.some(c => c.startsWith('jdwp:')), false);
   } finally { await stop(); }
   assertReleased(p);

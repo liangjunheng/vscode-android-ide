@@ -12,7 +12,7 @@
   // D: upload input displays nested causes and clears old failures on success；输入嵌套读取错误后成功重传，断言完整原因与旧alert消失。
   // E: host context events clear hovered upload targets；拖入后发送设备/连接/状态消息，断言目标为null且类清除。
   // F: upload owns one batch and cancels pending ACK on view or device change / upload aborts owned FileReader before any stale chunk can be sent；断言切换中止且无旧分块。
-  const state = { serial: '', deviceName: '', tab: document.body.dataset?.deviceViewMode === 'processes' ? 'processes' : 'files', filter: false, capabilities: {}, busy: false, message: '', directories: new Map(), expanded: new Set(['/']), processes: [], selected: [], processSelected: null, sort: { key: 'packageName', asc: true }, menu: null, transfer: null, dragTarget: null, loading: false, fetching: false, fileColumns: ['180px', 'max-content', 'max-content', '90px'] };
+  const state = { serial: '', deviceName: '', tab: document.body.dataset?.deviceViewMode === 'processes' ? 'processes' : 'files', filter: false, capabilities: {}, busy: false, message: '', directories: new Map(), expanded: new Set(['/']), processes: [], processLoading: false, selected: [], processSelected: null, sort: { key: 'packageName', asc: true }, menu: null, transfer: null, dragTarget: null, loading: false, fetching: false, fileColumns: ['180px', 'max-content', 'max-content', '90px'] };
   let fileColumnObserver, observedFileHead, errorTimer, errorText = '';
   // 一个视图复用排序器；目录回归断言选择和重复展开不重新构造或排序元数据。
   const fileCollator = new Intl.Collator(undefined, { sensitivity: 'base' });
@@ -393,7 +393,8 @@ function filesView(previous) {
       row.scrollIntoView({ block: 'start', inline: 'nearest' });
     }
   }
-  // 处理宿主状态/进度/ACK和定位，获取结束或取消清除加载态；npm test 的 Explorer loading、B/C/E/F及app directory reveal回归核验接线。
+  // 功能：处理当前视图的宿主状态、快照、进度、ACK 和定位；输入为宿主消息和已初始化的 Webview 状态。
+  // 输出：更新当前视图，设备切换或连接释放清除相应加载状态。验证：tests/device-explorer-ui.test.js 的加载、上传和应用目录定位回归。
   function receive(m) {
     if (['devices', 'deviceViewMode', 'explorerConnection', 'explorerState'].includes(m.type)) selectDragTarget(null);
     if (state.transfer && ((m.type === 'deviceViewMode' && m.mode !== 'explorer') || (m.type === 'devices' && m.serial !== state.transfer.serial) || (m.type === 'explorerState' && (m.active === false || m.serial !== state.transfer.serial || (m.tab && m.tab !== 'files'))))) cancelUpload();
@@ -401,7 +402,7 @@ function filesView(previous) {
     if (m.type === 'explorerConnection') {
       if (m.serial !== state.serial || m.connected !== false) return;
       if (m.view === 'files') { clearError(); state.fetching = false; state.loading = false; state.busy = false; state.directories.clear(); state.expanded = new Set(['/']); state.selected = []; }
-      else { state.processes = []; state.processSelected = null; }
+      else { state.processes = []; state.processSelected = null; state.processLoading = false; }
       render(); return;
     }
     if (m.type === 'deviceViewMode') {
@@ -411,7 +412,7 @@ function filesView(previous) {
       return;
     }
     if (m.type === 'explorerState') {
-      if (m.serial !== state.serial) { state.directories.clear(); state.expanded = new Set(['/']); state.selected = []; state.processes = []; state.processSelected = null; }
+      if (m.serial !== state.serial) { state.directories.clear(); state.expanded = new Set(['/']); state.selected = []; state.processes = []; state.processSelected = null; state.processLoading = false; }
       if (m.tab !== state.tab || m.serial !== state.serial) { closeMenu(); clearError(); state.busy = false; }
       if (m.serial !== state.serial || m.active === false) { clearError(); state.fetching = false; state.loading = false; }
       Object.assign(state, m); state.capabilities = m.capabilities || {}; state.tab = m.tab || state.tab;
@@ -421,7 +422,7 @@ function filesView(previous) {
     } else if (m.type === 'explorerLoading') { if (m.serial !== state.serial || state.active === false) return; state.fetching = !!m.fetching; if (!state.fetching) state.loading = false; render(); }
     else if (m.type === 'explorerReveal') { revealAppDirectory(m); }
     else if (m.type === 'explorerFiles') { if (m.error) setError(m.error); if (!m.error) { updateDirectory(m); if (safeRemote(m.path || '/') === '/') state.loading = false; } render(); }
-    else if (m.type === 'explorerProcesses') { if (m.error) setError(m.error); state.processes = m.processes || []; render(); }
+    else if (m.type === 'explorerProcesses') { if (m.error) setError(m.error); state.processes = m.processes || []; state.processLoading = m.loading === true; render(); }
     else if (m.type === 'explorerProgress') {
       state.busy = !!m.busy; state.message = m.message || '';
       if (m.error) { if (m.path) state.expanded.delete(safeRemote(m.path)); setError(m.error); state.loading = false; }

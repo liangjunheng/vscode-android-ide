@@ -44,6 +44,7 @@ export class ProcessesController {
   private stopWatching?: () => void | Promise<void>;
   private starting?: Promise<void>;
   private failure?: Error;
+  private loading = false;
 
   // 真实追踪句柄存在且未失败/取消才可复用；view-idle回归验证返回时不重复watch及错误后重连。
   get connected(): boolean { return !!this.stopWatching && !this.failure && !this.signal.aborted; }
@@ -78,11 +79,12 @@ export class ProcessesController {
   // 每个异步操作继续前检查实际signal和信任，不使用代次过滤；controller回归断言切换/取消无后继命令。
   private check(signal: AbortSignal = this.signal): void { this.signal.throwIfAborted(); signal.throwIfAborted(); if (!vscode.workspace.isTrusted) { throw new Error('Workspace is not trusted'); } }
 
-  // 当前可见设备的最新rows可以在Webview ready后重新发布，过滤不改变底层JDWP集合；controller回归覆盖消息初始化。
+  // 功能：重放当前设备的结果和加载状态；前置条件是连接未取消且工作区受信任。
+  // 输出：向当前 Webview 发布进程快照，包过滤不影响待查询状态。验证：Processes 加载回归及 controller 的 ready 用例。
   publish(): void {
     this.check();
     const rows = this.filter && this.applicationIds.length ? this.rows.filter(row => !!row.packageName && this.applicationIds.includes(row.packageName)) : this.rows;
-    this.post({ type: 'explorerProcesses', serial: this.serial, processes: rows, ...(this.failure ? { error: String(this.failure) } : {}) });
+    this.post({ type: 'explorerProcesses', serial: this.serial, processes: rows, loading: this.loading, ...(this.failure ? { error: String(this.failure) } : {}) });
   }
 
   // 显式刷新重建tracker，创建中请求共用Promise，普通切回直接publish；view-idle/controller回归验证单连接及筛选。
@@ -93,13 +95,21 @@ export class ProcessesController {
     try { await task; } finally { this.starting = undefined; }
   }
 
-  // 建立单个追踪所有者，所有并发start共用这个创建任务；view-idle/controller回归覆盖创建中切换和失败清理。
+  // 功能：建立或刷新单个追踪连接；前置条件是当前设备作用域有效。
+  // 输出：启动时发布加载，随后按进程快照更新；错误或取消结束本次加载。验证：Processes 加载回归及 view-idle 的追踪复用用例。
   private async openTracker(): Promise<void> {
-    await this.stopTracker(); this.check(); this.failure = undefined;
-    this.stopWatching = await this.backend.watch(rows => { this.check(); this.rows = rows; this.publish(); }, error => {
-      if (!this.signal.aborted) { this.failure = error; this.post({ type: 'explorerProcesses', serial: this.serial, processes: this.rows, error: String(error) }); }
-    }, this.signal);
-    if (this.signal.aborted) { await this.stopTracker(); this.check(); }
+    try {
+      await this.stopTracker(); this.check();
+      this.failure = undefined; this.loading = true; this.publish();
+      this.stopWatching = await this.backend.watch((rows, loading) => { this.check(); this.rows = rows; this.loading = loading; this.publish(); }, (error, loading) => {
+        if (!this.signal.aborted) { this.failure = error; this.loading = loading; this.publish(); }
+      }, this.signal);
+      if (this.signal.aborted) { await this.stopTracker(); this.check(); }
+    } catch (error) {
+      this.loading = false;
+      if (!this.signal.aborted && vscode.workspace.isTrusted) { this.publish(); }
+      throw error;
+    }
   }
 
   // 只释放自己已有的tracker，不等待当前创建任务自身；view-idle回归验证stop只执行一次。

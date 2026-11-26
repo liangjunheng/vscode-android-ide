@@ -1,7 +1,10 @@
 (function () {
-  // 功能：输入进程状态与动作工厂，输出保留布局/交互的卡片；UI回归覆盖未知调试标签及原有操作。
+  // 功能：渲染进程控件、加载条和卡片；输入当前设备快照与动作工厂，输出不改变控件尺寸的进程视图。
+  // 验证：tests/device-explorer-ui.test.js 的进程加载、未知字段与动作回归。
   function renderProcesses({ state, action, renderParent, button, text }) {
     const wrap = document.createElement('div'); wrap.className = 'processes-view';
+    const loading = !!state.serial && state.active !== false && state.processLoading === true;
+    wrap.setAttribute('aria-busy', String(loading));
     const controls = document.createElement('div'); controls.className = 'process-controls';
     const query = document.createElement('input'); query.className = 'process-filter'; query.placeholder = 'Filter';
     query.setAttribute('aria-label', 'Filter processes'); query.value = state.processQuery || '';
@@ -17,7 +20,8 @@
     direction.className += ' process-sort-direction'; controls.appendChild(direction); wrap.appendChild(controls);
     const list = document.createElement('div'); list.className = 'process-list'; list.setAttribute('role', 'list');
     wrap.appendChild(list);
-    // 功能：按当前查询/排序安全输出卡片，缺字段与未知状态显示“-”；UI回归覆盖零UID、状态标签与操作归属。
+    // 功能：按当前查询和排序输出卡片，加载时不显示空结果，未知字段显示“-”。
+    // 输入：当前控件与进程快照；输出：更新列表内容。验证：进程加载、状态标签与操作归属 UI 回归。
     function draw() {
       list.replaceChildren();
       const queryText = (state.processQuery || '').toLowerCase();
@@ -54,7 +58,7 @@
         }
         card.appendChild(actions); list.appendChild(card);
       }
-      if (!rows.length && !state.busy) list.appendChild(text('div', state.serial ? 'No processes' : 'No device selected', 'state'));
+      if (!rows.length && !state.busy && !loading) list.appendChild(text('div', state.serial ? 'No processes' : 'No device selected', 'state'));
     }
     draw(); return wrap;
   }
