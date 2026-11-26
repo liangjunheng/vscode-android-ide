@@ -160,7 +160,10 @@ test('二、保留显式源码项目根语义并校验路径和命令结构', as
   assert.deepEqual(plain(connection.config.symbolSearchPaths), [path.join(nativeRoot, 'obj')]);
   assert.deepEqual(plain(connection.config.sourceMap), { [path.join(nativeRoot, 'old')]: path.join(nativeRoot, 'new') });
   assert.deepEqual(plain(f.calls.find(call => call[0] === 'explicit.libraries').slice(1)), [[path.join(nativeRoot, 'obj')], 'arm64-v8a']);
-  assert.equal(f.calls.find(call => call[0] === 'adb')[1].androidProjectRoot, f.directory);
+  const [, device, toolchain] = f.calls.find(call => call[0] === 'adb');
+  assert.deepEqual(plain(device), { udid: connection.config.serial, state: 'device' });
+  assert.equal(toolchain.sdkRoot, f.sdk);
+  assert.equal(toolchain.ndkRoot, f.ndk);
   assert.deepEqual(plain(input), original);
   await connection.close();
   const common = await f.connect(f.config({ projectRoot: 'common', java: { projectRoot: 'java' }, native: {} }));

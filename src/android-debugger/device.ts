@@ -107,11 +107,8 @@ function watch(serial: string, signal?: AbortSignal) {
 
 // 功能：提供简单Debug和Attach设备操作；输入设备身份；输出不依赖会话协调器的设备API；验证：七项模拟设备测试。
 export class DebugDevice {
-  private readonly adbPath: string;
-
-  // 功能：保存安全设备身份；输入串号及可选项目根；输出设备对象；验证：模拟设备注入用例。
+  // 功能：保存安全设备身份；输入串号及可选项目根；输出不解析工具路径的设备对象，CLI 执行时才解析；验证：node --test tests/android-device.test.js。
   constructor(readonly serial: string, readonly projectRoot?: string) {
-    this.adbPath = adbPath(projectRoot);
     if (!serial || /[\s\x00-\x1f\x7f]/.test(serial) || serial.startsWith('-')) { throw new Error('非法设备串号'); }
   }
 
@@ -157,8 +154,9 @@ export class DebugDevice {
     });
   }
 
-  // 功能：强停安装并调试启动唯一主进程；输入包名、Activity、APK、信号及可选的启动归属回调；输出 PID；验证：tests/android-device.test.js、tests/android-build.test.js。
-  async launch(packageName: string, activity: string | undefined, apkPath: string | undefined, signal: AbortSignal, onStarting?: () => void): Promise<number> {
+  // 功能：统一启动 Android 应用；输入包、可选 Activity/APK、调试开关及取消信号；输出启动命令完成，不订阅 JDWP。
+  // 验证：node --test tests/android-device.test.js tests/android-build.test.js。
+  async startApplication(packageName: string, activity: string | undefined, apkPath: string | undefined, isDebug: boolean, signal: AbortSignal, onStarting?: () => void): Promise<void> {
     checkPackage(packageName);
     let target = activity === undefined ? undefined : component(packageName, activity);
     if (apkPath !== undefined && (!apkPath || apkPath.startsWith('-') || apkPath.includes('\0'))) { throw new Error('非法APK路径'); }
@@ -174,14 +172,18 @@ export class DebugDevice {
       if (candidates.length !== 1) { throw new Error('无法解析唯一Launcher Activity'); }
       target = component(packageName, candidates[0]);
     }
+    signal.throwIfAborted();
+    onStarting?.();
+    await this.shell('am start' + (isDebug ? ' -D' : '') + ' -n ' + target, signal);
+  }
+
+  // 功能：供独立 Launch 启动后等待唯一可调试主进程；输入包名、Activity、APK 与取消信号；输出 PID；验证：tests/android-device.test.js。
+  async launch(packageName: string, activity: string | undefined, apkPath: string | undefined, signal: AbortSignal): Promise<number> {
+    await this.startApplication(packageName, activity, apkPath, true, signal);
     const tracker = watch(this.serial, signal);
     let pid: number;
     try {
       let snapshot = await tracker.next();
-      // 启动成功是消费PID的门；首帧确认订阅已建立，期间事件均保留。
-      signal.throwIfAborted();
-      onStarting?.();
-      await this.shell('am start -D -n ' + target, signal);
       while (true) {
         signal.throwIfAborted();
         const members = new Set(snapshot);

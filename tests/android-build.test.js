@@ -170,7 +170,7 @@ function fixture(t, platform = 'linux') {
     } else if (f.hold) { f.held = child; }
     else queueMicrotask(() => {
       if (f.fail) { const failure = f.fail; f.fail = null; child.stderr.emit('data', Buffer.from(failure)); child.finish(1); return; }
-      let output = args.includes('get-state') ? (f.offline ? 'offline' : 'device') : args.some(a => String(a).includes('tasks')) ? f.tasks : args.includes('monkey') ? f.launchOutput : '';
+      let output = args.includes('get-state') ? (f.offline ? 'offline' : 'device') : args.some(a => String(a).includes('tasks')) ? f.tasks : '';
       child.stdout.emit('data', Buffer.from(output)); child.finish();
     });
     return child;
@@ -254,11 +254,15 @@ function fixture(t, platform = 'linux') {
     // 输出：可控时钟及启动结果，其他依赖保持原精确注入，不吞真实错误。
     // 验证：operation output、JDK 原始故障及取消回归。
     require: id => id === 'node:perf_hooks' ? { performance: { now: () => f.now } } : id === './adb-server/adb-server' ? { ensureAdbServer: async () => 15037 } : id === './gradleJavaHome' ? gradleHome : id === 'vscode' ? vscode : id === 'child_process' ? cp : (id === './sdk' || id === '../sdk') ? { adbPath: () => 'sdk adb', sdkRoot: projectRoot => { f.sdkRoots.push(projectRoot); if (f.sdkError) throw f.sdkError; return f.sdks.has(projectRoot) ? f.sdks.get(projectRoot) : f.sdk; } } : (id === './android-debugger/device' || id === '../android-debugger/device') ? { DebugDevice: class { constructor(serial, projectRoot) { this.serial = serial; this.projectRoot = projectRoot; }
-      // 功能：在安装后挂起真实启动阶段的测试边界。
-      // 输入：夹具 PID 门闩，默认立即获得 PID。
-      // 输出：记录启动调用并在门闩结算后返回 PID。
-      // 验证：operation output 的 Launch 顺序及原六模式回归。
-      async launch() { f.calls.push({ command: 'prepared-launch' }); f.launchEntered?.(); return f.launchPid ?? 777; } } } : (id === './android-debugger' || id === '../android-debugger') ? debugApi : id === './autoConfig' || (id === './android-debugger/autoConfig' || id === '../android-debugger/autoConfig') ? autoApi : (id === './androidProjectModel' || id === './android-compiler/androidProjectModel') ? projectModel : (id === './buildInputTracker' || id === './android-compiler/buildInputTracker') ? { BuildInputTracker: class { addProject() {} setProjects() {} isCurrent() { return false; } markBuilt() {} runBuild(root, variant, run) { return run(); } dispose() {} } } : (id === './gradleTooling' || id === './android-compiler/gradleTooling') ? { validateAndroidVariants: toolingApi().validateAndroidVariants, validateVariantTasks: toolingApi().validateVariantTasks, GradleToolingClient: class {
+      // 功能：隔离共享启动命令；输入调试开关和启动归属回调；输出可控的启动完成或失败，不解析 PID。
+      // 验证：普通 Run、Debug Launch 及 operation output 的真实控制器顺序。
+      async startApplication(packageName, activity, apk, isDebug, signal, onStarting) {
+        signal.throwIfAborted(); onStarting?.();
+        f.calls.push({ command: 'sdk adb', args: ['-s', this.serial, 'shell', 'am', 'start', ...(isDebug ? ['-D'] : []), '-n', packageName + '/.MainActivity'] });
+        f.launchEntered?.(); await f.launchGate;
+        if (f.launchOutput) throw new Error(f.launchOutput);
+        signal.throwIfAborted();
+      } } } : (id === './android-debugger' || id === '../android-debugger') ? debugApi : id === './autoConfig' || (id === './android-debugger/autoConfig' || id === '../android-debugger/autoConfig') ? autoApi : (id === './androidProjectModel' || id === './android-compiler/androidProjectModel') ? projectModel : (id === './buildInputTracker' || id === './android-compiler/buildInputTracker') ? { BuildInputTracker: class { addProject() {} setProjects() {} isCurrent() { return false; } markBuilt() {} runBuild(root, variant, run) { return run(); } dispose() {} } } : (id === './gradleTooling' || id === './android-compiler/gradleTooling') ? { validateAndroidVariants: toolingApi().validateAndroidVariants, validateVariantTasks: toolingApi().validateVariantTasks, GradleToolingClient: class {
       // 功能：返回受控任务和独立指定的 AGP 能力；输入根、信号、该根 JDK/SDK；输出同次模型与精确调用记录，不猜能力。
       // 验证：本文件缓存、项目工具路径隔离、反名称能力及控制器操作用例。
       async query(root, signal, runtime, sdk) {
@@ -735,7 +739,7 @@ test('android-build independent task without unique variant builds or installs b
   assert.equal(f.calls.length, before); assert.equal(f.debugCalls.length, 0);
   await f.action('install', undefined, 'phone'); assert.equal(f.calls.at(-1).args[0], install);
   await assert.rejects(f.action('run', undefined, 'phone'), /no unique AGP variant/);
-  assert.equal(f.calls.at(-1).args[0], install); assert.equal(f.calls.some(call => call.args?.includes('monkey')), false);
+  assert.equal(f.calls.at(-1).args[0], install); assert.equal(f.calls.some(call => call.args?.includes('start')), false);
   assert.equal(f.selection.targets[0].target, install);
   await f.reopen(); await f.controller.initialize(); assert.equal(f.last().target, install);
   await f.controller.dispose();
@@ -1413,7 +1417,7 @@ test('android-build run installs selected package and stop owns original serial'
   fs.writeFileSync(path.join(other, 'output-metadata.json'), JSON.stringify({ variantName: 'debug', applicationId: 'com.wrong.app' }));
   await f.action('run', undefined, 'phone');
   assert.ok(f.calls.at(-2).args.includes(':app:installDebug'));
-  assert.deepEqual(Array.from(f.calls.at(-1).args).slice(0, 7), ['-s', 'phone', 'shell', 'monkey', '-p', 'com.example.app', '-c']);
+  assert.deepEqual(Array.from(f.calls.at(-1).args).slice(0, 7), ['-s', 'phone', 'shell', 'am', 'start', '-n', 'com.example.app/.MainActivity']);
   assert.equal(f.last().running, true);
   await f.action('stop', undefined, 'other-phone');
   assert.deepEqual(Array.from(f.calls.at(-1).args), ['-s', 'phone', 'shell', 'am', 'force-stop', 'com.example.app']);
@@ -1442,7 +1446,7 @@ test('android-build debug toolbar repeats Dual actions after cleanup', async t =
     assert.equal(await pendingState(repeat), 'pending');
     assert.equal(f.last().stopping, true);
     assert.equal(f.debugCalls.length, before);
-    assert.equal(f.debugStops.at(-1), action === 'debugLaunch');
+    assert.equal(f.debugStops.at(-1), false);
     gate.resolve(); await repeat;
     assert.equal(f.debugCalls.length, before + 1);
     assert.equal(f.last().activeAction, action);
@@ -1452,7 +1456,8 @@ test('android-build debug toolbar repeats Dual actions after cleanup', async t =
   const before = f.calls.length;
   await f.action('runApp', undefined, 'phone');
   assert.ok(f.calls[before].args.includes('force-stop'));
-  assert.ok(f.calls.at(-1).args.includes('monkey'));
+  assert.ok(f.calls.at(-1).args.includes('start'));
+  assert.ok(!f.calls.at(-1).args.includes('-D'));
   await f.action('stop'); await f.controller.dispose();
 });
 
@@ -2114,7 +2119,7 @@ for (const platform of ['linux', 'win32']) test('android-build Run stop retains 
   await assert.rejects(f.action('run', undefined, 'phone'), /already running/);
   assert.equal(await pendingState(stop), 'pending'); assert.equal(await pendingState(starting), 'pending');
   child.finish(null, 'SIGTERM'); await Promise.all([stop, duplicate, rejected]);
-  assert.equal(f.calls.some(call => call.args.includes(':app:installDebug') || call.args.includes('monkey')), false);
+  assert.equal(f.calls.some(call => call.args.includes(':app:installDebug') || call.args.includes('start')), false);
   if (platform === 'win32') assert.equal(f.calls.filter(call => call.command === 'taskkill').length, 1);
   assert.equal(f.last().status, 'Stopped'); assert.equal(f.last().stopping, false);
   f.hold = false; await f.controller.dispose();
@@ -2176,7 +2181,7 @@ test('android-build real Windows Run stop kills only its owned child', { skip: p
     const module = { exports: {} };
     vm.runInNewContext(transformSync(fs.readFileSync(path.join(__dirname, '../src', relative), 'utf8'), { loader: 'ts', format: 'cjs' }).code, {
       module, exports: module.exports, process, Buffer, AbortController, console,
-      require: id => id === './adb-server/adb-server' || id === '../adb-server/adb-server' ? { ensureAdbServer: async () => 15037 } : (id === './sdk' || id === '../sdk') ? { adbPath: () => 'sdk adb', sdkRoot: () => undefined } : (id === './buildInputTracker' || id === './android-compiler/buildInputTracker') ? { BuildInputTracker: class { addProject() {} setProjects() {} isCurrent() { return false; } markBuilt() {} runBuild(root, variant, run) { return run(); } dispose() {} } } : (id === './android-debugger' || id === '../android-debugger') ? { getAndroidDebugConfigurations: () => [], selectAndroidDebugConfiguration: () => undefined, startAndroidDebugging: async () => undefined } : (id === './android-debugger/device' || id === '../android-debugger/device') ? { DebugDevice: class { constructor(serial, projectRoot) { this.serial = serial; this.projectRoot = projectRoot; } async launch() { return 777; } } } : (id === './autoConfig' || id === '../android-debugger/autoConfig' || id === './android-debugger/autoConfig') ? {} : Object.hasOwn(dependencies, id) ? dependencies[id] : require(id),
+      require: id => id === './adb-server/adb-server' || id === '../adb-server/adb-server' ? { ensureAdbServer: async () => 15037 } : (id === './sdk' || id === '../sdk') ? dependencies['./sdk'] : (id === './buildInputTracker' || id === './android-compiler/buildInputTracker') ? { BuildInputTracker: class { addProject() {} setProjects() {} isCurrent() { return false; } markBuilt() {} runBuild(root, variant, run) { return run(); } dispose() {} } } : (id === './android-debugger' || id === '../android-debugger') ? { getAndroidDebugConfigurations: () => [], selectAndroidDebugConfiguration: () => undefined, startAndroidDebugging: async () => undefined } : (id === './android-debugger/device' || id === '../android-debugger/device') ? { DebugDevice: class { constructor(serial, projectRoot) { this.serial = serial; this.projectRoot = projectRoot; } async launch() { return 777; } } } : (id === './autoConfig' || id === '../android-debugger/autoConfig' || id === './android-debugger/autoConfig') ? {} : Object.hasOwn(dependencies, id) ? dependencies[id] : require(id),
     });
     return module.exports;
   }
@@ -2275,7 +2280,7 @@ test('android-build real Windows Run stop kills only its owned child', { skip: p
     assert.equal(children.find(record => record.label === 'taskkill').close.code, 0);
     assert.equal(calls.length, 2);
     assert.deepEqual(channel.shows, [[true]], '重复 Stop 不重新打开输出');
-    assert.equal(calls.some(call => call.args.includes(':app:installDebug') || call.args.includes('monkey')), false);
+    assert.equal(calls.some(call => call.args.includes(':app:installDebug') || call.args.includes('start')), false);
     assert.equal(foreign.close, undefined); assert.equal(foreign.child.exitCode, null); assert.equal(foreign.child.signalCode, null);
     assert.equal(process.kill(foreign.child.pid, 0), true, '前台 foreign helper 必须仍存活');
   } finally {
@@ -2388,12 +2393,14 @@ test('android-build operation output', async t => {
 
   // 功能：验证 Install、Run 和 RunApp 按真实设备、安装和启动边界记录。
   // 输入：每个阶段独立 close 的子进程和注入时钟。
-  // 输出：阶段严格排序，Run 只在 monkey 成功后结算，Install 不启动应用。
+  // 输出：阶段严格排序，Run 只在共享启动命令成功后结算，Install 不启动应用。
   // 验证：operation output 的安装及运行子用例。
   await t.test('install run and runApp await each actual command', async t => {
     for (const action of ['install', 'run', 'runApp']) {
       const f = fixture(t); await f.action('refresh');
       f.now = 100; f.hold = true;
+      const launch = Promise.withResolvers();
+      f.launchGate = launch.promise;
       const start = f.channel.text.length;
       const pending = f.action(action, undefined, 'usb-1');
       await Promise.resolve();
@@ -2411,10 +2418,10 @@ test('android-build operation output', async t => {
         assert.equal(await pendingState(pending), 'pending');
         text = f.channel.text.slice(start);
         assert.match(text, /install 完成\n\[阶段\] 启动 package：com\.example\.app/);
-        assert.ok(f.held === f.calls.at(-1).child);
-        assert.ok(f.calls.at(-1).args.includes('monkey'));
+        assert.ok(f.calls.at(-1).args.includes('start'));
+        assert.ok(!f.calls.at(-1).args.includes('-D'));
         assert.doesNotMatch(text, /\[结果\] Running|\[总耗时\]/);
-        f.now = 160; f.held.finish();
+        f.now = 160; launch.resolve();
       }
       await pending;
       text = f.channel.text.slice(start);
@@ -2425,17 +2432,17 @@ test('android-build operation output', async t => {
     }
   });
 
-  // 功能：验证六模式仅在独立连接结算后记录 attached 和总耗时。
-  // 输入：真实 startup 注册、已发出的宿主 start 事件、独立 PID 和 connection 门闩。
-  // 输出：Launch 安装后等待 PID，六种组合均不提前完成，长会话不修改启动耗时。
-  // 验证：operation output 的六模式子用例。
-  await t.test('Dual Launch and Attach await PID and real connection rather than host start', async t => {
+  // 功能：验证 Launch 先启动应用，随后和 Attach 共用同一调试入口；宿主启动不代表连接就绪。
+  // 输入：启动命令和真实 connection 两个独立门闩。
+  // 输出：仅 Launch 安装并添加 -D，两种操作均在真实连接结算后才记为成功。
+  // 验证：operation output 的 Dual Attach 子用例。
+  await t.test('Dual Launch and Attach share the Attach request and await real connection', async t => {
     for (const action of ['debugLaunch', 'debugAttach']) {
       const f = fixture(t); await f.action('refresh');
-      const connection = Promise.withResolvers(), hostStarted = Promise.withResolvers(), launching = Promise.withResolvers(), pid = Promise.withResolvers();
+      const connection = Promise.withResolvers(), hostStarted = Promise.withResolvers(), launching = Promise.withResolvers(), launch = Promise.withResolvers();
       f.connection = connection.promise;
       f.onDebugStart = () => hostStarted.resolve();
-      f.launchEntered = () => launching.resolve(); f.launchPid = pid.promise;
+      f.launchEntered = () => launching.resolve(); f.launchGate = launch.promise;
       f.now = 200;
       const start = f.channel.text.length, before = f.calls.length;
       const pending = f.action(action, undefined, 'phone');
@@ -2443,10 +2450,11 @@ test('android-build operation output', async t => {
       if (action === 'debugLaunch') {
         await launching.promise;
         let text = f.channel.text.slice(start);
-        assert.match(text, /install 完成\n\[阶段\] 启动 package：com\.example\.app；等待进程 PID/);
+        assert.match(text, /install 完成\n\[阶段\] 启动 package：com\.example\.app/);
         assert.doesNotMatch(text, /已获得进程 PID|请求启动调试宿主|attached|\[总耗时\]/);
         assert.equal(f.debugCalls.length, 0);
-        f.now = 300; pid.resolve(4242);
+        assert.deepEqual(Array.from(f.calls.at(-1).args), ['-s', 'phone', 'shell', 'am', 'start', '-D', '-n', 'com.example.app/.MainActivity']);
+        f.now = 300; launch.resolve();
       }
       await hostStarted.promise;
       assert.equal(await pendingState(pending), 'pending');
@@ -2455,10 +2463,12 @@ test('android-build operation output', async t => {
       assert.match(text, /请求启动调试宿主；等待真实 connection/);
       assert.doesNotMatch(text, /attached|\[结果\] Debug started|\[总耗时\]/);
       assert.equal(f.last().running, false); assert.equal(f.last().busy, true);
+      assert.equal(f.debugCalls.at(-1)[1].request, 'attach');
+      assert.equal(f.debugCalls.at(-1)[1].pid, undefined);
+      assert.equal(f.debugCalls.at(-1)[1].packageName, 'com.example.app');
       if (action === 'debugLaunch') {
-        assert.match(text, /已获得进程 PID：4242/);
-        assert.ok(text.indexOf('install 完成') < text.indexOf('等待进程 PID'));
-        assert.ok(text.indexOf('已获得进程 PID') < text.indexOf('请求启动调试宿主'));
+        assert.ok(text.indexOf('install 完成') < text.indexOf('启动 package'));
+        assert.ok(text.indexOf('启动 package') < text.indexOf('请求启动调试宿主'));
       } else {
         assert.equal(f.calls.length, before + 1);
         assert.doesNotMatch(text, /执行 install|等待进程 PID|已获得进程 PID/);
@@ -2792,7 +2802,7 @@ test('Build-to-Explorer fallback occurs only for missing selected metadata and n
   const explorerModule = { exports: {} };
   vm.runInNewContext(transformSync(fs.readFileSync(path.join(__dirname, '../src/deviceExplorer.ts'), 'utf8'), { loader: 'ts', format: 'cjs' }).code, {
     module: explorerModule, exports: explorerModule.exports, Buffer, AbortController, process, setTimeout, clearTimeout,
-    require: id => id === 'vscode' ? f.vscode : (id === './projectLocalConfig' || id === '../projectLocalConfig') ? { readProjectLocalConfig: () => ({}) } : id === './deviceExplorerFiles' ? { DeviceExplorerFiles: Files } : id === './processes' ? { ProcessesController: Processes } : require(id),
+    require: id => id === 'vscode' ? f.vscode : (id === './projectLocalConfig' || id === '../projectLocalConfig') ? { readProjectLocalConfig: () => ({}) } : id === './deviceExplorerFiles' ? { DeviceExplorerFiles: Files } : id === './processes' ? { ProcessesController: Processes, cancellableHostPromise: (signal, start) => { signal.throwIfAborted(); return Promise.resolve(start()); } } : require(id),
   });
   const explorer = new explorerModule.exports.DeviceExplorerController(m => posts.push(m), () => f.controller.currentApplicationId());
   try {

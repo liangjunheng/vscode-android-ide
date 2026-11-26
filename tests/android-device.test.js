@@ -37,7 +37,7 @@ function packet(id, body = Buffer.alloc(0), flags = 0x80, code = 0) {
 
 // 功能：创建真实源码的独立沙箱；输入边界行为；输出设备类、命令记录及事件控制器；验证：本文件全部用例。
 function fixture(options = {}) {
-  const calls = [], trackers = [], sockets = [], lifecycle = [];
+  const calls = [], adbRoots = [], trackers = [], sockets = [], lifecycle = [];
   const tracked = deferred(), connected = deferred(), handshake = deferred(), removed = deferred();
   let trackerClosed = 0;
   // 功能：记录并模拟 ADB 参数数组；输入 execFile 边界参数；输出回调结果；验证：安装、转发和取消用例。
@@ -141,7 +141,7 @@ function fixture(options = {}) {
     const localRequire = id => {
       if (id === 'node:net' || id === 'net') { return net; }
       if (id === 'node:child_process' || id === 'child_process') { return { execFile }; }
-      if (/^(?:\.\/|\.\.\/)sdk$/.test(id)) { return { adbPath: projectRoot => { calls.push({ kind: 'adbPath', projectRoot }); return projectRoot ? path.join(projectRoot, 'platform-tools', 'adb') : 'mock-adb'; } }; }
+      if (/^(?:\.\/|\.\.\/)sdk$/.test(id)) { return { adbPath: projectRoot => { adbRoots.push(projectRoot); return projectRoot ? path.join(projectRoot, 'platform-tools', 'adb') : 'mock-adb'; } }; }
       if (id === '../adbSmartSocket') {
         const actual = load(path.join(root, 'src', 'adbSmartSocket.ts'));
         return { ...actual, AdbSmartSocket: MockAdbSmartSocket };
@@ -160,7 +160,7 @@ function fixture(options = {}) {
     return module.exports;
   }
   const { DebugDevice } = load(path.join(root, 'src', 'android-debugger', 'device.ts'));
-  return { DebugDevice, device: new DebugDevice('serial-1'), calls, trackers, sockets, lifecycle,
+  return { DebugDevice, device: new DebugDevice('serial-1'), calls, adbRoots, trackers, sockets, lifecycle,
     projectDevice: new DebugDevice('serial-1', path.resolve('/project-sdk')),
     tracked, connected, handshake, removed, closed: () => trackerClosed };
 }
@@ -168,10 +168,12 @@ function fixture(options = {}) {
 // 功能：项目 DebugDevice 使用项目根解析 ADB；输入项目根和安装/forward边界；输出确切adbPath且不改全局环境；验证：此测试入口。
 test('项目 DebugDevice 使用项目根解析 ADB', async () => {
   const f = fixture();
-  await f.projectDevice.forward(42, new AbortController().signal);
-  const paths = f.calls.filter(call => call.kind === 'adbPath').map(call => call.projectRoot);
-  assert.ok(paths.includes(path.resolve('/project-sdk')));
-  assert.ok(!paths.includes(undefined));
+  const projectRoot = path.resolve('/project-sdk');
+  assert.deepEqual(f.adbRoots, []);
+  const forward = await f.projectDevice.forward(42, new AbortController().signal);
+  await forward.close();
+  assert.deepEqual(f.adbRoots, [projectRoot, projectRoot]);
+  assert.deepEqual(f.calls.map(call => call.file), Array(2).fill(path.join(projectRoot, 'platform-tools', 'adb')));
 });
 
 // 功能：验证枚举协议和取消原因；输入设备行及边界错误；输出严格列表或原错误；验证：此测试入口。
@@ -181,6 +183,7 @@ test('设备枚举保留全部状态并拒绝畸形输出，取消不被包装',
     { serial: 'serial-1', state: 'device' }, { serial: 'serial-2', state: 'offline' }, { serial: 'serial-3', state: 'unauthorized' },
   ]);
   assert.equal(f.calls[0].command, 'host:devices');
+  assert.deepEqual(f.adbRoots, []);
   await assert.rejects(fixture({ command: () => 'bad row' }).DebugDevice.devices(), /非法设备列表/);
   const controller = new AbortController(), reason = new Error('枚举取消');
   const cancelled = fixture({ command: () => { controller.abort(reason); throw new Error('边界取消包装'); } });
@@ -229,14 +232,27 @@ test('ps进程名含空格时不阻断Attach和Launch目标查询', async () => 
   }
 });
 
-// 功能：验证启动事件门和旧快照精确目标；输入安装、Launcher、跟踪及 ps；输出主进程；验证：此测试入口。
+// 功能：验证 Run 与 Debug Launch 共用启动命令，仅调试加入 -D；输入同一包与 Activity；输出命令完成，零 JDWP 订阅。
+// 验证：node --test tests/android-device.test.js。
+test('共享应用启动命令仅为调试添加 -D，启动阶段不订阅 JDWP', async () => {
+  for (const isDebug of [false, true]) {
+    const f = fixture();
+    await f.device.startApplication(pkg, '.Main', undefined, isDebug, new AbortController().signal);
+    assert.deepEqual(f.calls.map(call => call.command), [
+      'am force-stop com.example.app', 'am start' + (isDebug ? ' -D' : '') + ' -n com.example.app/com.example.app.Main',
+    ]);
+    assert.equal(f.trackers.length, 0);
+  }
+});
+
+// 功能：验证独立 Launch 先完成启动，再用当前快照及后续事件精确确认主进程；输入安装、Launcher、跟踪及 ps；输出 PID；验证：此测试入口。
 test('启动安装与Launcher使用真实函数，旧快照不误认远程进程或其他包', async () => {
   let f, scans = 0;
   f = fixture({ track: t => t.onPids([40, 41]), shell: command => {
     if (command.startsWith('cmd package')) { return 'priority=0\ncom.example.app/.MainActivity\n'; }
-    if (command.startsWith('am start')) { f.trackers[0].onPids([40, 41, 42]); return 'Starting: Intent\n'; }
+    if (command.startsWith('am start')) { assert.equal(f.trackers.length, 0); return 'Starting: Intent\n'; }
     if (command === 'ps -A -o PID,NAME') {
-      scans++;
+      if (++scans === 1) f.trackers[0].onPids([40, 41, 42]);
       return 'PID NAME\n40 com.example.app:remote\n41 com.example.application\n42 com.example.app\n';
     }
     return '';
@@ -251,7 +267,7 @@ test('启动安装与Launcher使用真实函数，旧快照不误认远程进程
   assert.deepEqual(f.calls.map(c => c.kind === 'exec' ? 'install' : c.kind === 'shell' ? c.command : c.kind), [
     'am force-stop com.example.app', 'install',
     'cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.app',
-    'track', 'am start -D -n com.example.app/com.example.app.MainActivity', 'ps -A -o PID,NAME', 'ps -A -o PID,NAME',
+    'am start -D -n com.example.app/com.example.app.MainActivity', 'track', 'ps -A -o PID,NAME', 'ps -A -o PID,NAME',
   ]);
   const old = fixture({ track: t => t.onPids([50]), shell: command => command.startsWith('ps ') ? 'PID NAME\n50 com.example.app\n' : '' });
   assert.equal(await old.device.launch(pkg, '.MainActivity', undefined, new AbortController().signal), 50);
@@ -281,7 +297,8 @@ test('启动拒绝注入、文本错误、安装失败与多主进程，取消�
   }
   const startError = fixture({ track: t => t.onPids([]), shell: command => command.startsWith('am start') ? 'Error: no activity' : '' });
   await assert.rejects(startError.device.launch(pkg, '.Main', undefined, signal), /no activity/);
-  assert.equal(startError.closed(), 1);
+  assert.equal(startError.trackers.length, 0);
+  assert.equal(startError.closed(), 0);
   const duplicates = fixture({ track: t => t.onPids([10, 11]), shell: command => command.startsWith('ps ') ? 'PID NAME\n10 com.example.app\n11 com.example.app\n' : '' });
   await assert.rejects(duplicates.device.launch(pkg, '.Main', undefined, signal), /多个主进程/);
   assert.equal(duplicates.closed(), 1);

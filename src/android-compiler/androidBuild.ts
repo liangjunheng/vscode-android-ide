@@ -26,7 +26,7 @@ interface ApkMetadata { applicationId: string; elements?: unknown; metadataPath:
 interface Target { id: string; label: string; module: string; variant: string; task: string; action: VariantTask['action']; kind?: AndroidVariant['kind']; buildable: boolean; debuggable: boolean; installable: boolean; assemble: string; install: string; }
 interface RunMode { id: string; label: string; action: 'run' | 'debug'; config?: vscode.DebugConfiguration; }
 interface LaunchedApp { serial: string; packageName: string; cwd: string; }
-interface Operation { controller: AbortController; done: Promise<void>; action?: string; debugCleanup?: Promise<void>; stopDebugSession?: (destroy: boolean) => Promise<void>; preparedApp?: LaunchedApp; }
+interface Operation { controller: AbortController; done: Promise<void>; action?: string; debugCleanup?: Promise<void>; stopDebugSession?: (destroy: boolean) => Promise<void>; }
 interface OwnedProcess { child: ChildProcess; closed: Promise<void>; termination?: Promise<void>; }
 interface GradleProjectCache { projects: { root: string; tasks: string[]; variants: AndroidVariant[]; variantTasks: VariantTask[] }[]; }
 const GRADLE_CACHE_KEY = 'android-ide.gradleProjects.v1';
@@ -378,7 +378,7 @@ export class AndroidBuildController implements vscode.Disposable {
     const busy = !this.stopping && !!this.operation && !this.operation.controller.signal.aborted;
     const gradleLoading = busy && this.operation?.action === 'refresh';
     this.snapshot = { type: 'buildState', projects: projects.map(p => ({ id: p.id, label: p.label })), project: this.projectId,
-      targets, target: this.targetId, targetVariant: target?.variant, targetBuildable: target?.buildable === true, targetDebuggable: target?.debuggable === true, targetInstallable: target?.installable === true, runMode: this.runModeId, runModes: [{ id: 'run', label: applicationLabel, action: 'run' as const }, ...runModes], activeAction: this.activeAction === 'runApp' ? 'run' : this.activeAction, toolbarAction: this.activeAction === 'run' ? undefined : this.activeAction, operationAction: this.operation?.action, busy, stopping: !!this.stopping || this.cleanupPending, cleanupFailed: this.cleanupPending, gradleLoading, running: !this.stopping && (!!this.launched || !!this.debugSession), status, ...(error ? { error, ...(canEditGradleJavaHome ? { canEditGradleJavaHome: true } : {}) } : {}) };
+      targets, target: this.targetId, targetVariant: target?.variant, targetBuildable: target?.buildable === true, targetDebuggable: target?.debuggable === true, targetInstallable: target?.installable === true, runMode: this.runModeId, runModes: [{ id: 'run', label: applicationLabel, action: 'run' as const }, ...runModes], activeAction: this.activeAction === 'runApp' ? 'run' : this.activeAction, toolbarAction: this.activeAction === 'run' ? undefined : this.activeAction, operationAction: this.operation?.action, busy, stopping: !!this.stopping || this.cleanupPending, cleanupFailed: this.cleanupPending, gradleLoading, running: !this.stopping && (!!this.debugSession || (!busy && !!this.launched)), status, ...(error ? { error, ...(canEditGradleJavaHome ? { canEditGradleJavaHome: true } : {}) } : {}) };
     this.post(this.snapshot);
   }
 
@@ -565,11 +565,10 @@ export class AndroidBuildController implements vscode.Disposable {
     return selectAndroidDebugConfiguration(folder, undefined, signal);
   }
 
-  // 功能：为工具栏取得默认 Dual 配置，F5 和 Logcat 的模式入口不变。
-  // 输入：Launch 或 Attach 请求；输出：对应的内置配置，缺失时直接报错。
+  // 功能：为两个工具栏调试动作提供同一个 Dual Attach 配置；输出内置配置，缺失直接报错。
   // 验证：node --test --test-name-pattern="debug toolbar" tests/android-build.test.js。
-  private selectedDebugConfiguration(request: 'launch' | 'attach'): vscode.DebugConfiguration {
-    const config = getAndroidDebugConfigurations().find(item => item.request === request && item.mode === 'dual');
+  private selectedDebugConfiguration(): vscode.DebugConfiguration {
+    const config = getAndroidDebugConfigurations().find(item => item.request === 'attach' && item.mode === 'dual');
     if (!config) throw new Error('Missing Dual Android debug configuration');
     return config;
   }
@@ -699,10 +698,11 @@ export class AndroidBuildController implements vscode.Disposable {
     if ((action === 'install' || action === 'runApp' || action === 'debugLaunch' || (action === 'run' && selectedMode?.action === 'run')) && !target.installable) {
       throw new Error('The selected Android variant has no Gradle install task.');
     }
-    const debugRequest = action === 'debugLaunch' ? 'launch' : action === 'debugAttach' ? 'attach' : undefined;
-    const effectiveAction = debugRequest ?? (action === 'runApp' ? 'run' : selectedMode?.action ?? action);
-    if (debugRequest || effectiveAction === 'debug') this.log('[阶段] 请求调试配置\n');
-    const selectedConfig = debugRequest ? this.selectedDebugConfiguration(debugRequest) : effectiveAction === 'debug' ? selectedMode?.config ?? await this.debugConfiguration(project, operation.controller.signal) : undefined;
+    const isDebugLaunch = action === 'debugLaunch';
+    const toolbarAttach = isDebugLaunch || action === 'debugAttach';
+    const effectiveAction = action === 'runApp' ? 'run' : selectedMode?.action ?? action;
+    if (toolbarAttach || effectiveAction === 'debug') this.log('[阶段] 请求调试配置\n');
+    const selectedConfig = toolbarAttach ? this.selectedDebugConfiguration() : effectiveAction === 'debug' ? selectedMode?.config ?? await this.debugConfiguration(project, operation.controller.signal) : undefined;
     const config = selectedConfig ? omitAuto(selectedConfig) : undefined;
     this.check(operation);
     if (effectiveAction === 'debug' && !config) return 'Debug cancelled';
@@ -711,38 +711,24 @@ export class AndroidBuildController implements vscode.Disposable {
     this.check(operation);
     if (online.trim() !== 'device') throw new Error('Device is not online: ' + serial);
     this.log('[阶段] 设备在线：' + serial + '\n');
-    if (action === 'install' || effectiveAction === 'run') {
+    if (action === 'install' || effectiveAction === 'run' || isDebugLaunch) {
       this.state('Installing selected APK');
       await this.installTarget(operation, project, target, serial);
       if (action === 'install') return 'Install succeeded';
       const packageName = packageFor(project, target);
+      const app = { serial, packageName, cwd: project.root };
       this.log('[阶段] 启动 package：' + packageName + '\n');
-      const result = await this.run(operation, adbPath(), ['-s', serial, 'shell', 'monkey', '-p', packageName, '-c', 'android.intent.category.LAUNCHER', '1'], project.root);
+      await new DebugDevice(serial, project.root).startApplication(packageName, config?.launchActivity, undefined, isDebugLaunch,
+        operation.controller.signal, isDebugLaunch ? () => { this.launched = app; } : undefined);
+      this.launched = app;
       this.check(operation);
-      if (/monkey aborted|no activities found|error:/i.test(result)) throw new Error(result);
-      this.launched = { serial, packageName, cwd: project.root };
-      return 'Running';
+      if (!isDebugLaunch) return 'Running';
     }
 
     const builtIn = config!.type === 'android-debug' || (config!.type === 'android-jvm' && config!.android === true);
-    if (action === 'debugLaunch') {
-      this.state('Building and installing debug APK');
-      await this.installTarget(operation, project, target, serial);
-    }
-    const packageName = config!.packageName ?? (action === 'debugLaunch' ? packageFor(project, target) : builtIn ? applicationIdFor(project, target) : undefined);
-    this.check(operation);
+    const packageName = (isDebugLaunch ? this.launched?.packageName : config!.packageName) ?? (builtIn ? applicationIdFor(project, target) : undefined);
     const debugProjectRoot = builtIn && !config!.androidProjectRoot ? { androidProjectRoot: project.root } : {};
-    let debugConfig: vscode.DebugConfiguration = { ...config!, ...debugProjectRoot, ...(config!.packageName === undefined && packageName ? { packageName } : {}) };
-    if (action === 'debugLaunch') {
-      const device = new DebugDevice(serial, project.root);
-      this.log('[阶段] 启动 package：' + packageName + '；等待进程 PID\n');
-      // 启动后等待 PID 期间取消时，Stop 仍可清理本次明确启动的包。
-      const preparedApp = { serial, packageName: packageName!, cwd: project.root };
-      const pid = await device.launch(preparedApp.packageName, debugConfig.launchActivity, undefined, operation.controller.signal, () => { operation.preparedApp = preparedApp; });
-      this.check(operation);
-      this.log('[阶段] 已获得进程 PID：' + pid + '\n');
-      debugConfig = { ...debugConfig, request: 'attach', pid, processId: pid, packageName, androidLaunchPrepared: true };
-    }
+    const debugConfig: vscode.DebugConfiguration = { ...config!, ...debugProjectRoot, ...(packageName ? { packageName } : {}) };
     const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(project.root));
     this.state('Starting Android debugger');
     let owned: vscode.DebugSession | undefined;
@@ -754,7 +740,7 @@ export class AndroidBuildController implements vscode.Disposable {
         this.debugTermination?.dispose();
         this.debugTermination = undefined;
         if (!this.stopping && this.activeSessionStop) {
-          void this.stop(false).catch(error => console.warn('W: Android toolbar session cleanup failed', error));
+          void this.stop().catch(error => console.warn('W: Android toolbar session cleanup failed', error));
         } else {
           if (!this.stopping) this.activeAction = undefined;
           if (!this.disposed) this.state(this.stopping ? 'Stopping; resources are being released' : 'Stopped');
@@ -766,7 +752,7 @@ export class AndroidBuildController implements vscode.Disposable {
         : '[阶段] 请求启动外部调试宿主；连接状态由外部调试器负责\n');
       const session = await startAndroidDebugging(folder, debugConfig, { serial, ...(packageName ? { packageName } : {}), signal: operation.controller.signal,
         onStartupCleanup: cleanup => { operation.debugCleanup = cleanup; },
-        ...(debugRequest ? { onSessionStop: (stop: NonNullable<Operation['stopDebugSession']>) => { operation.stopDebugSession = stop; } } : {}) });
+        ...(toolbarAttach ? { onSessionStop: (stop: NonNullable<Operation['stopDebugSession']>) => { operation.stopDebugSession = stop; } } : {}) });
       owned = session;
       if (ended.has(session.id)) throw new Error('Android debug session terminated during startup');
       if (operation.controller.signal.aborted) {
@@ -775,7 +761,6 @@ export class AndroidBuildController implements vscode.Disposable {
       }
       this.debugSession = session;
       this.activeSessionStop = operation.stopDebugSession;
-      if (action === 'debugLaunch') this.launched = this.activeSessionStop ? undefined : operation.preparedApp;
       this.debugTermination?.dispose();
       this.debugTermination = termination;
       this.log('[阶段] ' + (builtIn ? 'attached' : '外部调试宿主已启动（连接由外部调试器负责）') + '；session id=' + session.id + '\n');
@@ -850,7 +835,6 @@ export class AndroidBuildController implements vscode.Disposable {
         result = cancelled ? '已取消；资源清理可能仍在进行，以 Stop 结果为准' : '失败';
         if (visible) this.log('[结果] ' + result + '：' + String(error) + '\n');
         if (this.operation === operation) {
-          if (operation.preparedApp && !operation.stopDebugSession) this.launched = operation.preparedApp;
           if (message.action === 'refresh') { this.projects = []; this.cachedProjects = undefined; this.projectId = ''; this.targetId = ''; }
           this.operation = undefined;
           if (!this.stopping && !this.launched && !this.debugSession) this.activeAction = undefined;
@@ -867,10 +851,10 @@ export class AndroidBuildController implements vscode.Disposable {
   }
 
   // 功能：取消前台操作并等待所属资源释放；重执行仅在完整清理成功后启动。
-  // 输入：调试组是否结束应用；重执行请求由 handle 登记，显式 Stop 可撤销；Attach 只断开调试组。
-  // 输出：清理时锁住其他操作；失败保留状态供 Stop 重试；不重执行时发布 Stopped。
+  // 输入：handle 登记的重执行请求，可由显式 Stop 撤销。
+  // 输出：分离工具栏 Attach，只停止面板拥有的应用；失败保留状态供 Stop 重试。
   // 验证：node --test tests/android-build.test.js，覆盖 toolbar repeat、取消、真实 close 和零误杀。
-  private stop(destroy = this.activeAction === 'debugLaunch'): Promise<void> {
+  private stop(): Promise<void> {
     if (this.stopping) return this.stopping;
     const started = performance.now();
     let result = '失败';
@@ -886,7 +870,8 @@ export class AndroidBuildController implements vscode.Disposable {
         await operation.debugCleanup;
       }
       if (this.activeSessionStop) {
-        await this.activeSessionStop(destroy);
+        // 面板拥有它启动的应用；Attach 会话只负责分离，应用由下方统一清理。
+        await this.activeSessionStop(false);
         this.activeSessionStop = undefined;
         this.debugSession = undefined;
       } else if (this.debugSession) {

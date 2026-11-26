@@ -136,7 +136,7 @@ export async function prepareNativeConnection(input: vscode.DebugConfiguration, 
       exitCommands: [...(options.exitCommands ?? []), 'log disable lldb platform'],
     };
     for (const key of ['signal', 'native', 'java', 'android', 'mode', 'target', 'apkPath', 'launchActivity', 'resumeProcess',
-      'androidSourceRoots', 'androidLaunchPrepared',
+      'androidSourceRoots',
       'abi', 'abiSupported', 'sdkRoot', 'ndkRoot', 'hostName', 'port', 'adapterJvmArgs', 'classPaths', 'modulePaths', 'projectName', 'stepFilters']) delete config[key];
     return { config, close };
   } catch (error) {
