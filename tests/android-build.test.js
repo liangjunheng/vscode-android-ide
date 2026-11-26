@@ -71,6 +71,71 @@ function toolingApi() {
 // 执行入口：node --test tests/android-build.test.js；npm test。
 // 预期结果：Stop 立即发布 busy=false/running=false/stopping=true，清理完成后 Stopped 且监听归零；Run 不提前越过 close。
 // 判据：快照、Promise 状态、停止次数和精确对象、监听数及后续命令全部符合断言，不代替真实宿主或设备验证。
+// 功能点：APK 复用按所选变体的产物清单安装。
+// 受影响对象：AndroidBuildController、APK metadata、Run 与 Install。
+// 复现路径：同一模块生成 DebugInk 和 Release APK，标记所选变体输入未变化后安装。
+// 测试范围：跨变体隔离、同目录陈旧文件、所选产物缺失和多输出。
+// 执行入口：node --test --test-name-pattern="APK reuse" tests/android-build.test.js。
+// 预期结果：只直接安装所选变体声明的单一通用 APK，其余情况由原 Gradle 安装任务处理。
+// 判据：检查真实传入替身的安装命令、路径和任务次数。
+test('APK reuse installs the selected variant output despite other APKs', async t => {
+  const f = fixture(t);
+  const outputRoot = path.dirname(path.dirname(f.metadata));
+  const selected = path.join(path.dirname(f.metadata), 'ink.apk');
+  const release = path.join(outputRoot, 'release');
+  fs.mkdirSync(release);
+  fs.writeFileSync(path.join(release, 'release.apk'), 'release');
+  fs.writeFileSync(path.join(path.dirname(selected), 'old.apk'), 'old');
+  fs.writeFileSync(selected, 'ink');
+  fs.writeFileSync(f.metadata, JSON.stringify({ variantName: 'debugInk', applicationId: 'com.example.app', elements: [{ outputFile: 'ink.apk', filters: [] }] }));
+  f.variants = [variant(':app', 'debugInk', true)];
+  f.tasks = ':app:assembleDebugInk\n:app:installDebugInk';
+  f.controller.inputTracker.isCurrent = () => true;
+  await f.action('refresh');
+  await f.action('target', ':app:installDebugInk');
+  await f.action('install', undefined, 'phone');
+  assert.deepEqual(Array.from(f.calls.at(-1).args), ['-s', 'phone', 'install', '-r', selected]);
+  await f.action('runApp', undefined, 'phone');
+  assert.deepEqual(Array.from(f.calls.at(-2).args), ['-s', 'phone', 'install', '-r', selected]);
+  await f.action('stop');
+  const beforeDebug = f.calls.length;
+  await f.action('debugLaunch', undefined, 'phone');
+  assert.ok(f.calls.slice(beforeDebug).some(call => call.args?.[4] === selected));
+  assert.equal(f.calls.slice(beforeDebug).some(call => call.args?.includes(':app:installDebugInk')), false);
+  await f.action('stop');
+  for (const elements of [
+    [{ outputFile: 'missing.apk', filters: [] }],
+    [{ outputFile: 'ink.apk', filters: [{ filterType: 'ABI', value: 'arm64-v8a' }] }],
+    [{ outputFile: 'ink.apk', filters: [] }, { outputFile: 'old.apk', filters: [] }],
+    [{ outputFile: '../release/release.apk', filters: [] }],
+  ]) {
+    fs.writeFileSync(f.metadata, JSON.stringify({ variantName: 'debugInk', applicationId: 'com.example.app', elements }));
+    const before = f.calls.length;
+    await f.action('install', undefined, 'phone');
+    assert.equal(f.calls.slice(before).filter(call => call.args.includes(':app:installDebugInk')).length, 1);
+    assert.equal(f.calls.slice(before).some(call => call.args.includes('install')), false);
+  }
+  const duplicate = path.join(release, 'output-metadata.json');
+  fs.copyFileSync(f.metadata, duplicate);
+  const beforeDuplicate = f.calls.length;
+  await assert.rejects(f.action('install', undefined, 'phone'), /Multiple APK metadata files/);
+  assert.equal(f.calls.length, beforeDuplicate + 1, '只检查设备，不执行安装');
+  fs.rmSync(duplicate);
+  fs.rmSync(f.metadata);
+  await f.action('install', undefined, 'phone');
+  assert.ok(f.calls.at(-1).args.includes(':app:installDebugInk'));
+  const runGradle = f.controller.runGradle.bind(f.controller);
+  f.controller.runGradle = async (...args) => {
+    const result = await runGradle(...args);
+    assert.ok(args[2].includes(':app:installDebugInk'));
+    fs.writeFileSync(f.metadata, JSON.stringify({ variantName: 'debugInk', applicationId: 'com.new.ink', elements: [{ outputFile: 'ink.apk', filters: [] }] }));
+    return result;
+  };
+  await f.action('debugLaunch', undefined, 'phone');
+  assert.equal(f.debugCalls.at(-1)[1].packageName, 'com.new.ink');
+  await f.controller.dispose();
+});
+
 // 功能：创建临时工程、独立模型/选择存储及真实 EventEmitter 子进程替身，复用真实启动取消模块。
 // 输入：Node 测试上下文及模拟平台；测试结束自动清理临时目录。
 // 输出：可共享存储重建控制器的夹具，支持选择/连接/PID 门闩、单调时间和完整输出调用记录；JDK 使用真实分类器及错误类型，避免缺依赖遮蔽原错误。
@@ -188,7 +253,7 @@ function fixture(t, platform = 'linux') {
     // 输入：生产模块导入、夹具单调时间和 PID 门闩。
     // 输出：可控时钟及启动结果，其他依赖保持原精确注入，不吞真实错误。
     // 验证：operation output、JDK 原始故障及取消回归。
-    require: id => id === 'node:perf_hooks' ? { performance: { now: () => f.now } } : id === './adb-server/adb-server' ? { ensureAdbServer: async () => 15037 } : id === './gradleJavaHome' ? gradleHome : id === 'vscode' ? vscode : id === 'child_process' ? cp : (id === './sdk' || id === '../sdk') ? { adbPath: () => 'sdk adb', sdkRoot: projectRoot => { f.sdkRoots.push(projectRoot); if (f.sdkError) throw f.sdkError; return f.sdks.has(projectRoot) ? f.sdks.get(projectRoot) : f.sdk; } } : (id === './android-debugger' || id === '../android-debugger') ? { getAndroidDebugConfigurations: () => [], selectAndroidDebugConfiguration: () => undefined, startAndroidDebugging: async () => undefined } : (id === './android-debugger/device' || id === '../android-debugger/device') ? { DebugDevice: class { constructor(serial, projectRoot) { this.serial = serial; this.projectRoot = projectRoot; }
+    require: id => id === 'node:perf_hooks' ? { performance: { now: () => f.now } } : id === './adb-server/adb-server' ? { ensureAdbServer: async () => 15037 } : id === './gradleJavaHome' ? gradleHome : id === 'vscode' ? vscode : id === 'child_process' ? cp : (id === './sdk' || id === '../sdk') ? { adbPath: () => 'sdk adb', sdkRoot: projectRoot => { f.sdkRoots.push(projectRoot); if (f.sdkError) throw f.sdkError; return f.sdks.has(projectRoot) ? f.sdks.get(projectRoot) : f.sdk; } } : (id === './android-debugger/device' || id === '../android-debugger/device') ? { DebugDevice: class { constructor(serial, projectRoot) { this.serial = serial; this.projectRoot = projectRoot; }
       // 功能：在安装后挂起真实启动阶段的测试边界。
       // 输入：夹具 PID 门闩，默认立即获得 PID。
       // 输出：记录启动调用并在门闩结算后返回 PID。
@@ -591,6 +656,11 @@ test('android-build independent task targets preserve sign2install path for inst
   await f.action('target', ':app:installDebug'); await f.action('build');
   assert.equal(f.calls.at(-1).args[0], ':app:assembleDebug');
   await f.action('target', signed);
+  const tracked = [];
+  f.controller.inputTracker.isCurrent = () => true;
+  f.controller.inputTracker.runBuild = (root, key, run) => { tracked.push(key); return run(); };
+  fs.writeFileSync(path.join(path.dirname(f.metadata), 'app.apk'), 'debug');
+  fs.writeFileSync(f.metadata, JSON.stringify({ variantName: 'debug', applicationId: 'com.example.app', elements: [{ outputFile: 'app.apk', filters: [] }] }));
   assert.equal(f.last().targetVariant, 'debug');
   assert.equal(f.last().targetBuildable, true); assert.equal(f.last().targetInstallable, true); assert.equal(f.last().targetDebuggable, true);
   const before = f.calls.length;
@@ -600,6 +670,7 @@ test('android-build independent task targets preserve sign2install path for inst
   await f.action('run', undefined, 'phone'); assert.equal(f.calls.at(-2).args[0], signed); await f.action('stop');
   await f.action('debugLaunch', undefined, 'phone');
   assert.equal(f.calls.filter(call => call.args?.[0] === signed).length, 4);
+  assert.deepEqual(tracked, ['app:debug'], '只有显式 assemble 登记标准 APK；自定义安装不登记');
   assert.equal(f.calls.slice(before).some(call => call.args?.includes(':app:installDebug')), false);
   await f.action('stop');
   const debugProject = await f.controller.resolveCurrentDebugProject('com.example.app', f.root, new AbortController().signal);

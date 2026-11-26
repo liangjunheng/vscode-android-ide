@@ -22,7 +22,7 @@ function activeToolbarAction(action?: string): ActiveAction | undefined {
   if (action === 'run' || action === 'runApp' || action === 'debugLaunch' || action === 'debugAttach') return action;
   return undefined;
 }
-interface ApkMetadata { applicationId: string; elements?: unknown; }
+interface ApkMetadata { applicationId: string; elements?: unknown; metadataPath: string; }
 interface Target { id: string; label: string; module: string; variant: string; task: string; action: VariantTask['action']; kind?: AndroidVariant['kind']; buildable: boolean; debuggable: boolean; installable: boolean; assemble: string; install: string; }
 interface RunMode { id: string; label: string; action: 'run' | 'debug'; config?: vscode.DebugConfiguration; }
 interface LaunchedApp { serial: string; packageName: string; cwd: string; }
@@ -159,25 +159,30 @@ function apkMetadataFor(project: Project, target: Target): ApkMetadata | undefin
       return entry.isDirectory() ? visit(file) : entry.name === 'output-metadata.json' ? [file] : [];
     });
   };
+  let matched: ApkMetadata | undefined;
   for (const file of visit(base)) {
     const meta = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (String(meta.variantName || meta.variant || '').toLowerCase() !== target.variant.toLowerCase()) continue;
     if (!/^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$/.test(meta.applicationId || '')) throw new Error('Invalid applicationId in ' + file);
-    return meta;
+    if (matched) throw new Error('Multiple APK metadata files for ' + target.label + ': ' + matched.metadataPath + ', ' + file);
+    matched = { ...meta, metadataPath: file };
   }
-  return undefined;
+  return matched;
 }
 
 // 保留其他调用方的只读包名契约；android-build.test.js验证多根/模块/变体选择与坏metadata传播。
 function applicationIdFor(project: Project, target: Target): string | undefined { return apkMetadataFor(project, target)?.applicationId; }
 
-/** 功能：递归收集目标模块 APK 输出。输入：APK 输出根目录。输出：所有 APK 文件路径；目录缺失返回空数组。验证：android-build.test.js 的 Variant 子目录和多输出场景。 */
-function collectApks(root: string): string[] {
-  if (!fs.existsSync(root)) return [];
-  return fs.readdirSync(root, { withFileTypes: true }).flatMap(entry => {
-    const file = path.join(root, entry.name);
-    return entry.isDirectory() ? collectApks(file) : entry.isFile() && entry.name.endsWith('.apk') ? [file] : [];
-  });
+// 功能：判定所选变体是否有可直接安装的单一通用 APK。
+// 输入：所选变体的 AGP 清单及其位置；输出：清单同目录内已存在的 APK，或明确不可复用。
+// 验证：node --test --test-name-pattern="APK reuse" tests/android-build.test.js。
+function reusableApk(metadata?: ApkMetadata): string | undefined {
+  const elements = metadata?.elements;
+  if (!metadata || !Array.isArray(elements) || elements.length !== 1) return undefined;
+  const { outputFile, filters } = elements[0] ?? {};
+  if (typeof outputFile !== 'string' || !/^[^/\\:]+\.apk$/.test(outputFile) || !Array.isArray(filters) || filters.length !== 0) return undefined;
+  const file = path.join(path.dirname(metadata.metadataPath), outputFile);
+  return fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() ? file : undefined;
 }
 
 // 仅从完整ABI split输出集合读取构建约束；universal/缺失保持未知，不用单个split误判整个应用。
@@ -647,6 +652,27 @@ export class AndroidBuildController implements vscode.Disposable {
     } finally { this.flushGradleRefresh(); }
   }
 
+  // 功能：按明确的任务和产物条件选择安装通道，不在安装失败后重试另一通道。
+  // 输入：已验证在线设备、项目和可安装目标；只有标准 AGP 安装任务可用单一通用 APK 直接安装。
+  // 输出：完成一次 ADB 或原 Gradle 任务安装，保留自定义安装任务语义。
+  // 验证：node --test --test-name-pattern="APK reuse|sign2install|operation output" tests/android-build.test.js。
+  private async installTarget(operation: Operation, project: Project, target: Target, serial: string): Promise<void> {
+    const variantKey = target.module + ':' + target.variant;
+    const standard = target.kind === 'application' && target.variant && target.install === (target.module ? ':' + target.module : '') + ':install' + target.variant[0].toUpperCase() + target.variant.slice(1);
+    const file = standard && this.inputTracker.isCurrent(project.root, variantKey) ? reusableApk(apkMetadataFor(project, target)) : undefined;
+    if (file) {
+      this.log('[阶段] 复用所选变体 APK：' + file + '\n');
+      await this.run(operation, adbPath(), ['-s', serial, 'install', '-r', file], project.root);
+    } else {
+      this.log('[阶段] 执行 install（含所需构建）：' + target.install + '\n');
+      const install = () => this.runGradle(operation, project.wrapper, [target.install, '--console=plain'], project.root, serial);
+      if (standard) await this.inputTracker.runBuild(project.root, variantKey, install);
+      else await install();
+    }
+    this.check(operation);
+    this.log('[阶段] install 完成\n');
+  }
+
   // 功能：独占保存显式选择或执行构建、安装、Run 和调试；Debug Launch 显式安装，Attach 不隐式构建。
   // 输入：受控操作、动作、设备、显式选择值及 AGP 真实能力，需要安装的动作必须有真实 install 任务。
   // 输出：在真实异步边界记录任务、设备、启动及连接阶段；执行精确任务并返回状态，不将宿主启动事件当连接成功。
@@ -687,21 +713,7 @@ export class AndroidBuildController implements vscode.Disposable {
     this.log('[阶段] 设备在线：' + serial + '\n');
     if (action === 'install' || effectiveAction === 'run') {
       this.state('Installing selected APK');
-      this.log('[阶段] 执行 install（含所需构建）：' + target.install + '\n');
-      const variantKey = target.module + ':' + target.variant;
-      if (target.kind !== 'application' || !target.variant || !this.inputTracker.isCurrent(project.root, variantKey)) {
-        await this.inputTracker.runBuild(project.root, variantKey, () => this.runGradle(operation, project.wrapper, [target.install, '--console=plain'], project.root, serial));
-        this.check(operation);
-      } else {
-        const metadata = apkMetadataFor(project, target);
-        if (!metadata) throw new Error('No APK metadata for ' + target.label);
-        const apk = path.join(project.root, ...target.module.split(':'), 'build', 'outputs', 'apk');
-        const files = collectApks(apk);
-        if (files.length !== 1) throw new Error('Cannot reuse APK without a unique APK output for ' + target.label);
-        await this.run(operation, adbPath(), ['-s', serial, 'install', '-r', files[0]], project.root);
-        this.check(operation);
-      }
-      this.log('[阶段] install 完成\n');
+      await this.installTarget(operation, project, target, serial);
       if (action === 'install') return 'Install succeeded';
       const packageName = packageFor(project, target);
       this.log('[阶段] 启动 package：' + packageName + '\n');
@@ -713,30 +725,15 @@ export class AndroidBuildController implements vscode.Disposable {
     }
 
     const builtIn = config!.type === 'android-debug' || (config!.type === 'android-jvm' && config!.android === true);
-    const metadata = builtIn && !config!.packageName ? apkMetadataFor(project, target) : undefined;
-    const packageName = config!.packageName ?? metadata?.applicationId;
+    if (action === 'debugLaunch') {
+      this.state('Building and installing debug APK');
+      await this.installTarget(operation, project, target, serial);
+    }
+    const packageName = config!.packageName ?? (action === 'debugLaunch' ? packageFor(project, target) : builtIn ? applicationIdFor(project, target) : undefined);
     this.check(operation);
     const debugProjectRoot = builtIn && !config!.androidProjectRoot ? { androidProjectRoot: project.root } : {};
     let debugConfig: vscode.DebugConfiguration = { ...config!, ...debugProjectRoot, ...(config!.packageName === undefined && packageName ? { packageName } : {}) };
     if (action === 'debugLaunch') {
-      this.state('Building and installing debug APK');
-      this.log('[阶段] 执行 install（含所需构建）：' + target.install + '\n');
-      const variantKey = target.module + ':' + target.variant;
-      let apkPath: string | undefined;
-      if (target.kind === 'application' && target.variant && this.inputTracker.isCurrent(project.root, variantKey)) {
-        const metadata = apkMetadataFor(project, target);
-        const apkDir = path.join(project.root, ...target.module.split(':'), 'build', 'outputs', 'apk');
-        const files = collectApks(apkDir);
-        if (metadata && files.length === 1) apkPath = files[0];
-      }
-      if (apkPath) {
-        await this.run(operation, adbPath(), ['-s', serial, 'install', '-r', apkPath], project.root);
-      } else {
-        await this.inputTracker.runBuild(project.root, variantKey, () => this.runGradle(operation, project.wrapper, [target.install, '--console=plain'], project.root, serial));
-        this.check(operation);
-      }
-      this.check(operation);
-      this.log('[阶段] install 完成\n');
       const device = new DebugDevice(serial, project.root);
       this.log('[阶段] 启动 package：' + packageName + '；等待进程 PID\n');
       // 启动后等待 PID 期间取消时，Stop 仍可清理本次明确启动的包。

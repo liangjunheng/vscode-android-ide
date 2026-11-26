@@ -157,8 +157,8 @@ export class DebugDevice {
     });
   }
 
-  // 功能：强停安装并调试启动唯一主进程；输入包名、Activity、APK和取消信号；输出PID；验证：模拟设备启动和错误用例。
-  async launch(packageName: string, activity: string | undefined, apkPath: string | undefined, signal: AbortSignal): Promise<number> {
+  // 功能：强停安装并调试启动唯一主进程；输入包名、Activity、APK、信号及可选的启动归属回调；输出 PID；验证：tests/android-device.test.js、tests/android-build.test.js。
+  async launch(packageName: string, activity: string | undefined, apkPath: string | undefined, signal: AbortSignal, onStarting?: () => void): Promise<number> {
     checkPackage(packageName);
     let target = activity === undefined ? undefined : component(packageName, activity);
     if (apkPath !== undefined && (!apkPath || apkPath.startsWith('-') || apkPath.includes('\0'))) { throw new Error('非法APK路径'); }
@@ -179,6 +179,8 @@ export class DebugDevice {
     try {
       let snapshot = await tracker.next();
       // 启动成功是消费PID的门；首帧确认订阅已建立，期间事件均保留。
+      signal.throwIfAborted();
+      onStarting?.();
       await this.shell('am start -D -n ' + target, signal);
       while (true) {
         signal.throwIfAborted();
