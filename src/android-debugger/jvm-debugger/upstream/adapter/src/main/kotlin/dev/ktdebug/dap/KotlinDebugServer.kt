@@ -240,8 +240,8 @@ class KotlinDebugServer : IDebugProtocolServer {
     /**
      * 功能：登记唯一连接操作，在区外执行阻塞连接，再原子交给活动会话。
      * 输入：launch/attach 配置；输出成功响应与 initialized，取消或失败不发布候选会话。
-     * 源码扫描使用同一操作的取消检查；异常响应在生命周期锁内认领，先完成的真实失败不会被取消覆盖。
-     * 验证：JVM 源码锁用例核对授权逆变换；本次不执行测试、构建或设备验证。
+     * Attach 先建立正式 JDWP 连接再索引；普通 JVM Launch 仍在索引后启动。索引使用同一操作的取消检查，完成前不发布会话。
+     * 验证：tests/jvm-build.test.js 核对连接顺序和上游逆变换；npm run test:jvm 验证 JVM 会话回归。
      */
     private fun connect(request: String, args: Map<String, Any>): CompletableFuture<Void> {
         val pending = Lifecycle.Connecting(VmConnector.Operation(), CompletableFuture())
@@ -258,10 +258,13 @@ class KotlinDebugServer : IDebugProtocolServer {
                     (args["logLevel"] as? String)?.let { Log.level = Log.Level.valueOf(it.uppercase()) }
                     val config = SessionConfig.from(request, args)
                     val roots = (listOfNotNull(config.projectRoot) + config.sourcePaths).distinct()
+                    val attached = if (config.isAttach) {
+                        VmConnector.attach(config.hostName, config.port, config.timeoutMs, pending.operation)
+                    } else null
                     val sources = SourceIndex(roots).build(pending.operation::checkOpen)
                     pending.operation.checkOpen()
                     val launched = if (config.isAttach) null else VmConnector.launch(config, pending.operation) { text, cat -> output(text, cat) }
-                    val vm = launched?.vm ?: VmConnector.attach(config.hostName, config.port, config.timeoutMs, pending.operation)
+                    val vm = attached ?: checkNotNull(launched).vm
                     val ready = DebugSession(vm, config, sources, Events(), launched?.process, pending.operation)
                     candidate = ready
                     // 先构造诊断，所有 JDI 查询均在发布锁外；VM 此时仍归连接操作所有。

@@ -81,10 +81,10 @@
     {
       "path": "adapter/src/main/kotlin/dev/ktdebug/dap/KotlinDebugServer.kt",
       "sourcePath": "adapter/src/main/kotlin/dev/ktdebug/dap/KotlinDebugServer.kt",
-      "bytes": 31705,
-      "sha256": "a4b47c33043000c4ee1fa37edeca96655f23d211b6e015ae8e60cb74912c7502",
+      "bytes": 31875,
+      "sha256": "cd6094613df94a18d87614ad95eca8df16483137a4e34ddfbc6f8c321a0c62dd",
       "upstreamSha256": "8596bdd6da28779112ed2108f161f47ca732f9bd281309a808dc2093b67cf1aa",
-      "adaptation": "单会话Lifecycle原子交接；源码扫描可取消；用户停止Connecting返回真实RequestCancelled；失败响应先认领且不转成功；自然断开唯一terminated并停止执行器"
+      "adaptation": "单会话Lifecycle原子交接；Attach 先完成正式握手再执行可取消的源码扫描，普通 JVM Launch 仍先扫描；用户停止Connecting返回真实RequestCancelled；失败响应先认领且不转成功；自然断开唯一terminated并停止执行器"
     },
     {
       "path": "adapter/src/main/kotlin/dev/ktdebug/eval/Evaluator.kt",
