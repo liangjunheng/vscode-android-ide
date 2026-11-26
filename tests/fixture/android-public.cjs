@@ -99,7 +99,10 @@ function fixture(options = {}) {
       async stopDebugging(session) { f.stops.push(session); if (options.stop) return options.stop(session, f); ended.fire(session); },
     },
   };
-  f.index = source('src/android-debugger/index.ts', { vscode, './autoConfig': auto, './startup': f.startup });
+  // 功能：注入只读测试所需的 ADB 服务边界；输入无；输出不启动真实服务的确认结果。
+  f.index = source('src/android-debugger/index.ts', { vscode, './autoConfig': auto, './startup': f.startup,
+    '../adb-server/adb-server': { ensureAdbServer: async () => 5037 },
+  });
   class DebugDevice {
     // 功能：保存设备边界身份；输入串号与根；输出可观测实例。
     constructor(serial, projectRoot) { this.serial = serial; this.projectRoot = projectRoot; f.calls.push(['device', serial, projectRoot]); }

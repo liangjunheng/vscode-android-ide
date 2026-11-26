@@ -17,7 +17,8 @@ function test(name, body) { return nodeTest(name, { timeout: 5000 }, t => bounde
 // 功能：资源独立归属；输入两个运行；输出各自关闭一次且不停止Attach目标。
 test('独立运行各持有一次转发且重复dispose不重复释放', async () => {
   const f = fixture();
-  await f.resolve({ name: '甲' }); await f.resolve({ name: '乙' });
+  f.rows.push({ pid: 43, packageName: 'com.example.app' });
+  await f.resolve({ name: '甲' }); await f.resolve({ name: '乙', pid: 43 });
   await f.owner.dispose(); await f.owner.dispose();
   assert.equal(f.calls.filter(row => row[0] === 'forward-close').length, 2);
   assert.equal(f.calls.some(row => ['stop', 'clear'].includes(row[0])), false);

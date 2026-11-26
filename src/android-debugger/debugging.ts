@@ -85,8 +85,8 @@ class DebugRun {
     } catch (error) { console.warn('W: Native 未启用原因输出失败', error); }
   }
 
-  /** 功能：绑定目标和退出所有者；输入配置、设备、上下文及输出通道；输出会话监听；验证：node --test tests/android-debugging.test.js。 */
-  constructor(readonly config: vscode.DebugConfiguration, readonly mode: Mode, readonly device: DebugDevice, readonly folder: vscode.WorkspaceFolder | undefined, private readonly release: () => void, private readonly attachOutput: vscode.LogOutputChannel, private readonly outputId: number, private readonly outputStarted: number) {
+  /** 功能：绑定目标检查和退出所有者；输入配置、设备、JDWP 占用检查、释放回调及输出通道；输出会话监听；验证：node --test tests/android-debugging.test.js。 */
+  constructor(readonly config: vscode.DebugConfiguration, readonly mode: Mode, readonly device: DebugDevice, readonly folder: vscode.WorkspaceFolder | undefined, private readonly checkJdwpTarget: (pid: number) => void, private readonly release: () => void, private readonly attachOutput: vscode.LogOutputChannel, private readonly outputId: number, private readonly outputStarted: number) {
     void this.connected.catch(() => undefined);
     const source = debugStartupSignal(config);
     const abort = () => { this.output('Android', '========== 已取消，正在清理 =========='); this.controller.abort(source?.reason); void this.close(this.launched).catch(error => this.report(error)); };
@@ -110,21 +110,25 @@ class DebugRun {
   /**
    * 功能：确认唯一进程；Dual 并行发现 Native 符号与交付 JVM 根配置，不等待 Native 部署。
    * 输入：已解析的设备、包名和 Launch/Attach 配置；输出主引擎配置，准备错误保持原始原因。
+   * 在写入已确认的 PID 前检查 JDWP 所有权；验证：tests/android-debugging.test.js 的同PID防重场景。
    */
   private async prepareTarget(): Promise<vscode.DebugConfiguration> {
     const signal = this.controller.signal;
     signal.throwIfAborted();
+    let pid: number;
     if (this.config.request === 'launch') {
       this.launched = true;
-      this.pid = await this.device.launch(this.config.packageName, this.config.launchActivity, this.config.apkPath, signal);
+      pid = await this.device.launch(this.config.packageName, this.config.launchActivity, this.config.apkPath, signal);
     } else {
       const rows = await this.device.clients(signal);
       const raw = this.config.pid ?? this.config.processId;
       const matching = rows.filter(row => raw !== undefined ? row.pid === Number(raw) && row.packageName === this.config.packageName : row.packageName === this.config.packageName);
       if (matching.length !== 1) throw new Error('Attach requires one existing process for ' + this.config.packageName);
-      this.pid = matching[0].pid;
+      pid = matching[0].pid;
     }
     signal.throwIfAborted();
+    if (this.usesJdwp) this.checkJdwpTarget(pid);
+    this.pid = pid;
     this.output('Android', `配置：${this.config.name}；目标进程已确认：${this.config.packageName}，PID=${this.pid}，设备=${this.device.serial}，模式=${this.mode}`);
     if (this.mode !== 'native') {
       if (this.mode === 'dual') {
@@ -195,7 +199,15 @@ class DebugRun {
         if (message.type === 'event' && ['stopped', 'continued'].includes(message.event)) this.output(engine, `事件 ${message.event}${message.body?.reason ? `：${message.body.reason}` : ''}${message.body?.description ? `；${message.body.description}` : ''}${message.body?.threadId !== undefined ? `；线程=${message.body.threadId}` : ''}`);
         if (message.type === 'response' && ['initialize', 'attach', 'launch', 'configurationDone'].includes(message.command)) this.output(engine, `${message.command}：${message.success ? '成功' : '========== 失败 =========='}${message.message ? `；${message.message}` : ''}`);
         if (message.type === 'response') {
-          if (['initialize', 'attach', 'launch', 'configurationDone'].includes(message.command) && message.success === false) { this.fail(new Error(message.message ?? engine + ' connection failed')); return; }
+          if (['initialize', 'attach', 'launch', 'configurationDone'].includes(message.command) && message.success === false) {
+            const reason = message.message ?? engine + ' connection failed';
+            const eof = engine === 'JVM' && message.command === 'attach' && typeof reason === 'string' && /handshake failed - connection prematurally closed/.test(reason);
+            const target = session.configuration;
+            this.fail(new Error(eof
+              ? `${reason}；设备=${this.device.serial}，包=${this.config.packageName}，PID=${this.pid}，地址=${target.hostName}:${target.port}。目标未返回完整 JDWP 握手；可能已有其他 JDWP 连接，但仅凭 EOF 无法确认。`
+              : reason));
+            return;
+          }
           const attached = ['attach', 'launch'].includes(message.command) && message.success === true;
           const configured = message.success === true && (message.command === 'configurationDone' || message.command === 'initialize' && message.body?.supportsConfigurationDoneRequest === false);
           if (child) { this.childAttached ||= attached; this.childConfigured ||= configured; }
@@ -284,6 +296,8 @@ class DebugRun {
 
   /** 功能：判断配置是否为本次真实引擎；输入宿主配置；输出主连接或Dual子连接匹配。 */
   matches(config: vscode.DebugConfiguration): boolean { return config.serial === this.device.serial && config.name === this.config.name; }
+  /** 功能：判断本轮是否使用 JDWP；输入本轮模式及恢复设置；输出是否需要独占目标连接；验证：tests/android-debugging.test.js。 */
+  get usesJdwp(): boolean { return this.mode !== 'native' || (this.config.resumeProcess ?? this.config.request === 'launch'); }
   /** 功能：识别本轮准备完成的 Native 子配置；输入宿主配置；输出按类型、PID、设备和 server socket 的精确归属，不重复准备；验证：tests/android-mixed-adapter.test.js。 */
   matchesChild(config: vscode.DebugConfiguration): boolean { return !!this.childConfig && config.type === 'lldb' && config.name === this.childConfig.name && config.serial === this.device.serial && config.androidLldbServerSocket === this.childConfig.androidLldbServerSocket && Number(config.pid) === this.pid; }
 
@@ -313,6 +327,7 @@ class DebugRun {
       if (this.destroy || (this.launched && !this.ready)) {
         try { await this.device.stop(this.config.packageName); } catch (error) { errors.push(error); }
       }
+      // 只有会话停止、资源清理和应用策略都结算后才释放目标占用；清理错误仍由调用方可见。
       this.controller.abort(this.failure ?? new Error('Android debugging ended'));
       this.output('Android', errors.length ? `========== 清理失败 ========== ${errors.map(details).join('; ')}` : '========== 会话已结束，资源回收完成 ==========');
       for (const subscription of this.subscriptions.splice(0)) subscription.dispose();
@@ -340,7 +355,12 @@ class DebugRun {
         if (!this.ended.has(session.id)) {
           if (!this.disconnecting.has(session.id)) {
             this.disconnecting.add(session.id);
-            await vscode.debug.stopDebugging(session);
+            try { await vscode.debug.stopDebugging(session); }
+            catch (error) {
+              this.report(error);
+              await exited;
+              throw error;
+            }
           }
           await exited;
         }
@@ -383,7 +403,8 @@ export function registerAndroidDebugging(context: vscode.ExtensionContext, selec
       return config;
     },
     async resolveDebugConfigurationWithSubstitutedVariables(folder, input, token) {
-      if ([...runs].some(run => run.matches(input) && run.engineConfig?.type === input.type && run.engineConfig?.port === input.port)) return input;
+      // 只放行本轮返回的引擎配置本身；同名或同端口的独立请求仍须经过目标检查。
+      if ([...runs].some(run => run.engineConfig === input && !run.root && !run.controller.signal.aborted)) return input;
       if (!vscode.workspace.isTrusted) throw new Error('Workspace is not trusted');
       const config = omitAuto(input);
       const outputId = ++nextOutputId, outputStarted = Date.now();
@@ -455,7 +476,19 @@ export function registerAndroidDebugging(context: vscode.ExtensionContext, selec
         if (typeof config.packageName !== 'string' || !/^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$/.test(config.packageName)) throw new Error('A valid Android packageName is required');
         if (config.apkPath && !fs.statSync(config.apkPath).isFile()) throw new Error('APK is not a file');
         if ([...runs].some(value => value.matches(config))) throw new Error('This Android debug configuration is already running');
-        run = new DebugRun(config, mode, device, folder, () => runs.delete(run!), attachOutput, outputId, outputStarted);
+        const usesJdwp = mode !== 'native' || (config.resumeProcess ?? config.request === 'launch');
+        if ([...runs].some(value => value.device.serial === serial && value.config.packageName === config.packageName
+          && (value.usesJdwp || usesJdwp)
+          && (config.request === 'launch' || (value.config.request === 'launch' && value.pid === undefined)))) {
+          throw new Error(`本扩展已有同包调试请求，拒绝并行启动或附加：设备=${serial}，包=${config.packageName}`);
+        }
+        // 目标检查与 PID 写入之间没有异步边界，原会话直到清理结束仍在 runs 中。
+        const checkJdwpTarget = (pid: number): void => {
+          if ([...runs].some(value => value !== run && value.device.serial === serial && value.pid === pid && value.usesJdwp)) {
+            throw new Error(`本扩展已在调试该进程（包含连接准备或清理）：设备=${serial}，包=${config.packageName}，PID=${pid}`);
+          }
+        };
+        run = new DebugRun(config, mode, device, folder, checkJdwpTarget, () => runs.delete(run!), attachOutput, outputId, outputStarted);
         runs.add(run);
         reportDebugConnection(config, run.connected, destroy => run!.close(destroy));
         const cancel = () => run!.controller.abort(scope.signal.reason);

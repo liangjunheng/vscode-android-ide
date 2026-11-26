@@ -2,7 +2,7 @@
  * 功能点：Dual 的 JVM 根会话与直接 Native 子会话交接。
  * 受影响对象：registerAndroidDebugging、JVM/LLDB 只读 tracker、NativeConnection、宿主父子会话。
  * 复现路径：真实 provider 并行准备 Native 并返回 JVM；以门闩控制外部准备并发送 attach/configurationDone 观测。
- * 测试范围：双响应乱序、并行准备、准备失败延后整组失败、无库警告、暂停、stopOnEntry、子配置重入及启动失败。
+ * 测试范围：双响应乱序、并行准备、准备失败延后整组失败、无库警告、暂停、stopOnEntry、子会话直交宿主及启动失败。
  * 执行入口：node --test tests/android-mixed-adapter.test.js；所有等待有有限上限，不连接设备。
  * 预期结果：仅 JVM 附加和配置完成后交接一个精确所属 Native；暂停不失败且不自动 continue。
  * 判据：宿主精确对象、配置、错误原文、警告时机及资源清理全部符合断言；不伪造真实引擎响应。
@@ -32,9 +32,7 @@ for (const order of [['attach', 'configurationDone'], ['configurationDone', 'att
   assert.equal(child.config.pid, 42); assert.equal(child.config.serial, 'phone');
   assert.equal(child.config.name, config.name + ' · Native');
   assert.equal(child.config.androidLldbServerSocket, 'fixture-socket');
-  const before = f.calls.length;
-  assert.equal(await f.providers.get('lldb').resolveDebugConfigurationWithSubstitutedVariables(f.folder, child.config), child.config);
-  assert.equal(f.calls.length, before);
+  assert.equal(f.providers.has('lldb'), false, 'Native 子配置直接交给 CodeLLDB，扩展仅注册 tracker');
   tracker.onDidSendMessage(response('attach')); await turn(); assert.equal(f.starts.length, 1);
 });
 

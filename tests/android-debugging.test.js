@@ -203,6 +203,102 @@ function ready(tracker, continued = false) {
 /** 功能：声明隔离场景；输入中文名称与步骤；输出带超时诊断的独立真实业务测试。 */
 function scenario(name, body) { test(name, { timeout: 5000 }, async t => bounded(Promise.resolve().then(() => body(fixture(t), t)), name, 4000)); }
 
+/**
+ * 功能点：不同配置名附加同一设备和 PID 时只建立一条 JDWP 连接。
+ * 受影响对象：Android provider、DebugRun 目标占用和自有转发清理。
+ * 复现路径：以 Node>=22 加载生产协调器，首次附加暂停在转发分配中，以不同配置名再次附加；退出首个会话并等待清理后重附加。
+ * 测试范围：准备中、活动、清理中与清理后的目标占用；并行 Launch 无设备副作用、宿主拒绝停止不提前释放、外部端口配置不可冒充重入。
+ * 执行入口：node --test --test-name-pattern='同PID防重' tests/android-debugging.test.js。
+ * 预期结果：重复请求报本扩展占用，释放后重新分配转发。
+ * 判据：重复请求不产生转发，不关闭首个会话；清理后成功附加。
+ */
+scenario('同PID防重：不同配置名不得二次连接，清理完成后可重附加', async h => {
+  const input = config('java', 'attach');
+  const other = { ...input, name: '另一个 JVM 配置' };
+  const pending = deferred(), closing = deferred();
+  let cleanupStarted = false;
+  h.hooks.forward = () => pending.promise;
+  const first = h.resolve(input);
+  await flush();
+  assert.equal(h.count('forward'), 1);
+  try { await assert.rejects(h.resolve(other), /本扩展已在调试该进程/); }
+  finally { pending.resolve({ port: 45001, close() { cleanupStarted = true; return closing.promise; } }); }
+  const active = h.session(await first);
+  try {
+    assert.equal(h.count('forward'), 1);
+    ready(active.tracker);
+    await assert.rejects(h.resolve(other), /本扩展已在调试该进程/);
+    h.end(active.session);
+    await flush();
+    assert.equal(cleanupStarted, true);
+    await assert.rejects(h.resolve(other), /本扩展已在调试该进程/);
+  } finally { closing.resolve(); }
+  await flush();
+  h.hooks.forward = undefined;
+  await h.resolve(other);
+  assert.equal(h.count('forward'), 2);
+});
+
+scenario('同PID防重：并行 Launch 不得停止已有附加目标', async h => {
+  const active = h.session(await h.resolve(config('java', 'attach')));
+  ready(active.tracker);
+  await assert.rejects(h.resolve(config('dual', 'launch')), /拒绝并行启动或附加/);
+  assert.equal(h.count('launch'), 0);
+  assert.equal(h.count('session.stop'), 0);
+  assert.equal(h.count('app.stop'), 0);
+});
+
+scenario('同PID防重：宿主拒绝停止时等待真实退出再释放转发', async h => {
+  const input = config('java', 'attach');
+  const active = h.session(await h.resolve(input));
+  ready(active.tracker);
+  h.hooks.sessionStop = async () => { throw new Error('宿主停止失败'); };
+  const closed = assert.rejects(h.owner.dispose(), /Android debugger shutdown failed/);
+  try {
+    await flush();
+    assert.equal(h.count('session.stop'), 1);
+    await assert.rejects(h.resolve({ ...input, name: '另一个调试请求' }), /本扩展已在调试该进程/);
+    assert.equal(h.count('java.forward.close'), 0);
+  } finally { h.end(active.session); await closed; }
+  await h.resolve({ ...input, name: '退出后附加' });
+  assert.equal(h.count('forward'), 2);
+});
+
+scenario('同PID防重：独立外部端口配置不能复用当前引擎配置', async h => {
+  const input = { ...config('java', 'attach'), type: 'android-jvm', android: true, port: 47001, preLaunchTask: '自有转发' };
+  const engine = await h.resolve(input);
+  assert.equal(await h.resolve(engine), engine);
+  await assert.rejects(h.resolve({ ...input }), /already running/);
+  await assert.rejects(h.resolve({ ...input, name: '另一个外部端口配置' }), /本扩展已在调试该进程/);
+  assert.equal(h.count('forward'), 0);
+});
+
+/**
+ * 功能点：JDWP EOF 提示标明目标而不误判外部占用。
+ * 受影响对象：DebugRun 的 DAP tracker、错误提示和失败清理。
+ * 复现路径：以 Node>=22 解析 Java Attach；向真实 tracker 交付失败响应，分别使用握手 EOF 和其他错误。
+ * 测试范围：错误原文、目标身份、不重试及精确清理。
+ * 执行入口：node --test --test-name-pattern='EOF诊断' tests/android-debugging.test.js。
+ * 预期结果：仅 EOF 增补原因边界，其他错误原样显示。
+ * 判据：不把 EOF 写成已占用；每轮只分配和清理一次转发。
+ */
+for (const eof of [true, false]) scenario(`EOF诊断：${eof ? '握手 EOF' : '其他错误'}`, async h => {
+  const engine = await h.resolve(config('java', 'attach'));
+  const active = h.session(engine);
+  const reason = eof ? 'JDWP handshake failed at 127.0.0.1 (java.io.IOException:handshake failed - connection prematurally closed)' : 'Connection reset';
+  response(active.tracker, 'attach', { success: false, message: reason });
+  await h.owner.dispose();
+  const diagnostic = h.errors.join('\n');
+  if (eof) {
+    assert.ok(diagnostic.startsWith(`Error: ${reason}`));
+    assert.ok(diagnostic.includes(`设备=${serial}，包=${packageName}，PID=${pid}，地址=127.0.0.1:${engine.port}`));
+    assert.match(diagnostic, /仅凭 EOF 无法确认/);
+    assert.doesNotMatch(diagnostic, /本扩展已在调试|Android Studio/);
+  } else assert.equal(diagnostic, `Error: ${reason}`);
+  assert.equal(h.count('forward'), 1);
+  assert.equal(h.count('java.forward.close'), 1);
+});
+
 scenario('Attach 输出标记双端就绪与调试器原始输出', async h => {
   const parent = h.session(await h.resolve(config('dual', 'attach')));
   assert.equal(parent.session.type, 'android-jvm');
@@ -922,6 +1018,8 @@ scenario('android-debug Native 和 android-jvm 直接入口使用同一真实业
 
 scenario('target=last-selected 复用上次在线设备而不是再次弹选', async h => {
   await h.resolve(config('java', 'attach', { serial: undefined, target: 'select', name: 'first' }));
+  // 先释放首次附加；本用例验证的是设备复用，不是同 PID 并发附加。
+  await h.owner.dispose();
   await h.resolve(config('java', 'attach', { serial: undefined, target: 'last-selected', name: 'second' }));
   assert.equal(h.count('pick'), 1);
   assert.deepEqual(h.entries('device.new').map(value => value.args[0]), [serial, serial]);
