@@ -835,13 +835,14 @@ test('build panel bridge routes selected serial and publishes snapshots', async 
   assert.equal(calls.at(-1)[0], 'android-ide.pairDevice');
   await receive({ type: 'editGradleConfig', command: 'ignored' });
   assert.deepEqual(calls.at(-1), ['android-ide.gradleSetting']);
-  assert.match(webview.html, /id="build-logcat"[^\n]*\n<div class="build-status">.*id="build-status"[^>]*>[^<]*<\/span><button id="build-edit-config"[^>]*hidden>edit config<\/button>/);
+  assert.ok(webview.html.indexOf('id="build-logcat"') < webview.html.indexOf('class="build-status"'));
+  assert.match(webview.html, /<div class="build-status">.*id="build-status"[^>]*>[^<]*<\/span><button id="build-edit-config"[^>]*hidden>edit config<\/button>/);
   view.publishBuildState({ type: 'buildState', status: 'Ready' });
   assert.equal(calls.at(-1).status, 'Ready');
   for (const id of ['build-project', 'build-target', 'build-run', 'build-install', 'build-status', 'build-project-loading', 'build-target-loading', 'build-device-loading']) assert.ok(webview.html.includes('id="' + id + '"'));
   assert.ok(webview.html.includes('build-panel.js'));
-  const output = webview.html.indexOf('id="build-output"'), logcat = webview.html.indexOf('id="build-logcat"'), mirror = webview.html.indexOf('id="build-mirror"');
-  assert.ok(mirror < output && output < logcat);
+  const logcat = webview.html.indexOf('id="build-logcat"'), refresh = webview.html.indexOf('id="build-refresh"'), mirror = webview.html.indexOf('id="build-mirror"');
+  assert.ok(mirror < logcat && logcat < refresh);
   const deviceRow = webview.html.slice(webview.html.indexOf('<div class="build-device-row">'), webview.html.indexOf('<div class="build-actions">'));
   const actionRow = webview.html.slice(webview.html.indexOf('<div class="build-actions">'), webview.html.indexOf('<div class="build-status"'));
   assert.ok(deviceRow.indexOf('<selectedcontent></selectedcontent>') < deviceRow.indexOf('id="build-device-loading"'));
@@ -857,7 +858,8 @@ test('build panel bridge routes selected serial and publishes snapshots', async 
   assert.equal(webview.html.includes('id="build-wifi"'), false);
   assert.equal(js.includes("get('build-wifi')"), false);
   assert.ok(css.includes('body.mirror-hidden #wrap'));
-  assert.ok(css.includes('repeat(5,minmax(16px,26px))'));
+  assert.ok(css.includes('.build-device-actions'));
+  assert.ok(css.includes('grid-template-columns:repeat(2,minmax(16px,26px))'));
   assert.ok(targetRow.includes('id="build-target"'));
   const [variant, execution] = targetRow.split('<div class="build-debug-controls"');
   assert.doesNotMatch(variant, /id="build-(run|target-build)"/);
@@ -871,7 +873,8 @@ test('build panel bridge routes selected serial and publishes snapshots', async 
   assert.match(attachSvg, /<path fill-opacity=/);
   assert.doesNotMatch(attachSvg, /<image|base64|<rect/);
   const buttons = [...actionRow.matchAll(/<button id="([^"]+)"/g)].map(match => match[1]);
-  assert.deepEqual(buttons, ['build-build', 'build-install', 'build-refresh', 'build-output', 'build-logcat']);
+  assert.deepEqual(buttons, ['build-build', 'build-install']);
+  assert.deepEqual([...deviceRow.matchAll(/<button id="([^"]+)"/g)].map(match => match[1]).slice(-2), ['build-logcat', 'build-refresh']);
   assert.equal(webview.html.includes('build-profiler'), false);
   assert.ok(webview.html.includes('class="build-view-separator"'));
   assert.ok(webview.html.includes('class="build-view-modes"'));

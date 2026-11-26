@@ -42,14 +42,17 @@ test('removed Profiler source resources and dedicated tests stay absent', () => 
   assert.deepEqual(dedicated, []);
 });
 
-// 工具栏保留统一运行/调试控件并以Logcat结尾；真实模板和CSS五工具槽同时验证，边界缺失严格失败。
-test('Device Tools retains combined run debug action and Show Logcat', () => {
+// Device Tools 的标题栏按 Logcat、Refresh 顺序保留设备动作，底部仅保留 Build、Install。
+test('Device Tools places Logcat before refresh in the device title bar', () => {
   const source = read('src/runningDevices.ts');
-  const start = source.indexOf('<div class="build-actions">');
-  const end = source.indexOf('<div class="build-status"', start);
-  assert.ok(start >= 0 && end > start, 'build action template boundaries must exist');
-  const ids = [...source.slice(start, end).matchAll(/<button id="([^"]+)"/g)].map(match => match[1]);
-  assert.deepEqual(ids, ['build-build', 'build-install', 'build-refresh', 'build-output', 'build-logcat']);
+  const deviceStart = source.indexOf('<div class="build-device-row">');
+  const deviceEnd = source.indexOf('<div class="build-actions">', deviceStart);
+  const actionEnd = source.indexOf('<div class="build-status"', deviceEnd);
+  assert.ok(deviceStart >= 0 && deviceEnd > deviceStart && actionEnd > deviceEnd, 'toolbar boundaries must exist');
+  const deviceIds = [...source.slice(deviceStart, deviceEnd).matchAll(/<button id="([^"]+)"/g)].map(match => match[1]);
+  const actionIds = [...source.slice(deviceEnd, actionEnd).matchAll(/<button id="([^"]+)"/g)].map(match => match[1]);
+  assert.deepEqual(deviceIds, ['build-mirror', 'build-explorer', 'build-processes', 'build-logcat', 'build-refresh']);
+  assert.deepEqual(actionIds, ['build-build', 'build-install']);
   const targetStart = source.indexOf('<div class="build-target-toolbar">');
   const targetEnd = source.indexOf('<div class="build-device-row">', targetStart);
   const target = source.slice(targetStart, targetEnd);
