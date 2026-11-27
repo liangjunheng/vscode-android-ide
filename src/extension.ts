@@ -5,7 +5,7 @@ import { RunningDeviceView, DeviceViewMode } from './runningDevices';
 import { DeviceExplorerController } from './deviceExplorer';
 import { LogcatView } from './logcat';
 import { openExtendedControls } from './extendedControls';
-import { AndroidBuildController } from './android-compiler/androidBuild';
+import { AndroidBuildController, Cancelled } from './android-compiler/androidBuild';
 import { registerAndroidDebugging } from './android-debugger/debugging';
 import { initializeRuntimeContext, resetRuntimeContext } from './runtimeContext';
 import { registerJvmDebugger } from './android-debugger/jvm-debugger/adapter';
@@ -49,13 +49,13 @@ export async function activate(ctx: vscode.ExtensionContext) {
   const explorer = new DeviceExplorerController(message => running.publishBuildState(message), () => build.currentApplicationId(), (packageName, workspaceRoot, signal) => build.resolveCurrentDebugProject(packageName, workspaceRoot, signal));
   const nativeMirror = vscode.workspace.getConfiguration('android-ide').get<boolean>('nativeMirror', false);
   /**
-   * 功能：将面板的构建动作交给共享控制器，避免已写入状态行的 JDK 错误被普通错误回包覆盖。
-   * 输入：来自 Device Tools 或 Logcat 的动作及所选设备。
-   * 输出：JDK 报错保留构建快照，其他错误继续交给原视图；不伪造构建成功。
+   * 功能：分派面板动作，不把正常取消或已显示的 JDK 错误作为错误回包。
+   * 输入：Device Tools 或 Logcat 的动作、设备和可选刷新来源。
+   * 输出：保留构建快照，真实业务或清理错误继续交给原视图。
    * 验证：node --test tests/build-panel-ui.test.js tests/android-build.test.js。
    */
   const handlePanelBuild = (message: unknown, serial?: string) => build.handle(message, serial).catch(error => {
-    if (!(error instanceof GradleJdkError)) throw error;
+    if (!(error instanceof GradleJdkError) && !(error instanceof Cancelled)) throw error;
   });
   const running = new RunningDeviceView(ctx.extensionPath, handlePanelBuild, preference, serial => logcat.select(serial), explorer, nativeMirror);
   const build = new AndroidBuildController(message => { running.publishBuildState(message); logcat.publishBuildState(message); }, ctx.extensionPath, ctx.workspaceState);
@@ -73,8 +73,8 @@ export async function activate(ctx: vscode.ExtensionContext) {
   // Device Tools 手动刷新设备与 Gradle；Gradle JDK 错误由构建快照显示，不再弹出通知。
   const refresh = () => Promise.all([
     running.refresh(),
-    build.handle({ type: 'buildPanel', action: 'refresh' }),
-  ]).catch(error => { if (!(error instanceof GradleJdkError)) reportGradleFailure(error); });
+    handlePanelBuild({ type: 'buildPanel', action: 'refresh' }),
+  ]).catch(reportGradleFailure);
   const debugging = registerAndroidDebugging(ctx, folder => folder ? build.currentNativeDebugMetadata(folder.uri.fsPath) : undefined);
   registerJvmDebugger(ctx, error => build.reportGradleJdkError(error), (session, message) => debugging.diagnostic(session, message), (session, error) => debugging.startupFailed(session, error));
   closeDebuggers = () => debugging.dispose();

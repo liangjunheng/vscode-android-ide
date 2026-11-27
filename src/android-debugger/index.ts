@@ -3,6 +3,8 @@ import { omitAuto } from './autoConfig';
 import { debugCancellationToken, registerDebugStartup, waitDebugConnection } from './startup';
 import { ensureAdbServer } from '../adb-server/adb-server';
 
+export { AndroidAttachTargetUnavailable } from './errors';
+
 export interface AndroidDebugTarget {
   serial: string;
   pid?: number;

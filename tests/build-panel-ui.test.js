@@ -692,24 +692,28 @@ test('toolbar activity follows lifecycle and execution availability matrix', () 
   assert.doesNotMatch(css, /build-debug-controls>button\.active/);
 });
 
-/** 功能点：停止中的按钮状态；受影响对象：共享构建栏；复现路径：Starting转为资源清理快照，并让Device Tools失去项目/变体；测试范围：Logcat重复停止、Device Tools空态禁用及禁止新启动；执行入口：本文件及真实浏览器回归；预期结果：Logcat保留停止入口，Device Tools无项目/变体时四按钮全禁用；判据：按钮和消息断言全部通过。 */
+/** 功能点：停止中的强制重置入口；受影响对象：共享构建栏；复现路径：Starting 转为清理快照并让 Device Tools 失去项目/变体；测试范围：两个视图的重置入口、禁止新启动及重置后的恢复；执行入口：node --test tests/build-panel-ui.test.js；预期结果：暂停可发送强制重置，其他动作只在面板恢复后重新启用；判据：按钮、标签和消息断言全部通过。 */
 test('stopping state keeps only stop available without restoring running status', () => {
   for (const logcat of [false, true]) {
     const f = fixture(true, logcat);
     f.receive({ type: 'buildState', activeAction: logcat ? undefined : 'debugLaunch', busy: false, running: false, stopping: true, projects: [], targets: [], targetVariant: 'Debug', targetDebuggable: true, status: 'Stopping; resources are being released' });
     assert.equal(f.get('build-run').disabled, !logcat);
-    assert.equal(f.get('build-run')['aria-label'], logcat ? 'Stop task or app' : 'Run app');
+    assert.equal(f.get('build-run')['aria-label'], logcat ? 'Force reset controls' : 'Run app');
     assert.equal(f.get('build-run-icon').className, logcat ? 'codicon codicon-debug-pause' : 'codicon codicon-play');
     if (logcat) {
       assert.equal(f.get('build-run-mode').disabled, true);
       f.get('build-run').onclick(); f.get('build-run').onclick();
     } else {
-      for (const id of ['build-run', 'build-debug-launch', 'build-debug-attach', 'build-stop']) assert.equal(f.get(id).disabled, true, id);
-      const before = f.sent.length;
-      f.get('build-stop').onclick(); f.get('build-stop').onclick();
-      assert.equal(f.sent.length, before);
+      for (const id of ['build-run', 'build-debug-launch', 'build-debug-attach']) assert.equal(f.get(id).disabled, true, id);
+      assert.equal(f.get('build-stop').disabled, false);
+      f.get('build-stop').onclick();
     }
-    if (logcat) assert.deepEqual(f.sent.slice(-2).map(message => message.action), ['stop', 'stop']);
+    assert.equal(f.sent.at(-1).action, 'stop');
+    assert.equal(f.sent.at(-1).value, 'force');
+    f.receive({ type: 'devices', serial: 'phone' });
+    f.receive({ type: 'buildState', projects: [{ id: 'root' }], project: 'root', targets: [{ id: 'debug' }], target: 'debug', targetDebuggable: true, targetInstallable: true, stopping: false });
+    assert.equal(f.get('build-run').disabled, false);
+    if (!logcat) for (const id of ['build-debug-launch', 'build-debug-attach']) assert.equal(f.get(id).disabled, false, id);
   }
 });
 
@@ -915,6 +919,7 @@ test('build panel bridge routes selected serial and publishes snapshots', async 
 test('build panel integration owns controller and connects both directions', async () => {
   const calls = [], commandNames = [], module = { exports: {} }, subscriptions = [];
   class FixtureJdkError extends Error {}
+  class FixtureCancelled extends Error {}
   let running, build, logcat, finishDisposal;
   class Running { constructor(ext, action) { running = this; this.action = action; } publishBuildState(m) { calls.push(m); } }
   // 模拟当前 Gradle 包信息和无项目根；调试读取保持延迟，本机事件不访问真实设置；本用例断言调用时序，文件分流由 mirror-configuration.test.js 覆盖。
@@ -942,7 +947,7 @@ test('build panel integration owns controller and connects both directions', asy
     return { onDidCreate: () => ({ dispose() {} }), onDidChange: () => ({ dispose() {} }), onDidDelete: () => ({ dispose() {} }), dispose() {} };
   };
   vscode.commands.executeCommand = async () => {};
-  const deps = { 'node:path': path, './androidSdkSetting': { async selectAndroidSdkRoot() {} }, './deviceExplorer': { DeviceExplorerController: class { async setContext() {} async handle() {} async dispose() {} } }, vscode, './android-compiler/androidBuild': { AndroidBuildController: Build }, './runningDevices': { RunningDeviceView: Running }, './deviceManager': { registerDeviceManager() {} }, './logcat': { LogcatView: class { constructor(ext, selection, action) { logcat = this; this.action = action; } publishBuildState(message) { this.message = message; } } }, './extendedControls': {}, './android-debugger/debugging': { registerAndroidDebugging: (context, selectedPackage) => { debuggingContexts.push(context); packageResolvers.push(selectedPackage); return debugging; } }, './android-debugger/jvm-debugger/adapter': { registerJvmDebugger: context => { jvmRegistrations.push(context); } }, './android-compiler/gradleJavaHome': { ensureGradleJavaHome: async () => {}, selectGradleJavaHome: async () => {}, GradleJdkError: FixtureJdkError }, './adb-server/adb-server': { ensureAdbServer: async () => {}, stopAdbServer: async () => {} } };
+  const deps = { 'node:path': path, './androidSdkSetting': { async selectAndroidSdkRoot() {} }, './deviceExplorer': { DeviceExplorerController: class { async setContext() {} async handle() {} async dispose() {} } }, vscode, './android-compiler/androidBuild': { AndroidBuildController: Build, Cancelled: FixtureCancelled }, './runningDevices': { RunningDeviceView: Running }, './deviceManager': { registerDeviceManager() {} }, './logcat': { LogcatView: class { constructor(ext, selection, action) { logcat = this; this.action = action; } publishBuildState(message) { this.message = message; } } }, './extendedControls': {}, './android-debugger/debugging': { registerAndroidDebugging: (context, selectedPackage) => { debuggingContexts.push(context); packageResolvers.push(selectedPackage); return debugging; } }, './android-debugger/jvm-debugger/adapter': { registerJvmDebugger: context => { jvmRegistrations.push(context); } }, './android-compiler/gradleJavaHome': { ensureGradleJavaHome: async () => {}, selectGradleJavaHome: async () => {}, GradleJdkError: FixtureJdkError }, './adb-server/adb-server': { ensureAdbServer: async () => {}, stopAdbServer: async () => {} } };
   const source = fs.readFileSync(path.join(__dirname, '../src/extension.ts'), 'utf8');
   vm.runInNewContext(transformSync(source, { loader: 'ts', format: 'cjs' }).code, { module, exports: module.exports, require: id => id === './runtimeContext' ? require('./runtime-context-loader.cjs')() : deps[id] });
   await module.exports.activate(extensionContext);
@@ -986,7 +991,9 @@ test('build panel integration owns controller and connects both directions', asy
   build.actionError = new FixtureJdkError('Invalid JDK');
   await running.action({ type: 'buildPanel', action: 'refresh' });
   await logcat.action({ type: 'buildPanel', action: 'refresh' });
-  const ordinary = new Error('Ordinary build failure');
+  build.actionError = new FixtureCancelled('Operation cancelled');
+  for (const side of [running, logcat]) await side.action({ type: 'buildPanel', action: 'run' }, 'phone');
+  const ordinary = new Error('Operation cancelled');
   build.actionError = ordinary;
   await assert.rejects(running.action({ type: 'buildPanel', action: 'refresh' }), error => error === ordinary);
   let deactivated = false;

@@ -134,7 +134,7 @@ function fixture(t) {
       if (id === './native-debugger/upstream/src/android') return {
         getPackageNameFromApk: async (...args) => { record('apk.package', ...args); return packageName; },
       };
-      if (['./debugging', './index', './autoConfig', './startup'].includes(id)) return load(id.slice(2));
+      if (['./debugging', './index', './autoConfig', './startup', './errors'].includes(id)) return load(id.slice(2));
       if (id === '../adb-server/adb-server') return { ensureAdbServer: async () => 5037 };
       assert.ok(id.startsWith('node:'), '禁止意外加载未隔离的 OS 或设备依赖：' + id);
       return require(id);
@@ -1095,7 +1095,8 @@ scenario('无工作区的相对路径和非文件 APK 被真实路径/文件边�
 
 scenario('Attach 目标消失或同 PID 包名不符必须拒绝，不强停外部应用', async h => {
   h.hooks.clients = async () => [{ pid, packageName: 'another.package' }];
-  await assert.rejects(h.resolve(config('native', 'attach')), /requires one existing process/);
+  await assert.rejects(h.resolve(config('native', 'attach')), error =>
+    error instanceof h.api.AndroidAttachTargetUnavailable && /target process is not running/.test(error.message));
   assert.equal(h.count('native.prepare'), 0);
   assert.equal(h.count('app.stop'), 0);
 });

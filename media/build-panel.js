@@ -283,8 +283,17 @@ function initBuildPanel(send) {
     run.setAttribute('aria-label', !deviceTools && !stoppable ? 'Run app' : run.title);
     run.setAttribute('data-mode', activeRun && stoppable ? (deviceTools ? 'repeat' : 'stop') : 'run');
     get('build-run-icon').className = 'codicon codicon-' + (deviceTools ? 'play' : activeRun && stoppable ? 'debug-pause' : selectedRunIsDebug ? 'debug-alt' : 'play');
-    const stopReady = !deviceTools || (projectReady && (state.operationAction === 'cleanProject' || toolbarReady));
-    if (stop) { stop.disabled = !stoppable || !stopReady; stop.classList.toggle('active', stoppable && stopReady); }
+    const stopReady = state.stopping || !deviceTools || (projectReady && (state.operationAction === 'cleanProject' || toolbarReady));
+    if (stop) {
+      stop.disabled = !stoppable || !stopReady;
+      stop.classList.toggle('active', stoppable && stopReady);
+      stop.title = state.stopping ? 'Force reset controls' : 'Stop';
+      stop.setAttribute('aria-label', stop.title);
+    }
+    if (!deviceTools && state.stopping) {
+      run.title = 'Force reset controls';
+      run.setAttribute('aria-label', run.title);
+    }
     run.classList.toggle('active', activeRun && stoppable);
     if (debugLaunch) { debugLaunch.title = activeLaunch && stoppable ? 'Debug Launch again' : 'Debug Launch'; debugLaunch.setAttribute('aria-label', debugLaunch.title); debugLaunch.setAttribute('data-mode', activeLaunch && stoppable ? 'repeat' : 'debugLaunch'); debugLaunch.classList.toggle('active', activeLaunch && stoppable); }
     if (debugAttach) { debugAttach.title = activeAttach && stoppable ? 'Debug Attach again' : 'Debug Attach'; debugAttach.setAttribute('aria-label', debugAttach.title); debugAttach.setAttribute('data-mode', activeAttach && stoppable ? 'repeat' : 'debugAttach'); debugAttach.classList.toggle('active', activeAttach && stoppable); }
@@ -330,15 +339,19 @@ function initBuildPanel(send) {
   // 只发送已知动作与宿主返回的选择值，后端再次校验；npm test UI 回归执行每个控件并断言消息。
   function action(name, value) { send({ type: 'buildPanel', action: name, value }); }
   // 功能：路由 Run 点击；输入：已同步禁用态的控件和宿主快照。
-  // 输出：设备栏发送 runApp 供宿主启动或重执行；Logcat 保持原有 Run/Stop 行为。
+  // 输出：设备栏发送 runApp；Logcat 停止时再点击发送强制重置。
   // 验证：tests/build-panel-ui.test.js、tests/logcat-browser.test.js。
-  run.onclick = () => { if (!run.disabled) action(deviceTools ? 'runApp' : (state.busy || state.running || state.stopping ? 'stop' : runMode ? 'run' : 'runApp'), runMode?.value); };
+  run.onclick = () => {
+    if (run.disabled) return;
+    if (!deviceTools && state.stopping) action('stop', 'force');
+    else action(deviceTools ? 'runApp' : (state.busy || state.running ? 'stop' : runMode ? 'run' : 'runApp'), runMode?.value);
+  };
   // 功能：回传 Logcat 选择的运行配置；输入 select 值；输出 runMode 消息；验证：tests/build-panel-ui.test.js。
   if (runMode) runMode.onchange = () => { state.runMode = runMode.value; render(); action('runMode', runMode.value); };
   // 功能：处理设备栏调试与停止点击；输入宿主同步的可用性；输出固定动作；验证：tests/build-panel-ui.test.js、tests/logcat-browser.test.js。
   if (debugLaunch) debugLaunch.onclick = () => { if (!debugLaunch.disabled) action('debugLaunch'); };
   if (debugAttach) debugAttach.onclick = () => { if (!debugAttach.disabled) action('debugAttach'); };
-  if (stop) stop.onclick = () => { if (!stop.disabled) action('stop'); };
+  if (stop) stop.onclick = () => { if (!stop.disabled) action('stop', state.stopping ? 'force' : undefined); };
   // 功能：清理所选 Gradle 根的全部构建输出，不依赖变体或设备。
   // 输入：已同步项目选择且当前无其他操作；输出：固定 cleanProject 消息。
   // 验证：node --test tests/build-panel-ui.test.js。

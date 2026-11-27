@@ -50,7 +50,7 @@ function fixture(mode = 'native') {
   const apiModule = { exports: {} };
   const startup = require('./debug-startup-loader.cjs')();
   vm.runInNewContext(transformSync(fs.readFileSync(path.join(__dirname, '../src/android-debugger/index.ts'), 'utf8'), { loader: 'ts', format: 'cjs' }).code,
-    { module: apiModule, exports: apiModule.exports, AbortController, console, require: id => id === './startup' ? startup : id === 'vscode' ? vscode : id === './autoConfig' ? autoModule.exports : require(id) });
+    { module: apiModule, exports: apiModule.exports, AbortController, console, require: id => id === './startup' ? startup : id === './errors' ? {} : id === 'vscode' ? vscode : id === './autoConfig' ? autoModule.exports : id === '../adb-server/adb-server' ? { ensureAdbServer: async () => 5037 } : require(id) });
   const backend = { async watch(update) { f.update = update; return async () => {}; } };
   const module = { exports: {} };
   vm.runInNewContext(transformSync(fs.readFileSync(path.join(__dirname, '../src/processes.ts'), 'utf8'), { loader: 'ts', format: 'cjs' }).code,

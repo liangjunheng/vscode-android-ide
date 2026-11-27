@@ -2,6 +2,7 @@ import * as path from 'node:path';
 import * as fs from 'node:fs';
 import * as vscode from 'vscode';
 import { DebugDevice } from './device';
+import { AndroidAttachTargetUnavailable } from './errors';
 import { omitAuto } from './autoConfig';
 import { getAndroidDebugConfigurations } from './index';
 import { debugCancellationToken, debugStartupSignal, reportDebugConnection } from './startup';
@@ -123,7 +124,7 @@ class DebugRun {
       const rows = await this.device.clients(signal);
       const raw = this.config.pid ?? this.config.processId;
       const matching = rows.filter(row => raw !== undefined ? row.pid === Number(raw) && row.packageName === this.config.packageName : row.packageName === this.config.packageName);
-      if (matching.length !== 1) throw new Error('Attach requires one existing process for ' + this.config.packageName);
+      if (matching.length !== 1) throw new AndroidAttachTargetUnavailable(this.config.packageName);
       pid = matching[0].pid;
     }
     signal.throwIfAborted();
@@ -475,7 +476,7 @@ export function registerAndroidDebugging(context: vscode.ExtensionContext, selec
           const matches = raw !== undefined ? rows.filter(row => row.pid === Number(raw)) : config.packageName ? rows.filter(row => row.packageName === config.packageName) : [];
           const candidates = raw !== undefined || config.packageName ? matches : rows;
           const selected = candidates.length === 1 ? candidates[0] : (await vscode.window.showQuickPick(candidates.map(row => ({ label: row.packageName, description: String(row.pid), detail: 'PID ' + row.pid, row })), { placeHolder: 'Pick Android Process' }, debugCancellationToken(scope.signal)))?.row;
-          if (!selected) { if (!candidates.length) throw new Error('No attachable Android processes found'); diagnostic('Android', '========== 已取消：未选择进程 =========='); return undefined; }
+          if (!selected) { if (!candidates.length) throw new AndroidAttachTargetUnavailable(config.packageName); diagnostic('Android', '========== 已取消：未选择进程 =========='); return undefined; }
           Object.assign(config, { pid: selected.pid, processId: selected.pid, packageName: selected.packageName });
         }
         scope.signal.throwIfAborted();
