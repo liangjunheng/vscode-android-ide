@@ -265,8 +265,10 @@ function initBuildPanel(send) {
     const activeAttach = activeAction === 'debugAttach';
     const debugVariant = state.targetDebuggable === true;
     const selectedRunIsDebug = runMode && modeAction === 'debug';
+    const toolbarReady = !deviceTools || (state.projects || []).some(item => item.id === state.project)
+      && (state.targets || []).some(item => item.id === state.target);
     if (runMode) runMode.disabled = stoppable;
-    const blocked = deviceTools && (state.stopping || !serial || (state.running && !activeAction) || (state.busy && (!activeAction || state.operationAction !== activeAction)));
+    const blocked = deviceTools && (!toolbarReady || state.stopping || !serial || (state.running && !activeAction) || (state.busy && (!activeAction || state.operationAction !== activeAction)));
     if (deviceTools) {
       run.disabled = !!(blocked || !state.target || !state.targetInstallable || (state.busy && !activeRun));
       debugLaunch.disabled = !!(blocked || !state.target || !debugVariant || !state.targetInstallable || (state.busy && !activeLaunch));
@@ -278,7 +280,7 @@ function initBuildPanel(send) {
     run.setAttribute('aria-label', !deviceTools && !stoppable ? 'Run app' : run.title);
     run.setAttribute('data-mode', activeRun && stoppable ? (deviceTools ? 'repeat' : 'stop') : 'run');
     get('build-run-icon').className = 'codicon codicon-' + (deviceTools ? 'play' : activeRun && stoppable ? 'debug-pause' : selectedRunIsDebug ? 'debug-alt' : 'play');
-    if (stop) { stop.disabled = !stoppable; stop.classList.toggle('active', stoppable); }
+    if (stop) { stop.disabled = !stoppable || !toolbarReady; stop.classList.toggle('active', stoppable && toolbarReady); }
     run.classList.toggle('active', activeRun && stoppable);
     if (debugLaunch) { debugLaunch.title = activeLaunch && stoppable ? 'Debug Launch again' : 'Debug Launch'; debugLaunch.setAttribute('aria-label', debugLaunch.title); debugLaunch.setAttribute('data-mode', activeLaunch && stoppable ? 'repeat' : 'debugLaunch'); debugLaunch.classList.toggle('active', activeLaunch && stoppable); }
     if (debugAttach) { debugAttach.title = activeAttach && stoppable ? 'Debug Attach again' : 'Debug Attach'; debugAttach.setAttribute('aria-label', debugAttach.title); debugAttach.setAttribute('data-mode', activeAttach && stoppable ? 'repeat' : 'debugAttach'); debugAttach.classList.toggle('active', activeAttach && stoppable); }
