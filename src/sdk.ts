@@ -1,4 +1,4 @@
-import { readProjectLocalConfig } from './projectLocalConfig';
+import { projectLocalRoot, readProjectLocalConfig } from './projectLocalConfig';
 import { getRuntimeContext, discoverSdkRoot, sdkToolPath, existingRuntimeFile } from './runtimeContext';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -7,18 +7,19 @@ import * as net from 'net';
 import { execFile, spawn } from 'child_process';
 
 /**
- * 功能：优先使用项目明确配置的 SDK，未配置时保持环境变量及标准目录自动发现。
+ * 功能：优先使用项目明确配置的 SDK，未配置时按 local.properties、环境变量和标准目录自动发现。
  * 输入：可选项目根；输出 SDK 目录或自动发现为空时的空串，不写入配置。
  * 显式路径失效直接报错，不把用户选择静默替换为另一 SDK。
  * 验证：tests/runtime-context.test.js、tests/android-sdk-setting.test.js、tests/device-manager-ui.test.js。
  */
 export function sdkRoot(projectRoot?: string): string {
-  const configured = readProjectLocalConfig(projectRoot).sdkPath;
+  const root = projectLocalRoot(projectRoot);
+  const configured = readProjectLocalConfig(root).sdkPath;
   if (configured !== undefined) {
     if (!fs.statSync(configured).isDirectory()) throw new Error('Invalid Android SDK directory: ' + configured);
     return configured;
   }
-  return discoverSdkRoot();
+  return discoverSdkRoot(undefined, root);
 }
 
 const exe = (n: string) => (process.platform === 'win32' ? n + '.exe' : n);

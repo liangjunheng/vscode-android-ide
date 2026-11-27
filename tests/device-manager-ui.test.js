@@ -152,7 +152,10 @@ test('SDK discovers PATH adb and preserves device states and errors', async () =
   const commands = [];
   const sdk = load('sdk', {
     vscode: { workspace: { getConfiguration: () => { throw new Error('SDK path must not read VS Code settings'); } } },
-    './projectLocalConfig': { readProjectLocalConfig: root => { assert.equal(root, undefined); return { sdkPath: configured || undefined }; } },
+    './projectLocalConfig': {
+      projectLocalRoot: root => { assert.equal(root, undefined); return undefined; },
+      readProjectLocalConfig: root => { assert.equal(root, undefined); return { sdkPath: configured || undefined }; },
+    },
     fs: { statSync: p => {
       if (configured && p === configured) return { isDirectory: () => true, isFile: () => false };
       if (configured && p === path.join(configured, 'platform-tools', process.platform === 'win32' ? 'adb.exe' : 'adb')) return { isDirectory: () => false, isFile: () => true };

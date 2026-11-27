@@ -95,33 +95,63 @@ export function resolveBundledLldbServer(root: string, abi: string): string | un
 /** 输入扩展根，输出已随包发布的scrcpy资源位置；runtime-context回归验证真实VSIX资源位置一致。 */
 export function scrcpyServerPath(root: string): string { return path.join(root, 'resources', 'scrcpy', 'scrcpy-server.jar'); }
 /**
+ * 功能：读取项目 local.properties 中的 sdk.dir。
+ * 输入：可选项目根；缺少文件、缺少 sdk.dir 或空值时返回空路径，路径按项目根解析。
+ * 输出：local.properties 声明的 SDK 路径；文件读取错误和格式外的真实 IO 错误继续抛出。
+ * 验证：node --test tests/runtime-context.test.js tests/android-sdk-setting.test.js。
+ */
+function projectSdkCandidate(projectRoot?: string): { value: string; source: string } | undefined {
+  if (!projectRoot) return undefined;
+  const filename = path.join(projectRoot, 'local.properties');
+  let content: string;
+  try { content = fs.readFileSync(filename, 'utf8'); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error; }
+  for (const raw of content.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#') || line.startsWith('!')) continue;
+    const match = /^([^:=\s]+)\s*[:=]\s*(.*)$/.exec(line);
+    if (match?.[1] === 'sdk.dir' && match[2].trim()) {
+      const value = match[2].trim().replace(/\\([\\: =])/g, '$1');
+      return { value: path.resolve(projectRoot, value), source: 'local.properties: sdk.dir' };
+    }
+  }
+  return undefined;
+}
+
+/**
  * 功能：为运行时和设置弹窗提供同一组自动发现候选及来源。
- * 输入：宿主环境变量与用户目录。
+ * 输入：可选项目根；local.properties 的 sdk.dir 优先，其后为环境变量和系统标准目录。
  * 输出：按运行时发现顺序列出非空候选，不检查文件系统。
  * 验证：node --test tests/runtime-context.test.js tests/android-sdk-setting.test.js。
  */
-export function automaticSdkCandidates(): { value: string; source: string }[] {
+export function automaticSdkCandidates(projectRoot?: string): { value: string; source: string }[] {
   return [
+    projectSdkCandidate(projectRoot),
     { value: process.env.ANDROID_HOME ?? '', source: 'ANDROID_HOME' },
     { value: process.env.ANDROID_SDK_ROOT ?? '', source: 'ANDROID_SDK_ROOT' },
     { value: path.join(os.homedir(), 'Library', 'Android', 'sdk'), source: 'macOS standard directory' },
     { value: path.join(os.homedir(), 'Android', 'Sdk'), source: 'Linux standard directory' },
     { value: path.join(process.env.LOCALAPPDATA ?? '', 'Android', 'Sdk'), source: 'Windows standard directory' },
-  ].filter(candidate => candidate.value);
+  ].filter((candidate): candidate is { value: string; source: string } => !!candidate?.value);
 }
 
 /**
  * 功能：提供运行时 SDK 探测顺序。
- * 输入：可选的用户覆盖路径及宿主的自动发现候选。
- * 输出：非空覆盖路径在先，其余按自动发现顺序返回。
+ * 输入：可选用户覆盖路径及项目根；项目 local.properties 仅在没有用户覆盖时参与自动顺序。
+ * 输出：有用户覆盖时只返回该路径；否则按 local.properties、环境变量、标准目录顺序返回。
  * 验证：node --test tests/runtime-context.test.js tests/android-sdk-setting.test.js。
  */
-export function sdkCandidates(configured?: string): string[] {
-  const automatic = automaticSdkCandidates().map(candidate => candidate.value);
-  return configured ? [configured, ...automatic] : automatic;
+export function sdkCandidates(configured?: string, projectRoot?: string): string[] {
+  if (configured) return [configured];
+  return automaticSdkCandidates(projectRoot).map(candidate => candidate.value);
 }
-/** 输入SDK覆盖路径，返回实际存在的根或空串；runtime-context回归覆盖SDK不存在情形。 */
-export function discoverSdkRoot(configured?: string): string { return sdkCandidates(configured).find(root => stat(root)?.isDirectory()) ?? ''; }
+/**
+ * 功能：解析当前项目应使用的第一个有效 SDK 根目录。
+ * 输入：可选用户覆盖路径和项目根；候选按 local.properties、环境变量、标准目录顺序检查。
+ * 输出：第一个现存目录或空串；缺失候选继续查找，其他文件系统错误继续抛出。
+ * 验证：node --test tests/runtime-context.test.js tests/android-sdk-setting.test.js。
+ */
+export function discoverSdkRoot(configured?: string, projectRoot?: string): string { return sdkCandidates(configured, projectRoot).find(root => stat(root)?.isDirectory()) ?? ''; }
 /** 输入SDK根及工具类别，输出平台正确的候选；runtime-context回归覆盖cmdline latest及版本目录。 */
 export function sdkToolPath(root: string, tool: 'adb' | 'emulator' | 'sdkmanager' | 'avdmanager'): string {
   if (tool === 'adb') return path.join(root, 'platform-tools', executable(tool));

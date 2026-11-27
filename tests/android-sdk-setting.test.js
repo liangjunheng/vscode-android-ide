@@ -1,8 +1,8 @@
 /**
  * 功能点：SDK 弹窗来源全集、去重、当前标记及确认保存。
- * 受影响对象：selectAndroidSdkRoot、通用运行时的 SDK 自动发现及项目路径保存边界。
+ * 受影响对象：selectAndroidSdkRoot、sdkRoot、resolveNativeToolchain 及项目路径保存边界。
  * 复现路径：Node>=22，内存加载真实选择器和运行时发现模块，模拟打开 Android SDK Setting，注入项目配置、环境/标准目录、仅 sdk.dir 候选及菜单选择。
- * 测试范围：运行时自动结果、失效手动路径不标记且不回落、当前项置顶及图标、来源排序及合并、浏览/输入、失焦选项、取消和确认保存。
+ * 测试范围：运行时自动结果与 Native 一致、失效手动路径不标记且不回落、当前项置顶及图标、来源排序及合并、浏览/输入、失焦选项、取消和确认保存。
  * 执行入口：node --test tests/android-sdk-setting.test.js。
  * 预期结果：只有确认有效路径才保存，重新打开时标记新路径；不调用设备或修改宿主环境。
  * 判据：顺序、标签、失焦配置、保存参数与错误逐项匹配；原生鼠标和图标渲染不在模拟测试范围。
@@ -54,8 +54,54 @@ function fixture() {
       throw new Error('未声明依赖：' + id);
     },
   });
-  return { state, open: () => module.exports.selectAndroidSdkRoot(root) };
+  const localConfig = {
+    projectLocalRoot: selected => selected,
+    readProjectLocalConfig: selected => {
+      assert.equal(selected, root);
+      return { sdkPath: state.sdkPath, debugger: { ndkPath: root, adbPath: 'adb' } };
+    },
+  };
+  const sdk = { exports: {} };
+  const native = { exports: {} };
+  vm.runInNewContext(transformSync(fs.readFileSync(path.join(__dirname, '../src/sdk.ts'), 'utf8'), { loader: 'ts', format: 'cjs' }).code, {
+    module: sdk, exports: sdk.exports,
+    require: id => ({ fs: disk, './projectLocalConfig': localConfig, './runtimeContext': runtime.exports })[id] ?? require(id),
+  });
+  vm.runInNewContext(transformSync(fs.readFileSync(path.join(__dirname, '../src/android-debugger/native-debugger/nativeToolchain.ts'), 'utf8'), { loader: 'ts', format: 'cjs' }).code, {
+    module: native, exports: native.exports, process: processMock,
+    require: id => ({ 'node:fs': disk, '../../sdk': sdk.exports, '../../projectLocalConfig': localConfig, '../../runtimeContext': runtime.exports })[id] ?? require(id),
+  });
+  state.directories.add(root);
+  state.directories.add(path.join(root, 'toolchains', 'llvm'));
+  return { state, open: () => module.exports.selectAndroidSdkRoot(root), nativeSdk: () => native.exports.resolveNativeToolchain(root).sdkRoot };
 }
+
+test('同项目的 Native SDK 始终与设置菜单当前项一致', async () => {
+  const f = fixture(), s = f.state;
+  const projectSdk = path.join(s.root, 'project-sdk');
+  s.directories.add(projectSdk);
+  s.properties = 'sdk.dir=project-sdk\n';
+  s.sdkPath = undefined;
+  await f.open();
+  assert.equal(f.nativeSdk(), s.items[0].sdkPath);
+  assert.equal(f.nativeSdk(), projectSdk);
+  assert.deepEqual(s.saves, []);
+  s.properties = 'sdk.dir=missing\n';
+  await f.open();
+  assert.equal(f.nativeSdk(), s.envSdk);
+  assert.equal(f.nativeSdk(), s.items[0].sdkPath);
+  s.properties = 'sdk.dir=project-sdk\n';
+  s.choose = items => items.find(item => item.sdkPath === s.envSdk);
+  await f.open();
+  s.choose = undefined;
+  await f.open();
+  assert.equal(f.nativeSdk(), s.items[0].sdkPath);
+  assert.equal(f.nativeSdk(), s.envSdk);
+  s.directories.delete(s.envSdk);
+  await f.open();
+  assert.equal(s.items.some(item => item.description === 'Current active path'), false);
+  assert.throws(f.nativeSdk, { code: 'ENOENT' });
+});
 
 test('当前路径带靶子置顶，手动输入排第二，每个选项的详情标明来源', async () => {
   const f = fixture(), s = f.state;
@@ -70,28 +116,43 @@ test('当前路径带靶子置顶，手动输入排第二，每个选项的详�
   const env = s.items.filter(item => item.sdkPath === s.envSdk);
   assert.equal(env.length, 1); assert.equal(env[0].label, s.envSdk);
   assert.equal(env[0].detail, 'Source: ANDROID_HOME · ANDROID_SDK_ROOT');
-  for (const source of ['macOS standard directory', 'Linux standard directory', 'Windows standard directory', 'local.properties: sdk.dir (Native)']) assert.ok(s.items.some(item => item.detail === `Source: ${source}`));
+  for (const source of ['macOS standard directory', 'Linux standard directory', 'Windows standard directory', 'local.properties: sdk.dir']) assert.ok(s.items.some(item => item.detail === `Source: ${source}`));
   const browse = s.items.find(item => item.action === 'browse');
   assert.equal(browse.detail, 'Source: Folder picker');
   assert.equal(s.items.filter(item => item.label.startsWith('$(target) ')).length, 1);
-  const sources = s.items.slice(2).map(item => item.detail);
-  assert.equal(sources.join('\n'), [...sources].sort((left, right) => left.localeCompare(right)).join('\n'));
+  assert.equal(s.items.slice(2).map(item => item.detail).join('\n'), [
+    'Source: local.properties: sdk.dir',
+    'Source: ANDROID_HOME · ANDROID_SDK_ROOT',
+    'Source: macOS standard directory',
+    'Source: Linux standard directory',
+    'Source: Windows standard directory',
+    'Source: Folder picker',
+  ].join('\n'));
   assert.deepEqual(s.saves, []);
 });
 
-test('只有 sdk.dir 候选时不标记为当前，手动输入排在首项', async () => {
+test('未配置 sdkPath 时 local.properties 的 sdk.dir 置顶并标记为当前', async () => {
   const f = fixture(), s = f.state;
   s.sdkPath = undefined;
   const nativeSdk = path.join(s.root, 'native-sdk');
   s.directories = new Set([nativeSdk]);
   s.properties = 'sdk.dir=native-sdk\n';
   await f.open();
-  assert.equal(s.items[0].action, 'input');
-  const native = s.items.find(item => item.sdkPath === nativeSdk);
-  assert.equal(native.label, nativeSdk);
-  assert.equal(native.detail, 'Source: local.properties: sdk.dir (Native)');
-  const sources = s.items.slice(1).map(item => item.detail);
-  assert.equal(sources.join('\n'), [...sources].sort((left, right) => left.localeCompare(right)).join('\n'));
+  assert.equal(s.items[0].label, `$(target) ${nativeSdk}`);
+  assert.equal(s.items[0].description, 'Current active path');
+  assert.equal(s.items[0].detail, 'Source: local.properties: sdk.dir');
+  assert.equal(s.items[1].action, 'input');
+  assert.deepEqual(s.saves, []);
+});
+
+test('无效 sdk.dir 不强制依赖并继续选中环境变量 SDK', async () => {
+  const f = fixture(), s = f.state;
+  s.sdkPath = undefined;
+  s.properties = 'sdk.dir=missing-sdk\n';
+  await f.open();
+  assert.equal(s.items[0].label, `$(target) ${s.envSdk}`);
+  assert.equal(s.items[0].detail, 'Source: ANDROID_HOME · ANDROID_SDK_ROOT');
+  assert.equal(s.items.some(item => item.sdkPath === path.join(s.root, 'missing-sdk')), false);
   assert.deepEqual(s.saves, []);
 });
 
@@ -101,8 +162,12 @@ test('未配置时标记自动发现路径，确认当前项才保存原始目�
   assert.equal(s.items[0].label, `$(target) ${s.envSdk}`);
   assert.equal(s.items[0].description, 'Current active path');
   assert.equal(s.items[0].detail, 'Source: ANDROID_HOME · ANDROID_SDK_ROOT');
-  const sources = s.items.slice(2).map(item => item.detail);
-  assert.equal(sources.join('\n'), [...sources].sort((left, right) => left.localeCompare(right)).join('\n'));
+  assert.equal(s.items.slice(2).map(item => item.detail).join('\n'), [
+    'Source: macOS standard directory',
+    'Source: Linux standard directory',
+    'Source: Windows standard directory',
+    'Source: Folder picker',
+  ].join('\n'));
   assert.deepEqual(s.saves, []);
   s.choose = items => items[0]; await f.open();
   assert.deepEqual(s.saves, [[s.root, 'sdkPath', s.envSdk]]);

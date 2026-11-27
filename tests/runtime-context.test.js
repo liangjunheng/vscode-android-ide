@@ -109,7 +109,7 @@ test('SDK consumers share bundled paths and fallback from an incomplete SDK', t 
   const sdkRoot = path.join(f.root, 'sdk'); fs.mkdirSync(sdkRoot);
   const sdkModule = { exports: {} };
   const sdkSource = fs.readFileSync(path.join(__dirname, '../src/sdk.ts'), 'utf8');
-  new Function('module', 'exports', 'require', transformSync(sdkSource, { loader: 'ts', format: 'cjs' }).code)(sdkModule, sdkModule.exports, id => id === './runtimeContext' ? isolated : id === './projectLocalConfig' ? { readProjectLocalConfig: () => ({ sdkPath: sdkRoot }) } : require(id));
+  new Function('module', 'exports', 'require', transformSync(sdkSource, { loader: 'ts', format: 'cjs' }).code)(sdkModule, sdkModule.exports, id => id === './runtimeContext' ? isolated : id === './projectLocalConfig' ? { projectLocalRoot: root => root, readProjectLocalConfig: () => ({ sdkPath: sdkRoot }) } : require(id));
   const sdk = sdkModule.exports;
   assert.equal(sdk.adbPath(), runtime.executable('adb'));
   const sdkAdb = path.join(sdkRoot, 'platform-tools', runtime.executable('adb'));
@@ -135,23 +135,32 @@ test('SDK consumers share bundled paths and fallback from an incomplete SDK', t 
  * 预期结果：手动失效直接报错；仅无手动值时自动发现，不调用任何保存 API。
  * 判据：精确路径和调用范围断言成立；本入口未执行不代表通过。
  */
-test('SDK manual project paths precede automatic discovery without writing configuration', () => {
-  const manual = path.resolve('manual-sdk'), environment = path.resolve('environment-sdk'), secondary = path.resolve('secondary-sdk');
+test('SDK manual project paths precede local.properties and automatic discovery without writing configuration', () => {
+  const project = path.resolve('selected-project');
+  const manual = path.resolve('manual-sdk'), native = path.join(project, 'native-sdk'), environment = path.resolve('environment-sdk'), secondary = path.resolve('secondary-sdk');
   const home = path.resolve('sdk-test-home'), local = path.resolve('sdk-test-local');
   const standard = path.join(home, 'Android', 'Sdk');
   const env = { ANDROID_HOME: environment, ANDROID_SDK_ROOT: secondary, LOCALAPPDATA: local };
-  const roots = new Set([manual, environment, secondary, standard]);
+  const roots = new Set([manual, native, environment, secondary, standard]);
   let configured = manual, denied;
   const reads = [], runtimeReads = [];
-  const disk = { statSync(filename) {
-    reads.push(filename);
-    if (filename === denied) throw Object.assign(new Error('SDK access denied'), { code: 'EACCES' });
-    if (!roots.has(filename)) throw Object.assign(new Error('SDK missing'), { code: 'ENOENT' });
-    return { isDirectory: () => true };
-  } };
+  let properties = 'sdk.dir=native-sdk\n';
+  const disk = {
+    readFileSync(filename) {
+      assert.equal(filename, path.join(project, 'local.properties'));
+      if (properties === undefined) throw Object.assign(new Error('properties missing'), { code: 'ENOENT' });
+      return properties;
+    },
+    statSync(filename) {
+      reads.push(filename);
+      if (filename === denied) throw Object.assign(new Error('SDK access denied'), { code: 'EACCES' });
+      if (!roots.has(filename)) throw Object.assign(new Error('SDK missing'), { code: 'ENOENT' });
+      return { isDirectory: () => true };
+    },
+  };
   const runtimeModule = { exports: {} };
   new Function('module', 'exports', 'require', 'process', compiled)(runtimeModule, runtimeModule.exports, id => {
-    if (id === 'node:fs') return { statSync: filename => { runtimeReads.push(filename); return disk.statSync(filename); } };
+    if (id === 'node:fs') return { readFileSync: filename => { runtimeReads.push(filename); return disk.readFileSync(filename); }, statSync: filename => { runtimeReads.push(filename); return disk.statSync(filename); } };
     if (id === 'node:os') return { homedir: () => home };
     return require(id);
   }, { platform: process.platform, arch: process.arch, env });
@@ -159,14 +168,19 @@ test('SDK manual project paths precede automatic discovery without writing confi
   const sdkCode = transformSync(fs.readFileSync(path.join(__dirname, '../src/sdk.ts'), 'utf8'), { loader: 'ts', format: 'cjs' }).code;
   new Function('module', 'exports', 'require', sdkCode)(sdkModule, sdkModule.exports, id => {
     if (id === './runtimeContext') return runtimeModule.exports;
-    if (id === './projectLocalConfig') return { readProjectLocalConfig: root => { assert.equal(root, '/selected-project'); return { sdkPath: configured }; } };
+    if (id === './projectLocalConfig') return {
+      projectLocalRoot: root => { assert.equal(root, project); return root; },
+      readProjectLocalConfig: root => { assert.equal(root, project); return { sdkPath: configured }; },
+    };
     if (id === 'fs') return disk;
     return require(id);
   });
-  const read = () => sdkModule.exports.sdkRoot('/selected-project');
+  const read = () => sdkModule.exports.sdkRoot(project);
   assert.equal(read(), manual);
   assert.deepEqual(runtimeReads, []);
   configured = undefined;
+  assert.equal(read(), native);
+  properties = undefined;
   assert.equal(read(), environment);
   roots.delete(environment);
   assert.equal(read(), secondary);
