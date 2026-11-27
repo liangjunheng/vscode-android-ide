@@ -141,8 +141,9 @@ test('runtime registers only android-ide commands and views', () => {
   assert.deepEqual([...views].sort(), declared);
   for (const id of views) assert.ok(id.startsWith('android-ide.'), id);
   const more = p.contributes.menus['view/title'].find(menu => menu.submenu === 'android-ide.more');
-  assert.equal(more.group, 'navigation@4');
-  assert.equal(p.contributes.menus['view/title'].find(menu => menu.command === 'android-ide.refresh').group, 'navigation@3');
+  assert.equal(more.group, 'navigation@5');
+  assert.equal(p.contributes.menus['view/title'].find(menu => menu.command === 'android-ide.showLogcat').group, 'navigation@3');
+  assert.equal(p.contributes.menus['view/title'].find(menu => menu.command === 'android-ide.refresh').group, 'navigation@4');
   assert.equal(p.contributes.submenus.find(menu => menu.id === more.submenu).icon, '$(ellipsis)');
   assert.deepEqual(p.contributes.menus[more.submenu].map(menu => menu.command), ['android-ide.gradleSetting', 'android-ide.androidSdkSetting']);
   assert.deepEqual(p.contributes.menus[more.submenu].map(menu => menu.group), ['settings@1', 'settings@2']);

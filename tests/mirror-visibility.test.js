@@ -22,10 +22,9 @@ function fixture(preference) {
   return { view, calls, messages, started };
 }
 
-// npm test：Logcat 复用打包的 Android Studio 图标，只打开当前设备，命令失败向调用方传播。
-test('mirror controls use bundled Android Studio Logcat icon and selected device', async () => {
+// npm test：Logcat 命令只打开当前设备；顶部标题栏图标由 package.json 原生菜单声明。
+test('mirror controls open Logcat for the selected device', async () => {
   const f = fixture();
-  assert.equal(f.view.icons().logcat, fs.readFileSync(path.join(__dirname, '../media/icons/logcat.svg'), 'utf8'));
   await f.view.onMessage({ type: 'logcat' });
   assert.equal(f.calls[0][0], 'android-ide.showLogcat');
   assert.equal(f.calls[0][1], undefined);

@@ -51,7 +51,7 @@ test('device view mode restores preference rejects invalid input and propagates 
   await f.view.onMessage({ type: 'explorer', action: 'ready' }); assert.equal(f.messages.at(-1).handled, 'ready');
 });
 
-// 执行真实面板脚本：三个图标共用模式，任意顺序切换都互斥，再点选中项隐藏，日志仍可用。
+// 执行真实面板脚本：三个图标共用模式，任意顺序切换都互斥，再点选中项隐藏；Logcat 由原生视图标题栏提供。
 test('grouped view toggles route three states without resizing controls', () => {
   const nodes = {}, sent = []; let receive;
   const get = id => nodes[id] ||= { value: '', children: [], classList: { toggle() {} }, setAttribute(k,v) { this[k] = v; }, replaceChildren() { this.children = []; }, appendChild(v) { this.children.push(v); } };
@@ -69,7 +69,7 @@ test('grouped view toggles route three states without resizing controls', () => 
   receive({ type: 'deviceViewMode', mode: 'hidden' });
   for (const id of ['build-mirror','build-explorer','build-processes']) assert.equal(get(id)['aria-pressed'], 'false');
   assert.equal(get('device-explorer').hidden, true);
-  assert.equal(get('build-logcat').disabled, false);
+  assert.equal(get('build-logcat').onclick, undefined);
 });
 
 // Processes重建后恢复独立进程区域，清除设备和隐藏宿主不改模式，也不启动镜像。
