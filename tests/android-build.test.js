@@ -189,6 +189,7 @@ function fixture(t, platform = 'linux') {
     },
     Uri: { file: fsPath => ({ fsPath }) },
     window: { createOutputChannel: () => { const channel = createChannel(); f.channel = channel; return channel; }, showQuickPick: async items => f.choose ? items[f.pickIndex ?? (f.configs.length ? items.length - 1 : 0)] : undefined, showInformationMessage: async message => { f.notifications.push(message); return undefined; },
+      setStatusBarMessage: (message, timeout) => { f.notifications.push({ message, timeout }); return { dispose() {} }; },
       showErrorMessage: async message => { f.jdkNotifications.push(message); } },
     commands: { executeCommand: async (...args) => { f.commands ??= []; f.commands.push(args); } },
     debug: {
@@ -1487,18 +1488,19 @@ test('android-build run installs selected package and stop owns original serial'
   await f.controller.dispose();
 });
 
-// 功能点：Debug Attach 目标进程未启动时停止操作并显示双通道错误。
-// 受影响对象：AndroidBuildController.execute/handle、调试启动边界、VS Code 通知和 Device Tools 构建状态。
+// 功能点：Debug Attach 目标进程未启动时停止操作并显示非模态通知。
+// 受影响对象：AndroidBuildController.execute/handle、调试启动边界、VS Code 状态栏通知和 Device Tools 构建状态。
 // 复现路径：刷新可调试变体，在目标包没有可附加进程时点击 Debug Attach。
-// 测试范围：目标进程不存在的异常路径、零调试会话、操作清理和错误状态回归。
+// 测试范围：目标进程不存在的异常路径、通知不弹窗、零调试会话、操作清理和错误状态回归。
 // 执行入口：node --test --test-name-pattern="debug attach reports" tests/android-build.test.js。
-// 预期结果：只显示一次错误通知，信息栏为 Failed 且保留错误，操作结束且不建立调试会话。
-// 判据：通知、状态、错误、busy/running/activeAction 和调试调用断言全部匹配。
+// 预期结果：只发送一次 5 秒状态栏通知，不调用错误弹窗；信息栏为 Failed 且保留错误，操作结束且不建立调试会话。
+// 判据：状态栏通知内容/时长、错误弹窗调用数、状态、busy/running/activeAction 和调试调用断言全部匹配。
 test('android-build debug attach reports an unavailable target process', async t => {
   const f = fixture(t); await f.action('refresh');
   f.debugFailure = f.attachError;
   await assert.rejects(f.action('debugAttach', undefined, 'phone'), /target process is not running/);
-  assert.deepEqual(f.jdkNotifications, ['Android Attach target process is not running: com.example.app']);
+  assert.deepEqual(f.notifications, [{ message: 'Android Attach target process is not running: com.example.app', timeout: 5000 }]);
+  assert.deepEqual(f.jdkNotifications, []);
   assert.equal(f.debugCalls.length, 0);
   assert.equal(f.last().status, 'Failed');
   assert.match(f.last().error, /target process is not running/);

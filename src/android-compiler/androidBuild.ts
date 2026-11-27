@@ -779,7 +779,7 @@ export class AndroidBuildController implements vscode.Disposable {
           onStartupCleanup: cleanup => { operation.debugCleanup = cleanup; },
           ...(toolbarAttach ? { onSessionStop: (stop: NonNullable<Operation['stopDebugSession']>) => { operation.stopDebugSession = stop; } } : {}) });
       } catch (error) {
-        if (action === 'debugAttach' && error instanceof AndroidAttachTargetUnavailable) void vscode.window.showErrorMessage(error.message);
+        if (action === 'debugAttach' && error instanceof AndroidAttachTargetUnavailable) vscode.window.setStatusBarMessage(error.message, 5000);
         throw error;
       }
       owned = session;
