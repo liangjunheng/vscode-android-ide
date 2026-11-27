@@ -37,7 +37,10 @@ export class NativeForwardLease {
   /** 功能：生成当前适配器独占日志命令；输出带转义路径的LLDB命令；验证：native-forward-lease.test.js。 */
   get command(): string { return 'log enable -f "' + this.logFile.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '" lldb platform'; }
 
-  /** 功能：仅释放日志证明且当前仍匹配的自有映射；输出幂等结果和全部错误，失败保留日志证据；验证：native-forward-lease.test.js及真机精确基线断言。 */
+  /** 功能：仅释放日志证明且当前仍匹配的自有映射，再移除本地证据目录。
+   * 输出：共享关闭结果；转发回收成功后，若专属日志仍被占用则保留文件并记录警告，其他错误继续传播。
+   * 验证：node --test tests/native-forward-lease.test.js，覆盖精确转发回收及专属日志占用。
+   */
   close(): Promise<void> {
     return this.closing ??= (async () => {
       const text = await fs.readFile(this.logFile, 'utf8');
@@ -70,7 +73,16 @@ export class NativeForwardLease {
         } catch (error) { errors.push(error); }
       }
       if (errors.length) throw new AggregateError(errors, 'Native forward cleanup failed; evidence: ' + this.logFile);
-      await fs.rm(this.directory, { recursive: true });
+      try {
+        await fs.rm(this.directory, { recursive: true });
+      } catch (error) {
+        const failure = error as NodeJS.ErrnoException;
+        if (process.platform === 'win32' && failure.code === 'EBUSY' && failure.syscall === 'unlink' && failure.path === this.logFile) {
+          console.warn('W: Native platform log remains locked; device forward cleanup completed:', this.logFile, error);
+          return;
+        }
+        throw error;
+      }
     })();
   }
 }
