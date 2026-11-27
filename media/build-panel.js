@@ -252,8 +252,8 @@ function initBuildPanel(send) {
   }
 
   // 功能：根据宿主快照更新设备工具栏的四个动作及 Logcat 原有运行控件。
-  // 输入：操作归属、忙碌与清理状态、设备及 AGP 变体能力；前置条件是共享控件已初始化。
-  // 输出：按加载/运行矩阵启用动作；角标只跟随所属操作，清理时保留，失败时清除；Logcat 行为保持不变。
+  // 输入：项目/变体真实选择、操作归属、忙碌与清理状态、设备及 AGP 能力；前置条件是共享控件已初始化。
+  // 输出：无有效项目或变体时四个按钮统一禁用；其余按运行矩阵启用，角标只跟随所属操作；Logcat 行为不变。
   // 验证：node --test tests/build-panel-ui.test.js；LOGCAT_BROWSER=1 node --test tests/logcat-browser.test.js。
   function render() {
     const stoppable = state.busy || state.running || state.stopping;
@@ -335,7 +335,7 @@ function initBuildPanel(send) {
   if (debugLaunch) debugLaunch.onclick = () => { if (!debugLaunch.disabled) action('debugLaunch'); };
   if (debugAttach) debugAttach.onclick = () => { if (!debugAttach.disabled) action('debugAttach'); };
   if (stop) stop.onclick = () => { if (!stop.disabled) action('stop'); };
-  // Device Tools 仅绑定设备视图与运行调试动作；Logcat 和刷新入口由 VS Code 视图标题栏提供。
+  // Device Tools 仅绑定设备视图与构建动作；Logcat 入口由 VS Code 视图标题栏命令提供。
   if (deviceTools) {
     // 功能：在用户切换项目时先关闭旧项目变体搜索，再发送原有项目动作。
     // 输入：项目 select 的 change 事件；前置条件是 Device Tools 已初始化。

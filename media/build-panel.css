@@ -1,15 +1,20 @@
 
 #tabs{flex-direction:column;gap:5px;padding:8px;border-bottom:1px solid var(--vscode-panel-border,#444)}
-.build-project-row{display:flex;align-items:center;gap:6px;min-width:0;height:25px}
-.build-project-row>.codicon{color:var(--vscode-testing-iconPassed,#73c991);flex:none}
-.build-loading{color:var(--vscode-descriptionForeground);font-size:14px;flex:0 0 16px}.build-loading[hidden]{display:none!important}
-#build-project{appearance:none;-webkit-appearance:none;border:0;background:transparent;min-width:0;flex:1;color:inherit;font:inherit;text-overflow:ellipsis;cursor:pointer}#build-project:focus-visible,#build-target:focus-visible{outline:0;box-shadow:0 0 0 1px var(--vscode-focusBorder);border-radius:4px}
-#build-root-count{flex:none;color:var(--vscode-descriptionForeground);font-size:10px;white-space:nowrap}
 .build-surface{display:flex;flex-direction:column;gap:5px;border:1px solid var(--vscode-panel-border,#444);border-radius:6px;padding:6px;min-width:0;background:var(--vscode-editorWidget-background)}
-.build-target-toolbar{display:flex;align-items:center;gap:1px;min-width:0;width:100%}
-.build-target-row{display:flex;align-items:center;gap:6px;height:29px;border:1px solid var(--vscode-dropdown-border,var(--vscode-panel-border,#444));border-radius:4px;padding:0 6px;background:var(--vscode-dropdown-background);min-width:0;flex:1 1 0;anchor-name:--variant-row}
-.build-target-control{display:flex;align-items:center;gap:3px;min-width:0;flex:1;height:100%}
-#build-target{border:0;background:transparent;color:var(--vscode-dropdown-foreground);font:inherit;min-width:0;width:100%;height:100%;flex:1}
+/* Project 与 Variant 共用同一按钮外框及原生 popup 风格；Project 位于 Variant 正上方。验证：build-panel-ui 与 Device Tools run mode 浏览器入口。 */
+.build-project-row,.build-target-row{display:flex;align-items:center;gap:6px;height:29px;border:1px solid var(--vscode-dropdown-border,var(--vscode-panel-border,#444));border-radius:4px;padding:0 6px;background:var(--vscode-dropdown-background);min-width:0;box-sizing:border-box}
+.build-project-row{width:100%;anchor-name:--project-row}
+.build-project-row>.codicon,.build-target-row>.codicon{color:var(--vscode-testing-iconPassed,#73c991);width:16px;height:16px;flex:0 0 16px;padding:0;margin:0;align-items:center;justify-content:center;box-sizing:border-box}
+.build-project-control,.build-target-control{display:flex;align-items:center;gap:3px;min-width:0;flex:1;height:100%}
+.build-loading{color:var(--vscode-descriptionForeground);font-size:14px;flex:0 0 16px}.build-loading[hidden]{display:none!important}
+#build-project,#build-target{border:0;background:transparent;color:var(--vscode-dropdown-foreground);font:inherit;min-width:0;width:100%;height:100%;flex:1}
+#build-project:focus-visible,#build-target:focus-visible{outline:0;box-shadow:0 0 0 1px var(--vscode-focusBorder);border-radius:4px}
+#build-root-count{flex:none;color:var(--vscode-descriptionForeground);font-size:10px;white-space:nowrap}
+.build-target-toolbar{display:flex;align-items:flex-end;gap:1px;min-width:0;width:100%}
+.build-selection-column{display:flex;flex-direction:column;gap:5px;min-width:0;flex:1 1 0}
+.build-target-row{width:100%;anchor-name:--variant-row}
+/* Project popup 与 Variant popup 使用各自父行的完整宽度，避免长项目路径撑宽面板。 */
+#build-project::picker(select){position-anchor:--project-row;width:anchor-size(width);min-width:anchor-size(width);max-width:min(anchor-size(width),calc(100vw - 8px));max-height:min(320px,calc(100vh - 8px))}
 /* 仅 variants 原生弹窗使用搜索；零时长 :open 动画通知开合，无定时器或视觉动画。验证入口：tests/build-panel-ui.test.js、tests/logcat-browser.test.js的 variants search 场景。 */
 #build-target{animation:variant-search-closed 0s}
 #build-target:open{animation-name:variant-search-open}
@@ -40,8 +45,8 @@
 #build-run{width:26px;height:26px;min-width:26px;flex:0 0 26px;justify-content:center;padding:0;background:var(--vscode-button-secondaryBackground);font:inherit}
 /* Run 的专用背景优先级高于全局按钮，启用时显式恢复悬停和按下反馈，禁用时维持原背景；验证：toolbar activity 浏览器入口。 */
 #build-run:not(:disabled):hover,#build-run:not(:disabled):active{background:var(--vscode-toolbar-hoverBackground)}
-/* 窄面板将调试组移至下一行，保留变体文字空间及所有按钮命中区；验证入口：tests/logcat-browser.test.js 的240px布局。 */
-@media(max-width:260px){.build-target-toolbar{flex-wrap:wrap;justify-content:flex-end}.build-target-toolbar>.build-target-row{flex-basis:100%}}
+/* 窄面板将调试组移至选择器列下方，Project 与 Variant 仍保持等宽；验证入口：tests/logcat-browser.test.js 的240px布局。 */
+@media(max-width:260px){.build-target-toolbar{flex-wrap:wrap;justify-content:flex-end}.build-selection-column{flex-basis:100%}}
 #build-run .codicon{color:var(--vscode-testing-iconPassed,#73c991)}
 .build-debug-controls{display:flex;align-items:center;gap:1px;min-width:0;width:auto;height:29px;flex:0 0 auto;padding:0;border:0;border-radius:0;background:transparent;box-sizing:border-box}
 /* 8px Loading在按钮右下角距右边、下边各2px，透明度90%；5px蓝点距右边、下边各5px；保持26px命中区。验证：tests/logcat-browser.test.js 的 toolbar activity 定位、几何、交互和坐标点击。 */
@@ -61,8 +66,8 @@
 .build-debug-attach-image svg{display:block;width:18px;height:18px}
 .build-device-row{display:flex;align-items:center;gap:4px;min-width:0}
 #tab{height:28px;gap:6px;padding:2px 6px;flex:1}
-/* 与构建风味共用16px图标槽及零内边距；Attach图标为18px；Device Tools browser回归对比真机/模拟器的尺寸、左留白和文字间距。 */
-.build-target-row>.codicon,#tab>#tic-d,#tab>#tic-l{width:16px;height:16px;flex:0 0 16px;padding:0;margin:0;align-items:center;justify-content:center;box-sizing:border-box}
+/* 设备与两个构建选择器共用16px图标槽及零内边距；Attach图标为18px；Device Tools browser回归对比尺寸、左留白和文字间距。 */
+#tab>#tic-d,#tab>#tic-l{width:16px;height:16px;flex:0 0 16px;padding:0;margin:0;align-items:center;justify-content:center;box-sizing:border-box}
 #tab svg{display:block;width:16px;height:16px;padding:0;margin:0;flex:none}
 #tab #dev{padding-inline-start:0}
 #tab #tdot{display:none!important}

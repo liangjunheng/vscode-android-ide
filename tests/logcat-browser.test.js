@@ -73,16 +73,18 @@ async function fixture() {
   return { html, icons, css, scripts };
 }
 
-// 功能：在浏览器启动前生成Device Tools构建栏资源；输入生产runningDevices模板、CSS及图标文件；输出无Logcat脚本、仅一次build panel初始化的完整页面；验证：run mode用例的单次sync、选择消息及页面零异常断言。
+// 功能：在浏览器启动前生成 Device Tools 的完整静态 DOM；输入生产 runningDevices 模板、CSS 及图标文件；输出不执行宿主内联脚本、仅初始化一次 build panel 的页面。
+// 验证：run mode 用例断言 #tabs、Explorer、投屏主体和状态栏的真实父子边界，以及单次 sync、选择消息和页面零异常。
 async function deviceToolsFixture() {
   const source = await fs.readFile(path.join(root, 'src/runningDevices.ts'), 'utf8');
   const icons = {};
   for (const name of await fs.readdir(path.join(root, 'media/icons'))) {
     if (name.endsWith('.svg')) icons[name.slice(0, -4)] = await fs.readFile(path.join(root, 'media/icons', name), 'utf8');
   }
-  const start = source.indexOf('<div id="tabs"'), end = source.indexOf('<section id="device-explorer"');
-  assert.ok(start >= 0 && end > start, '找到生产Device Tools构建栏模板');
-  const markup = source.slice(start, end).replace(/\$\{icons\['([^']+)'\]\}/g, (_, key) => { assert.ok(Object.hasOwn(icons, key), key); return icons[key]; });
+  const start = source.indexOf('<div id="tabs"'), end = source.indexOf('<script>', start);
+  assert.ok(start >= 0 && end > start, '找到生产 Device Tools 完整静态模板');
+  const markup = source.slice(start, end).replace(/\$\{icons\['([^']+)'\]\}/g, (_, key) => { assert.ok(Object.hasOwn(icons, key), key); return icons[key]; })
+    .replace(/\$\{art\.(?:dark|light)\}/g, '');
   assert.ok(!markup.includes('${'), '生产模板图标全部解析');
   const iconsCSS = (await fs.readFile(path.join(root, 'media/codicons/codicon.css'), 'utf8')).replace(/url\([^)]*\)/g,
     'url(data:font/ttf;base64,' + (await fs.readFile(path.join(root, 'media/codicons/codicon.ttf'))).toString('base64') + ')');
@@ -90,7 +92,7 @@ async function deviceToolsFixture() {
     + await fs.readFile(path.join(root, 'media/build-panel.css'), 'utf8') + await fs.readFile(path.join(root, 'media/dropdowns.css'), 'utf8');
   const panel = await fs.readFile(path.join(root, 'media/build-panel.js'), 'utf8');
   return {
-    html: '<!DOCTYPE html><html><head><meta charset="utf-8"></head><body>' + markup + '<section id="device-explorer" hidden></section></body></html>',
+    html: '<!DOCTYPE html><html><head><meta charset="utf-8"></head><body>' + markup + '</body></html>',
     css, scripts: [panel + ';initBuildPanel(message=>window.__hostMessages.push(message));'],
   };
 }
@@ -214,12 +216,12 @@ async function browserBase(t, data, signal) {
 }
 
 /**
- * 功能点：Device Tools 在 Logcat 按钮下方错误信息之后显示蓝色 edit config。
+ * 功能点：Device Tools 在设备选择行下方的错误信息之后显示蓝色 edit config。
  * 受影响对象：真实构建模板、状态行、initBuildPanel 和宿主消息。
  * 复现路径：启用 Edge 运行真实模板，在 240px 面板宽度下投递长 JDK 错误并点击；再投递普通错误及成功。
  * 测试范围：主题蓝色、同一行与顺序、长文字省略、原生鼠标/键盘、隐藏前后布局及消息数量。
  * 执行入口：LOGCAT_BROWSER=1 node --test --test-name-pattern="Device Tools edit config status row" tests/logcat-browser.test.js。
- * 预期结果：入口紧随错误且与 Logcat 按钮位于不同的正确行；普通错误不提供入口。
+ * 预期结果：入口紧随错误且位于构建操作栏下方；普通错误不提供入口。
  * 判据：实际几何、CSS、命中消息及截图一致，页面无异常。
  */
 test('Device Tools edit config status row keeps the blue action after the Gradle error', { skip: !enabled, timeout: 60000 }, async t => {
@@ -232,9 +234,9 @@ test('Device Tools edit config status row keeps the blue action after the Gradle
   await page.post({ ...snapshot, error, canEditGradleJavaHome: true });
   const geometry = await page.evaluate(`(() => {
     const message=document.getElementById('build-status'), edit=document.getElementById('build-edit-config'),
-      logcat=document.getElementById('build-logcat'), m=message.getBoundingClientRect(), b=edit.getBoundingClientRect(), l=logcat.getBoundingClientRect();
+      device=document.querySelector('.build-device-row'), m=message.getBoundingClientRect(), b=edit.getBoundingClientRect(), a=device.getBoundingClientRect();
     return { text:edit.textContent, color:getComputedStyle(edit).color, after:message.nextElementSibling===edit && b.left>=m.right,
-      below:b.top>=l.bottom, sameRow:Math.abs((b.top+b.bottom)-(m.top+m.bottom))<=2, fits:b.right<=edit.parentElement.getBoundingClientRect().right,
+      below:b.top>=a.bottom, sameRow:Math.abs((b.top+b.bottom)-(m.top+m.bottom))<=2, fits:b.right<=edit.parentElement.getBoundingClientRect().right,
       title:message.title, clipped:message.scrollWidth>message.clientWidth, height:edit.parentElement.getBoundingClientRect().height,
       x:(b.left+b.right)/2, y:(b.top+b.bottom)/2 };
   })()`);
@@ -454,13 +456,23 @@ test('Device Tools run mode browser matches device picker and icon-only actions'
   assert.ok(pixelComparison.maxError<=3,JSON.stringify(pixelComparison));
   assert.equal(pixelComparison.cornerAlpha,0);
   const state={type:'buildState',projects:[{id:'root',label:'Project'}],project:'root',targets:[{id:':app:Debug',label:'DebugApp',kind:'application',buildable:true,debuggable:true,installable:true}],target:':app:Debug',targetVariant:'Debug',targetBuildable:true,targetDebuggable:true,targetInstallable:true,runMode:'run',runModes:[{id:'run',label:'app',action:'run'},...Array.from({length:6},(_,index)=>({id:'debug-'+index,label:'Android debug configuration '+index,action:'debug'}))],busy:false,running:false,status:'Ready'};
+  assert.deepEqual(await page.evaluate('(()=>{const body=document.body,tabs=document.getElementById("tabs");return {tabs:tabs.parentElement===body,explorer:document.getElementById("device-explorer").parentElement===body,wrap:document.getElementById("wrap").parentElement===body,status:document.getElementById("status").parentElement===body}})()'),{tabs:true,explorer:true,wrap:true,status:true});
   await page.post(state);await page.post({type:'devices',serial:'phone'});
   await page.evaluate('document.getElementById("dev").appendChild(Object.assign(document.createElement("option"),{value:"phone",textContent:"Android device"}));document.getElementById("dev").value="phone"');
   for(const theme of ['dark','light'])for(const width of [240,360,480]){
     await page.viewport(width);
-    await page.evaluate('document.body.className='+JSON.stringify('vscode-'+theme)+';document.body.style.setProperty("--vscode-menu-background",'+JSON.stringify(theme==='light'?'#fff':'#252526')+');document.body.style.setProperty("--vscode-menu-foreground",'+JSON.stringify(theme==='light'?'#202020':'#ccc')+');document.body.style.setProperty("--vscode-dropdown-background",'+JSON.stringify(theme==='light'?'#fff':'#333')+')');
-    const sizes=await page.evaluate('(()=>{const box=e=>{const r=e.getBoundingClientRect();const c=getComputedStyle(e);return{left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height,cssWidth:c.width,minWidth:c.minWidth,maxWidth:c.maxWidth,flex:c.flex,display:c.display}};const toolbar=document.querySelector(".build-target-toolbar"),target=document.getElementById("build-target"),run=document.getElementById("build-run"),controls=document.querySelector(".build-debug-controls");return{toolbar:box(toolbar),target:box(target),run:box(run),controls:box(controls)}})()');
+    await page.evaluate('document.body.className='+JSON.stringify('vscode-'+theme)+';document.body.style.setProperty("--vscode-menu-background",'+JSON.stringify(theme==='light'?'#fff':'#252526')+');document.body.style.setProperty("--vscode-menu-foreground",'+JSON.stringify(theme==='light'?'#202020':'#ccc')+');document.body.style.setProperty("--vscode-dropdown-background",'+JSON.stringify(theme==='light'?'#fff':'#333')+');document.querySelectorAll("select").forEach(select=>select.blur());document.activeElement?.blur()');
+    await page.mouse('mouseMoved',0,0);await page.frames();
+    const sizes=await page.evaluate('(()=>{const box=e=>{const r=e.getBoundingClientRect();const c=getComputedStyle(e);return{left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height,cssWidth:c.width,minWidth:c.minWidth,maxWidth:c.maxWidth,flex:c.flex,display:c.display,borderRadius:c.borderRadius,backgroundColor:c.backgroundColor,borderColor:c.borderColor}};const toolbar=document.querySelector(".build-target-toolbar"),column=document.querySelector(".build-selection-column"),project=document.getElementById("build-project"),projectRow=project.closest(".build-project-row"),target=document.getElementById("build-target"),targetRow=target.closest(".build-target-row"),run=document.getElementById("build-run"),controls=document.querySelector(".build-debug-controls");return{toolbar:box(toolbar),column:box(column),project:box(project),projectRow:box(projectRow),target:box(target),targetRow:box(targetRow),run:box(run),controls:box(controls)}})()');
     assert.equal(Math.round(sizes.run.width),26);assert.ok(sizes.toolbar.width>0);
+    assert.ok(sizes.projectRow.bottom<=sizes.targetRow.top,JSON.stringify({width,sizes}));
+    assert.ok(Math.abs(sizes.projectRow.left-sizes.targetRow.left)<=1,JSON.stringify({width,sizes}));
+    assert.equal(Math.round(sizes.projectRow.height),Math.round(sizes.targetRow.height));
+    assert.equal(Math.round(sizes.projectRow.width),Math.round(sizes.targetRow.width));
+    assert.ok(Math.abs(sizes.projectRow.width-sizes.column.width)<=1,JSON.stringify({width,sizes}));
+    assert.equal(sizes.projectRow.borderRadius,sizes.targetRow.borderRadius);
+    assert.equal(sizes.projectRow.backgroundColor,sizes.targetRow.backgroundColor);
+    assert.equal(sizes.projectRow.borderColor,sizes.targetRow.borderColor);
     await page.evaluate('document.body.style.setProperty("--vscode-icon-foreground",'+JSON.stringify(theme==='light'?'#333333':'#dddddd')+')');
     const attachGeometry=await page.evaluate('(()=>{const e=document.querySelector("#build-debug-attach-image svg"),r=e.getBoundingClientRect(),c=getComputedStyle(e);return{width:r.width,height:r.height,fill:c.fill,background:c.backgroundColor}})()');
     assert.equal(attachGeometry.width,18);assert.equal(attachGeometry.height,18);
@@ -468,7 +480,7 @@ test('Device Tools run mode browser matches device picker and icon-only actions'
     assert.equal(attachGeometry.background,'rgba(0, 0, 0, 0)');
     const properties=['backgroundColor','color','borderRadius','padding','borderWidth','boxShadow','maxHeight','overflowY','fontSize'];
     const styles=[];
-    for(const id of ['dev','build-target']){
+    for(const id of ['dev','build-project','build-target']){
       const point=await page.evaluate('(()=>{const r=document.getElementById('+JSON.stringify(id)+').getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()');
       await page.mouse('mousePressed',point.x,point.y);await page.mouse('mouseReleased',point.x,point.y);await page.frames();
       const actual=await page.evaluate('(()=>{const s=document.getElementById('+JSON.stringify(id)+'),p=getComputedStyle(s,"::picker(select)"),o=getComputedStyle(s.selectedOptions[0]),r=s.getBoundingClientRect(),first=s.options[0].getBoundingClientRect();return{open:s.matches(":open"),appearance:getComputedStyle(s).appearance,popup:Object.fromEntries('+JSON.stringify(properties)+'.map(k=>[k,p[k]])),option:{height:o.minHeight,padding:o.padding,radius:o.borderRadius,background:o.backgroundColor,check:getComputedStyle(s.selectedOptions[0],"::checkmark").content},left:r.left,firstLeft:first.left,firstRight:first.right,inset:parseFloat(p.paddingLeft)+parseFloat(p.borderLeftWidth)}})()');
@@ -476,10 +488,10 @@ test('Device Tools run mode browser matches device picker and icon-only actions'
       if(id==='build-target')await variantPickerGeometry(page);
       assert.ok(actual.firstLeft>=0&&actual.firstRight<=width,JSON.stringify({width,id,actual}));styles.push(actual);await page.key('Escape');
     }
-    assert.deepEqual(styles[0].popup,styles[1].popup);
-    const {check:deviceCheck,...deviceOption}=styles[0].option,{check:targetCheck,...targetOption}=styles[1].option;
-    assert.deepEqual(deviceOption,targetOption);
-    assert.equal(targetCheck,'none');assert.notEqual(deviceCheck,'none');
+    assert.deepEqual(styles[0].popup,styles[1].popup);assert.deepEqual(styles[1].popup,styles[2].popup);
+    const {check:deviceCheck,...deviceOption}=styles[0].option,{check:projectCheck,...projectOption}=styles[1].option,{check:targetCheck,...targetOption}=styles[2].option;
+    assert.deepEqual(deviceOption,projectOption);assert.deepEqual(projectOption,targetOption);
+    assert.equal(projectCheck,'none');assert.equal(targetCheck,'none');assert.notEqual(deviceCheck,'none');
     assert.ok(sizes.target.width>0,JSON.stringify({width,sizes}));
     if (width <= 260) assert.ok(sizes.controls.top >= sizes.target.bottom, JSON.stringify({width,sizes}));
     else assert.ok(sizes.controls.left >= sizes.target.right && Math.abs(sizes.controls.top - sizes.target.top) < 4,JSON.stringify({width,sizes}));
@@ -516,10 +528,10 @@ test('Device Tools run mode browser matches device picker and icon-only actions'
   await page.key('ArrowDown'); await page.key('Enter');
   assert.deepEqual(await page.evaluate('window.__hostMessages.slice(' + beforeTargetSelection + ')'), [{ type: 'buildPanel', action: 'target', value: ':app:CnPhoneRelease' }]);
   await page.post({ ...variants, target: ':app:CnPhoneRelease', targetVariant: 'CnPhoneRelease', targetDebuggable: false, targetInstallable: false });
-  assert.deepEqual(await page.evaluate('["build-debug-launch","build-debug-attach","build-run","build-install","build-build","build-target"].map(id=>document.getElementById(id).disabled)'), [true,true,true,true,false,false]);
+  assert.deepEqual(await page.evaluate('["build-debug-launch","build-debug-attach","build-run","build-target"].map(id=>document.getElementById(id).disabled)'), [true,true,true,false]);
   await page.screenshot('variants-release-controls');
   await page.post({ ...variants, targetInstallable: false });
-  assert.deepEqual(await page.evaluate('["build-debug-launch","build-debug-attach","build-run","build-install","build-build"].map(id=>document.getElementById(id).disabled)'), [true,false,true,true,false]);
+  assert.deepEqual(await page.evaluate('["build-debug-launch","build-debug-attach","build-run"].map(id=>document.getElementById(id).disabled)'), [true,false,true]);
   await page.post(variants);
   await page.post({...variants,stopping:true,activeAction:'debugLaunch'});
   assert.deepEqual(await page.evaluate('[...document.querySelectorAll(".build-debug-controls > button")].map(e=>e.disabled)'),[true,true,true,false]);
@@ -531,7 +543,7 @@ test('Device Tools run mode browser matches device picker and icon-only actions'
  * 功能点：工具栏颜色、右下Loading、右下蓝点及真实浏览器点击。
  * 受影响对象：Device Tools 生产模板、build-panel.js/css、三个启动按钮和 Stop。
  * 复现路径：Node>=22 与 Edge，240/480px、深浅主题下投递加载/运行/停止/失败快照，点击每个可用动作。
- * 测试范围：Stop启用红色/禁用主题灰色及禁用不发送动作，Run/Launch/Attach颜色、Run启用时悬停与按下反馈及禁用时保持背景、8px Loading右下各内缩2px及90%不透明度、5px蓝点右下各内缩5px及主图标中心可见、真实坐标命中区、状态矩阵、布局不跳动、禁用和零页面异常。
+ * 测试范围：无Gradle项目或无变体时四按钮全禁用，Stop启用红色/禁用主题灰色及禁用不发送动作，Run/Launch/Attach颜色、Run启用时悬停与按下反馈及禁用时保持背景、8px Loading右下各内缩2px及90%不透明度、5px蓝点右下各内缩5px及主图标中心可见、真实坐标命中区、状态矩阵、布局不跳动、禁用和零页面异常。
  * 执行入口：LOGCAT_BROWSER=1 node --test --test-name-pattern="toolbar activity" tests/logcat-browser.test.js。
  * 预期结果：绿色启动、可用Stop红色且禁用Stop灰色、Loading转蓝点，按钮矩阵与点击消息一致，停止保留角标后清除。
  * 判据：真实计算样式、矩形及宿主消息全部满足断言；不替代真机调试连接验证。
@@ -611,6 +623,10 @@ test('Device Tools browser toolbar activity colors and mode matrix', { skip: !en
     await page.post({ ...state, toolbarAction: 'debugAttach', running: true });
     await page.screenshot('toolbar-activity-' + theme + '-' + width);
   }
+  await page.post({ ...state, project: '', projects: [], target: '', targets: [], running: false, toolbarAction: undefined });
+  assert.deepEqual(await page.evaluate('Array.from(document.querySelectorAll(".build-debug-controls>button"),e=>e.disabled)'), [true, true, true, true]);
+  await page.post({ ...state, target: '', targets: [], running: false, toolbarAction: undefined });
+  assert.deepEqual(await page.evaluate('Array.from(document.querySelectorAll(".build-debug-controls>button"),e=>e.disabled)'), [true, true, true, true]);
   await page.post(state);
   assert.deepEqual(await page.evaluate('Array.from(document.querySelectorAll(".build-debug-controls>button:not(#build-stop)"),e=>e.dataset.activity)'), ['idle', 'idle', 'idle']);
   assert.deepEqual(await page.evaluate('window.__pageErrors'), []);
@@ -940,15 +956,15 @@ test('variant full names', { skip: !enabled, timeout: 60000 }, async t => {
 });
 
 /**
- * 功能点：真实原生变体能力尾图标、AND 筛选和独立 Build 交互。
- * 受影响对象：生产 Device Tools 模板、build-panel.js/css、dropdowns.css、原生 selectedcontent、双 Build、Run 和调试控件。
+ * 功能点：真实原生变体能力尾图标、AND 筛选和运行调试交互。
+ * 受影响对象：生产 Device Tools 模板、build-panel.js/css、dropdowns.css、原生 selectedcontent、Run 和调试控件。
  * 复现路径：Node>=22、支持 base-select 的 Edge；加载生产页面一次，投递四能力组合、库冲突和缺失能力，使用 CDP 真鼠标/键盘与宿主快照。
- * 测试范围：240/480px 深浅主题截图、popup 外宽/left 对齐父行、标签和尾图标分离、仅支持才显示、无前置槽/勾选、克隆不显示图标、AND 加文本、Space/Enter 完整按下释放、Tab/Escape、空结果、生命周期和无设备构建。
+ * 测试范围：240/480px 深浅主题截图、popup 外宽/left 对齐父行、标签和尾图标分离、仅支持才显示、无前置槽/勾选、克隆不显示图标、AND 加文本、Space/Enter 完整按下释放、Tab/Escape、空结果、生命周期和无设备运行状态。
  * 执行入口：LOGCAT_BROWSER=1 node --test --test-name-pattern="variant capabilities" tests/logcat-browser.test.js；LOGCAT_BROWSER_ARTIFACT_DIR 指定截图目录。
- * 预期结果：筛选不改值不发 target，按钮命中区不缩小；同项目保留筛选，关闭/项目变化/忙碌重置；库只允许 Build，两个 Build 禁用同步且真鼠标仅单发 build。
+ * 预期结果：筛选不改值不发 target，按钮命中区不缩小；同项目保留筛选，关闭/项目变化/忙碌重置；页面不产生 Build/Install 动作。
  * 判据：精确消息、能力矩阵、原生焦点、几何、计算样式均通过，页面无异常；截图需人工核对，不代表真机验证。
  */
-// 功能：验证原生尾图标、筛选、父行对齐及双 Build 行为。
+// 功能：验证原生尾图标、筛选、父行对齐及运行调试行为。
 // 输入：生产页面、显式能力矩阵与原生鼠标键盘事件。
 // 输出：能力和几何断言、精确消息及深浅宽窄截图。
 // 验证：上述 variant capabilities 浏览器定向入口。
@@ -1023,7 +1039,7 @@ test('variant capabilities', { skip: !enabled, timeout: 60000 }, async t => {
       for(const [key,value] of Object.entries({'menu-background':${JSON.stringify(bg)},'menu-foreground':${JSON.stringify(fg)},'dropdown-background':${JSON.stringify(bg)},'dropdown-foreground':${JSON.stringify(fg)},'input-background':${JSON.stringify(bg)},'input-foreground':${JSON.stringify(fg)},'descriptionForeground':${JSON.stringify(fg)},'focusBorder':'#007acc','menu-border':${JSON.stringify(light ? '#b8b8b8' : '#454545')}}))document.body.style.setProperty('--vscode-'+key,value);
       document.body.style.backgroundColor=${JSON.stringify(bg)};document.body.style.color=${JSON.stringify(fg)};})()`);
     const closed = await page.evaluate(`(() => {const box=e=>{const r=e.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height}};
-      const selected=document.querySelector('#build-target selectedcontent');return {overflow:document.documentElement.scrollWidth>innerWidth,
+      const selected=document.querySelector('#build-target selectedcontent'),tabs=document.getElementById('tabs');return {overflow:tabs.scrollWidth>tabs.clientWidth,
       controls:['build-target','build-run','build-debug-launch','build-debug-attach','build-stop'].map(id=>({id,...box(document.getElementById(id))})),
       text:selected.textContent,icons:[...selected.querySelectorAll('.variant-option-capabilities')].map(e=>({display:getComputedStyle(e).display,height:e.getBoundingClientRect().height})),visibleIcons:[...selected.querySelectorAll('.codicon')].filter(e=>e.getClientRects().length>0).length}})()`);
     assert.equal(closed.overflow, false); assert.equal(closed.text, targets[0].label); assert.equal(closed.icons.length, 1); assert.equal(closed.visibleIcons, 0);
@@ -1046,7 +1062,7 @@ test('variant capabilities', { skip: !enabled, timeout: 60000 }, async t => {
       options:[...s.options].map(option=>({text:option.textContent,label:box(option.querySelector('.variant-option-label')),badges:box(option.querySelector('.variant-option-capabilities')),
         children:[...option.children].map(child=>child.className),icons:[...option.querySelectorAll('.variant-option-capabilities .codicon')].map(icon=>({name:icon.className,...box(icon),font:getComputedStyle(icon).fontSize})),
         before:getComputedStyle(option,'::before').content,beforeDisplay:getComputedStyle(option,'::before').display,check:getComputedStyle(option,'::checkmark').content,checkDisplay:getComputedStyle(option,'::checkmark').display})),
-      other:['dev','build-project'].map(id=>{const option=document.getElementById(id).options[0];return {before:getComputedStyle(option,'::before').content,check:getComputedStyle(option,'::checkmark').content}})} })()`);
+      other:['dev','build-project'].map(id=>{const option=document.getElementById(id).options[0];return {id,before:getComputedStyle(option,'::before').content,check:getComputedStyle(option,'::checkmark').content}})} })()`);
     assert.ok(geometry.input.width>40&&geometry.input.height>=28,JSON.stringify(geometry)); assert.equal(geometry.input.font,'13px');
     assert.equal(geometry.input.color,light?'rgb(32, 32, 32)':'rgb(204, 204, 204)'); assert.equal(geometry.input.background,light?'rgb(255, 255, 255)':'rgb(37, 37, 38)');
     let right = geometry.input.right;
@@ -1064,7 +1080,8 @@ test('variant capabilities', { skip: !enabled, timeout: 60000 }, async t => {
       let iconRight=option.badges.left;
       for(const icon of option.icons) { assert.equal(icon.width,16); assert.equal(icon.font,'16px'); assert.ok(icon.left>=iconRight); iconRight=icon.right; }
     }
-    for(const other of geometry.other) { assert.notEqual(other.before,'none'); assert.notEqual(other.check,'none'); }
+    assert.notEqual(geometry.other[0].before,'none'); assert.notEqual(geometry.other[0].check,'none');
+    assert.deepEqual(geometry.other[1],{id:'build-project',before:'none',check:'none'});
     await page.screenshot('variant-capabilities-' + theme + '-' + width + '-open');
     await pointer('#' + buttonIds[0]); await pointer('#' + buttonIds[1]); await pointer('#' + buttonIds[2]); await query(' RELEASE ');
     assert.deepEqual((await view()).visible,[targets[0].id]); assert.equal((await view()).hiddenLayout,true);
@@ -1109,27 +1126,22 @@ test('variant capabilities', { skip: !enabled, timeout: 60000 }, async t => {
   await open();assert.deepEqual((await view()).visible,targets.map(item=>item.id));await page.key('Escape');
   assert.deepEqual(await page.evaluate('window.__hostMessages.slice('+baseline+')'),[]);
   await page.post({type:'devices',serial:'phone'});
-  for(const [index,expected] of [[0,[false,false,false,false,false,false]],[1,[false,false,true,true,false,true]],[2,[false,true,true,false,true,false]],[3,[false,true,true,true,true,true]],[4,[false,true,true,true,true,true]],[5,[true,true,true,true,true,true]],[6,[true,true,true,true,true,true]],[8,[true,false,false,false,false,false]]]) {
-    const item=targets[index],library=item.kind==='library';
-    await page.post({...state,target:item.id,targetBuildable:item.buildable,targetDebuggable:library?false:item.debuggable,targetInstallable:library?false:item.installable});
-    assert.deepEqual(await page.evaluate('["build-build","build-debug-launch","build-run","build-debug-attach","build-install"].map(id=>document.getElementById(id).disabled)'),expected.filter((_,index)=>index!==1),item.id);
+  for(const index of [0,1,2,3,4,5,6,8]) {
+    const item=targets[index],library=item.kind==='library',debuggable=library?false:item.debuggable===true,installable=library?false:item.installable===true;
+    await page.post({...state,target:item.id,targetBuildable:item.buildable,targetDebuggable:debuggable,targetInstallable:installable});
+    assert.deepEqual(await page.evaluate('["build-debug-launch","build-run","build-debug-attach"].map(id=>document.getElementById(id).disabled)'),[!(debuggable&&installable),!installable,!debuggable],item.id);
   }
   await page.post({type:'devices',serial:''});
   const libraryState={...state,target:targets[4].id,targetBuildable:true,targetDebuggable:false,targetInstallable:false};
   await page.post(libraryState);
-  assert.deepEqual(await page.evaluate('["build-run","build-debug-launch","build-debug-attach","build-install"].map(id=>document.getElementById(id).disabled)'),[true,true,true,true]);
-  for(const id of ['build-build']) {
-    const before=await page.evaluate('window.__hostMessages.length');await pointer('#'+id);
-    assert.deepEqual(await page.evaluate('window.__hostMessages.slice('+before+')'),[{type:'buildPanel',action:'build'}]);
-  }
+  assert.deepEqual(await page.evaluate('["build-run","build-debug-launch","build-debug-attach"].map(id=>document.getElementById(id).disabled)'),[true,true,true]);
   for(const change of [{busy:true,activeAction:'build'},{stopping:true},{targetBuildable:false},{targetBuildable:undefined}]) {
     await page.post({...libraryState,...change});
-    assert.deepEqual(await page.evaluate('["build-build","build-run"].map(id=>document.getElementById(id).disabled)'),[true,true]);
+    assert.deepEqual(await page.evaluate('["build-run"].map(id=>document.getElementById(id).disabled)'),[true]);
     const before=await page.evaluate('window.__hostMessages.length');
-    for(const id of ['build-build','build-run'])await pointer('#'+id);
-    assert.deepEqual(await page.evaluate('window.__hostMessages.slice('+before+')'),[],'禁用双 Build 和 Run 不发送 build/run/stop');
+    await pointer('#build-run');
+    assert.deepEqual(await page.evaluate('window.__hostMessages.slice('+before+')'),[],'禁用 Run 不发送 run/stop');
   }
-  await page.post(libraryState);assert.deepEqual(await page.evaluate('["build-build"].map(id=>document.getElementById(id).disabled)'),[false]);
   assert.equal(await page.evaluate('window.__hostMessages.filter(message=>message.action==="sync").length'),1);
   assert.deepEqual(await page.evaluate('window.__pageErrors'),[]);
 });
