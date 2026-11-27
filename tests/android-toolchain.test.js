@@ -13,11 +13,12 @@ function fixture() {
   return module.exports;
 }
 
-test('Native overrides isolate explicit SDK and NDK fields without reviving retired backend options', () => {
+test('Native 仅接受 NDK 覆盖，不启用已移除的后端选项', () => {
   const api = fixture();
-  const value = api.nativeToolchainOverrides({ sdkRoot: 'sdk', ndkRoot: 'ndk', lldbDapPath: 'retired' });
-  assert.deepEqual(JSON.parse(JSON.stringify(value)), { sdkRoot: 'sdk', ndkRoot: 'ndk' });
-  for (const input of [null, [], 42, { sdkRoot: '' }, { ndkRoot: 42 }]) assert.throws(() => api.nativeToolchainOverrides(input), /Invalid Native/);
+  const value = api.nativeToolchainOverrides({ ndkRoot: 'ndk', lldbDapPath: 'retired' });
+  assert.deepEqual(JSON.parse(JSON.stringify(value)), { ndkRoot: 'ndk' });
+  assert.throws(() => api.nativeToolchainOverrides({ sdkRoot: 'sdk' }), /Android SDK Setting/);
+  for (const input of [null, [], 42, { ndkRoot: 42 }]) assert.throws(() => api.nativeToolchainOverrides(input), /Invalid Native/);
 });
 
 test('Native ABI validation rejects unsupported or malformed candidates', () => {

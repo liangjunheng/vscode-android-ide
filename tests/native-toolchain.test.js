@@ -2,7 +2,7 @@
  * 功能点：Native 工具链来源、ABI 断言及 lldb-server 路径解析。
  * 受影响对象：resolveNativeToolchain、nativeToolchainOverrides、validateNativeAbis、findLldbServer。
  * 复现路径：Node>=22，加载真实模块并构造临时 SDK/NDK，仅隔离配置和文件权限边界，不执行二进制。
- * 测试范围：显式覆盖、项目配置、local.properties、运行时、环境和 SDK 布局、权限错误、canonical ABI 与宿主映射。
+ * 测试范围：共享 SDK 路径和项目归属、拒绝 launch SDK 覆盖、NDK 的 local.properties 与显式覆盖、SDK 布局、权限错误、ABI 与宿主映射。
  * 执行入口：node --test tests/native-toolchain.test.js。
  * 预期结果：选择明确来源，非法配置和读取错误直接失败，不用其他 ABI 替代目标进程架构。
  * 判据：路径、错误和读取范围断言全部成立；符号发现由 native-project-libraries.test.js 与 native-symbol-selection.test.js 覆盖。
@@ -20,12 +20,15 @@ const source = fs.readFileSync(path.join(__dirname, '../src/android-debugger/nat
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'native-toolchain-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const state = { local: {}, runtime: undefined, sdk: '', adb: 'adb', env: {}, reads: [], denied: undefined };
+  const state = { local: {}, runtime: undefined, sdk: '', sdkError: undefined, sdkRoots: [], env: {}, reads: [], denied: undefined };
   const module = { exports: {} };
   const disk = new Proxy(fs, { get(target, key) { if (key === 'readdirSync') return (directory, options) => { state.reads.push(directory); if (directory === state.denied) throw Object.assign(new Error('permission denied'), { code: 'EACCES' }); return fs.readdirSync(directory, options); }; if (key !== 'statSync') return target[key]; return file => { if (file === 'forbidden') throw Object.assign(new Error('permission denied'), { code: 'EACCES' }); return fs.statSync(file); }; } });
   vm.runInNewContext(transformSync(source, { loader: 'ts', format: 'cjs' }).code, { module, exports: module.exports, process: { platform: process.platform, env: state.env }, require(id) {
     if (id === 'node:fs') return disk;
-    if (id === '../../sdk') return { sdkRoot: () => state.sdk, adbPath: () => state.adb };
+    if (id === '../../sdk') return {
+      sdkRoot: projectRoot => { state.sdkRoots.push(projectRoot); if (state.sdkError) throw state.sdkError; return state.sdk; },
+      adbPath: () => state.runtime?.dependencies.adb ?? 'adb',
+    };
     if (id === '../../projectLocalConfig') return { readProjectLocalConfig: () => state.local };
     if (id === '../../runtimeContext') return { getRuntimeContext: () => state.runtime };
     return require(id);
@@ -42,27 +45,29 @@ test('Native toolchain honors project local then runtime and environment', t => 
   const f = fixture(t), localNdk = ndk(f.root, 'local'), bundled = ndk(f.root, 'runtime'), env = ndk(f.root, 'environment');
   const localAdb = file(path.join(f.root, 'local-adb')), runtimeAdb = file(path.join(f.root, 'runtime-adb'));
   f.state.local = { sdkPath: f.root, debugger: { ndkPath: localNdk, adbPath: localAdb } };
+  f.state.sdk = f.root;
   f.state.runtime = { dependencies: { ndkRoot: bundled, adb: runtimeAdb } }; f.state.env.ANDROID_NDK_ROOT = env;
   let result = f.api.resolveNativeToolchain(f.root);
   assert.equal(result.ndkRoot, localNdk); assert.equal(result.adb, localAdb); assert.equal(result.sdkRoot, f.root);
-  f.state.local = {}; result = f.api.resolveNativeToolchain(); assert.equal(result.ndkRoot, bundled); assert.equal(result.adb, runtimeAdb); assert.equal(result.sdkRoot, '');
+  f.state.local = {}; f.state.sdk = ''; result = f.api.resolveNativeToolchain(); assert.equal(result.ndkRoot, bundled); assert.equal(result.adb, runtimeAdb); assert.equal(result.sdkRoot, '');
   f.state.runtime = undefined; result = f.api.resolveNativeToolchain(); assert.equal(result.ndkRoot, env); assert.equal(result.adb, 'adb'); assert.equal(result.sdkRoot, '');
 });
 
-test('Native toolchain reads Android local.properties for SDK and NDK before runtime fallback', t => {
+test('Native 只从 local.properties 读取 NDK，不替换共享 SDK', t => {
   const f = fixture(t); const sdk = path.join(f.root, 'android-sdk'); const ndkRoot = ndk(f.root, 'android-ndk');
   fs.mkdirSync(sdk); fs.writeFileSync(path.join(f.root, 'local.properties'), 'sdk.dir=android-sdk\nndk.dir=android-ndk\n');
   const result = f.api.resolveNativeToolchain(f.root);
-  assert.equal(result.sdkRoot, sdk); assert.equal(result.ndkRoot, ndkRoot);
+  assert.equal(result.sdkRoot, ''); assert.equal(result.ndkRoot, ndkRoot);
+  assert.deepEqual(f.state.sdkRoots, [f.root]);
 });
 
 /**
- * 功能：验证 SDK 菜单保存后的项目值与 Native 既有自动来源共存。
- * 输入：同一项目 JSON、local.properties 和自动发现 SDK，逐项提供不同路径。
- * 输出：项目手动值优先，缺失后使用 sdk.dir，再使用通用自动发现；不创建或改写配置文件。
- * 验证：本文件定向入口；断言每步的完整 SDK 身份及原文件字节。
+ * 功能：验证 Native 原样使用共享解析的项目 SDK。
+ * 输入：故意冲突的项目 JSON、local.properties 和共享解析结果。
+ * 输出：只采用同项目的共享 SDK 结果，不创建或改写配置文件。
+ * 验证：本文件定向入口；断言完整 SDK 身份、项目根及原文件字节。
  */
-test('Native SDK keeps project manual priority and local.properties plus automatic discovery', t => {
+test('Native 只使用共享解析返回的项目 SDK', t => {
   const f = fixture(t);
   const manual = path.join(f.root, 'manual-sdk'), gradle = path.join(f.root, 'gradle-sdk'), automatic = path.join(f.root, 'automatic-sdk');
   for (const root of [manual, gradle, automatic]) fs.mkdirSync(root);
@@ -73,9 +78,11 @@ test('Native SDK keeps project manual priority and local.properties plus automat
   const original = 'sdk.dir=gradle-sdk\n';
   fs.writeFileSync(properties, original);
   f.state.local = { sdkPath: manual };
+  f.state.sdk = manual;
   assert.equal(f.api.resolveNativeToolchain(f.root).sdkRoot, manual);
   f.state.local = {};
-  assert.equal(f.api.resolveNativeToolchain(f.root).sdkRoot, gradle);
+  f.state.sdk = automatic;
+  assert.equal(f.api.resolveNativeToolchain(f.root).sdkRoot, automatic);
   assert.equal(fs.readFileSync(properties, 'utf8'), original);
   fs.rmSync(properties);
   assert.equal(f.api.resolveNativeToolchain(f.root).sdkRoot, automatic);
@@ -103,19 +110,24 @@ test('Native discovery keeps upstream SDK ndk and ndk-bundle layout with PATH AD
 test('Native explicit invalid paths and permission errors fail instead of silently falling back', t => {
   const f = fixture(t); const valid = ndk(f.root, 'valid'); f.state.env.ANDROID_NDK_ROOT = valid;
   assert.throws(() => f.api.resolveNativeToolchain(undefined, { ndkRoot: path.join(f.root, 'missing') }), /valid Android NDK/);
-  assert.throws(() => f.api.resolveNativeToolchain(undefined, { sdkRoot: path.join(f.root, 'missing') }), /SDK root/);
-  assert.throws(() => f.api.resolveNativeToolchain(undefined, { sdkRoot: 'forbidden' }), /permission denied/);
+  for (const code of ['ENOENT', 'EACCES']) {
+    const error = Object.assign(new Error('SDK lookup failed'), { code });
+    f.state.sdkError = error;
+    assert.throws(() => f.api.resolveNativeToolchain(f.root), failure => failure === error);
+  }
+  f.state.sdkError = undefined;
   f.state.local = { debugger: { adbPath: path.join(f.root, 'missing-adb') } }; assert.throws(() => f.api.resolveNativeToolchain(), /ENOENT/);
   f.state.local.debugger.adbPath = f.root; assert.throws(() => f.api.resolveNativeToolchain(), /Invalid Android ADB/);
 });
 
-test('Native launch overrides take precedence and ABI fields are validated before runtime use', t => {
+test('Native 拒绝 launch SDK 覆盖，保留 NDK 覆盖及 ABI 校验', t => {
   const f = fixture(t); const local = ndk(f.root, 'local'); const override = ndk(f.root, 'override');
   const localSdk = path.join(f.root, 'local-sdk'); const overrideSdk = path.join(f.root, 'override-sdk'); fs.mkdirSync(localSdk); fs.mkdirSync(overrideSdk);
   f.state.local = { sdkPath: localSdk, debugger: { ndkPath: local } };
-  const resolved = f.api.resolveNativeToolchain(f.root, { sdkRoot: overrideSdk, ndkRoot: override }); assert.equal(resolved.sdkRoot, overrideSdk); assert.equal(resolved.ndkRoot, override);
-  const parsed = f.api.nativeToolchainOverrides({ sdkRoot: overrideSdk, ndkRoot: override }); assert.equal(parsed.sdkRoot, overrideSdk); assert.equal(parsed.ndkRoot, override);
-  assert.throws(() => f.api.nativeToolchainOverrides({ sdkRoot: '' }), /non-empty path/);
+  f.state.sdk = localSdk;
+  const parsed = f.api.nativeToolchainOverrides({ ndkRoot: override }); assert.equal(parsed.ndkRoot, override);
+  const resolved = f.api.resolveNativeToolchain(f.root, parsed); assert.equal(resolved.sdkRoot, localSdk); assert.equal(resolved.ndkRoot, override);
+  for (const sdkRoot of [overrideSdk, '', 'auto']) assert.throws(() => f.api.nativeToolchainOverrides({ sdkRoot, ndkRoot: override }), /Android SDK Setting/);
   for (const abi of ['armeabi', 'armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64']) {
     assert.doesNotThrow(() => f.api.validateNativeAbis({ abiSupported: [abi], abi }));
   }

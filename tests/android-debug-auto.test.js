@@ -15,7 +15,7 @@ test('auto configuration preserves explicit engine options without mutating laun
   const input = { type: 'android-debug', name: 'debug', request: 'launch', sourcePaths: 'auto', projectRoot: 'auto', target: 'auto', apkPath: 'auto', native: { abi: 'auto', sdkRoot: 'auto', symbolSearchPaths: ['symbols'] }, java: { sourcePaths: 'auto', projectRoot: 'auto', port: 'auto', adapterJvmArgs: ['-Xmx512m'] } };
   const before = JSON.stringify(input), result = omitAuto(input);
   for (const field of ['sourcePaths', 'projectRoot', 'target', 'apkPath']) assert.equal(Object.hasOwn(result, field), false);
-  assert.equal(Object.hasOwn(result.native, 'abi'), false); assert.equal(Object.hasOwn(result.native, 'sdkRoot'), false);
+  assert.equal(Object.hasOwn(result.native, 'abi'), false); assert.equal(result.native.sdkRoot, 'auto');
   assert.equal(Object.hasOwn(result.java, 'sourcePaths'), false); assert.equal(Object.hasOwn(result.java, 'projectRoot'), false);
   assert.equal(result.java.port, 'auto'); assert.deepEqual(Array.from(result.native.symbolSearchPaths), ['symbols']);
   assert.notEqual(result.native, input.native); assert.notEqual(result.java, input.java);

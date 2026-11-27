@@ -151,7 +151,7 @@ test('一、规范化数字字符串 PID 并严格拒绝冲突与非法身份', 
 // 前置：Android、公共源码、Java 与 Native 可各有项目根；只校验 Android 根与设备归属一致。
 test('二、保留显式源码项目根语义并校验路径和命令结构', async t => {
   const f = await fixture(t);
-  const input = f.config({ androidProjectRoot: f.directory, projectRoot: 'common', java: { projectRoot: 'java' }, native: { projectRoot: 'native', sourcePaths: ['src'], symbolSearchPaths: ['obj'], sourceMap: { old: 'new' }, sdkRoot: f.sdk, ndkRoot: f.ndk } });
+  const input = f.config({ androidProjectRoot: f.directory, projectRoot: 'common', java: { projectRoot: 'java' }, native: { projectRoot: 'native', sourcePaths: ['src'], symbolSearchPaths: ['obj'], sourceMap: { old: 'new' }, ndkRoot: f.ndk } });
   const original = plain(input), connection = await f.connect(input);
   const nativeRoot = path.join(f.directory, 'native');
   assert.equal(connection.config.projectRoot, nativeRoot);

@@ -6,7 +6,7 @@ const { omitAuto } = require('./auto-config-loader.cjs')();
 test('auto configuration values are removed before dynamic resolution', () => {
   const input = { apkPath: 'auto', packageName: 'auto', launchActivity: 'auto', target: 'auto', serial: 'auto', native: { abi: 'auto', sdkRoot: 'auto', symbolSearchPaths: [] }, java: { sourcePaths: 'auto', port: 'auto' }, custom: 'keep' };
   const result = omitAuto(input);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), { native: { symbolSearchPaths: [] }, java: { port: 'auto' }, custom: 'keep' });
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), { native: { sdkRoot: 'auto', symbolSearchPaths: [] }, java: { port: 'auto' }, custom: 'keep' });
   assert.equal(input.packageName, 'auto'); assert.equal(input.native.abi, 'auto'); assert.equal(input.java.sourcePaths, 'auto');
 });
 

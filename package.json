@@ -440,9 +440,6 @@
                 "type": "object",
                 "description": "Configuration passed to the Native debugger.",
                 "properties": {
-                  "sdkRoot": {
-                    "type": "string"
-                  },
                   "ndkRoot": {
                     "type": "string"
                   },
@@ -596,9 +593,6 @@
                 "type": "object",
                 "description": "Configuration passed to the Native debugger.",
                 "properties": {
-                  "sdkRoot": {
-                    "type": "string"
-                  },
                   "ndkRoot": {
                     "type": "string"
                   },

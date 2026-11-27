@@ -210,7 +210,7 @@ test('manifest exposes only core Android debug configurations and real extension
   for (const request of ['attach', 'launch']) {
     const properties = parent.configurationAttributes[request].properties;
     assert.deepEqual(properties.mode.enum, ['native', 'java', 'dual']);
-    assert.deepEqual(Object.keys(properties.native.properties).sort(), ['sdkRoot', 'ndkRoot', 'abiSupported', 'abi', 'symbolSearchPaths'].sort());
+    assert.deepEqual(Object.keys(properties.native.properties).sort(), ['ndkRoot', 'abiSupported', 'abi', 'symbolSearchPaths'].sort());
     assert.deepEqual(properties.native.properties.abi.enum, ['auto', ...canonicalAbis]);
     assert.deepEqual(properties.native.properties.abiSupported.items.enum, canonicalAbis);
     assert.equal(properties.native.properties.abiSupported.minItems, 1);

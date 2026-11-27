@@ -6,8 +6,8 @@ import { getRuntimeContext } from '../../runtimeContext';
 
 export type AndroidAbi = 'armeabi' | 'armeabi-v7a' | 'arm64-v8a' | 'x86' | 'x86_64';
 export const androidAbis: readonly AndroidAbi[] = ['armeabi', 'armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64'];
-/** launch.json native 字段允许覆盖共享工具链；覆盖值只用于本次 Native 会话。 */
-export interface NativeToolchainOverrides { sdkRoot?: string; ndkRoot?: string; }
+/** launch.json 只允许为本次 Native 会话覆盖 NDK，不提供独立 SDK 路径。 */
+export interface NativeToolchainOverrides { ndkRoot?: string; }
 /** Native 使用与主工具共享的 ADB/SDK 路径，以及已安装 NDK；不包含自研调试后端。 */
 export interface NativeToolchain { adb: string; sdkRoot: string; ndkRoot: string; }
 
@@ -20,16 +20,17 @@ function directory(candidate: string): boolean {
 /** 检查 NDK 的原上游 LLVM 标记；native-toolchain.test.js 验证显式坏路径不能伪成功。 */
 function validNdk(candidate: string): boolean { return directory(candidate) && directory(path.join(candidate, 'toolchains', 'llvm')); }
 
-/** 解析 launch.json 覆盖、项目本地配置、Android local.properties 与共享 runtime；显式坏路径报错。
- * 回归：Node>=22，node --test tests/native-toolchain.test.js；断言 launch 覆盖、项目配置、local.properties、无 SDK 的显式 NDK 和 PATH。
+/**
+ * 功能：仅使用项目共享 SDK 解析结果，独立解析 Native 所需的 NDK 和 ADB。
+ * 输入：Android 项目根及本次会话的可选 NDK 路径。
+ * 输出：Native 工具链；共享 SDK 配置错误直接传播，不另选 SDK。
+ * 验证：node --test tests/native-toolchain.test.js tests/native-codelldb.test.js。
  */
 export function resolveNativeToolchain(projectRoot?: string, overrides?: NativeToolchainOverrides): NativeToolchain {
+  const sdk = sdkRoot(projectRoot);
   const local = readProjectLocalConfig(projectRoot);
-  const gradle = readGradleLocalProperties(projectRoot);
   const runtime = getRuntimeContext()?.dependencies;
-  const sdk = overrides?.sdkRoot ?? (local.sdkPath || gradle.sdkRoot || sdkRoot(projectRoot));
-  if (sdk && !directory(sdk)) throw new Error('Invalid Android SDK root: ' + sdk);
-  const explicitNdk = overrides?.ndkRoot ?? (local.debugger?.ndkPath || gradle.ndkRoot);
+  const explicitNdk = overrides?.ndkRoot ?? (local.debugger?.ndkPath || readGradleNdkRoot(projectRoot));
   const ndk = explicitNdk || runtime?.ndkRoot || process.env.ANDROID_NDK_ROOT || findNdk(sdk);
   if (!ndk || !validNdk(ndk)) throw new Error('Cannot determine valid Android NDK root' + (ndk ? ': ' + ndk : ''));
   const selectedSdkAdb = sdk ? path.join(sdk, 'platform-tools', process.platform === 'win32' ? 'adb.exe' : 'adb') : undefined;
@@ -40,25 +41,26 @@ export function resolveNativeToolchain(projectRoot?: string, overrides?: NativeT
   return { adb, sdkRoot: sdk, ndkRoot: path.resolve(ndk) };
 }
 
-/** 读取标准 Android local.properties，返回 sdk.dir/ndk.dir；缺失或格式无关项不影响其他工具链来源。
- * 回归：Node>=22 执行 node --test tests/native-toolchain.test.js，断言相对路径解析和 SDK/NDK 选择。 */
-function readGradleLocalProperties(projectRoot?: string): { sdkRoot?: string; ndkRoot?: string } {
-  if (!projectRoot) return {};
+/**
+ * 功能：只读取项目 local.properties 的 ndk.dir，不参与 SDK 选择。
+ * 输入：可选 Android 项目根。
+ * 输出：相对项目根解析的 NDK 路径；未设置则返回 undefined，真实读取错误继续抛出。
+ * 验证：node --test tests/native-toolchain.test.js。
+ */
+function readGradleNdkRoot(projectRoot?: string): string | undefined {
+  if (!projectRoot) return undefined;
   const filename = path.join(projectRoot, 'local.properties');
   let content: string;
   try { content = fs.readFileSync(filename, 'utf8'); } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw error;
   }
-  const values: Record<string, string> = {};
+  let value: string | undefined;
   for (const raw of content.split(/\r?\n/)) {
-    const line = raw.trim();
-    if (!line || line.startsWith('#') || line.startsWith('!')) continue;
-    const match = /^([^:=\s]+)\s*[:=]\s*(.*)$/.exec(line);
-    if (match) values[match[1]] = match[2].replace(/\\([\\: =])/g, '$1');
+    const match = /^ndk\.dir\s*[:=]\s*(.*)$/.exec(raw.trim());
+    if (match) value = match[1].replace(/\\([\\: =])/g, '$1').trim();
   }
-  const resolve = (value: string | undefined): string | undefined => value?.trim() ? path.resolve(projectRoot, value.trim()) : undefined;
-  return { sdkRoot: resolve(values['sdk.dir']), ndkRoot: resolve(values['ndk.dir']) };
+  return value ? path.resolve(projectRoot, value) : undefined;
 }
 
 /** 复用上游 SDK ndk、ndk-bundle 及逆字典序版本发现，不下载 NDK；native-toolchain.test.js 覆盖两个布局和缺失。 */
@@ -75,19 +77,20 @@ function findNdk(sdk: string): string | undefined {
   return undefined;
 }
 
-/** 解析 launch.json 的 native 工具链覆盖，拒绝空路径和错误类型。 */
+/**
+ * 功能：读取 launch.json 中本次 Native 会话的 NDK 覆盖，拒绝独立 SDK 配置。
+ * 输入：native 配置对象或 undefined。
+ * 输出：可选 NDK 路径；出现 sdkRoot 时提示改用 Android SDK Setting。
+ * 验证：node --test tests/native-toolchain.test.js tests/native-codelldb.test.js。
+ */
 export function nativeToolchainOverrides(native: unknown): NativeToolchainOverrides {
   if (native === undefined) return {};
   if (!native || typeof native !== 'object' || Array.isArray(native)) throw new Error('Invalid Native configuration: native must be an object');
-  const values = native as Record<string, unknown>;
-  const result: NativeToolchainOverrides = {};
-  for (const key of ['sdkRoot', 'ndkRoot'] as const) {
-    if (values[key] !== undefined) {
-      if (typeof values[key] !== 'string' || !values[key].trim()) throw new Error('Invalid Native ' + key + ': expected a non-empty path');
-      result[key] = values[key];
-    }
-  }
-  return result;
+  const { sdkRoot, ndkRoot } = native as Record<string, unknown>;
+  if (sdkRoot !== undefined) throw new Error('Remove native.sdkRoot from launch.json and use Android SDK Setting');
+  if (ndkRoot === undefined) return {};
+  if (typeof ndkRoot !== 'string' || !ndkRoot.trim()) throw new Error('Invalid Native ndkRoot: expected a non-empty path');
+  return { ndkRoot };
 }
 
 /** 功能：校验本次 Native ABI 断言；输入公开 native 配置；输出非法值直接失败，实际 ABI 仅来自目标 PID；验证：native-toolchain.test.js。 */

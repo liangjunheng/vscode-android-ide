@@ -35,8 +35,9 @@ function processId(value: unknown): number {
 
 /**
  * 功能：为已确认设备和 PID 准备 Native 连接；Dual 无库时明确不启用，Native-only 可无符号附加。
- * 输入：公开配置、真实目标身份、取消信号、项目目录及逐行诊断回调。
+ * 输入：公开配置、真实目标身份、取消信号、项目目录及逐行诊断回调；SDK 仅取 Android 项目的共享解析结果，配置只允许覆盖 NDK。
  * 输出：拥有 server/转发的连接，或 Dual 无项目符号时的 undefined；错误直接传播，不切换其他调试器。
+ * 验证：node --test tests/native-codelldb.test.js tests/native-toolchain.test.js。
  */
 export async function prepareNativeConnection(input: vscode.DebugConfiguration, pid: number, device: DebugDevice, signal: AbortSignal, folder: vscode.WorkspaceFolder | undefined, diagnostic: (message: string) => void): Promise<NativeConnection | undefined> {
   /** 功能：隔离单次诊断回调故障；输入阶段信息；输出诊断或 W 警告，不影响调试资源状态；验证：tests/native-codelldb.test.js。 */
@@ -82,7 +83,7 @@ export async function prepareNativeConnection(input: vscode.DebugConfiguration, 
   const stopOnEntry = options.stopOnEntry ?? false;
   if (typeof stopOnEntry !== 'boolean') throw new Error('Native stopOnEntry must be a boolean');
   const overrides = nativeToolchainOverrides(native);
-  for (const key of ['sdkRoot', 'ndkRoot'] as const) if (overrides[key] !== undefined) overrides[key] = absolutePath(overrides[key], projectRoot);
+  if (overrides.ndkRoot !== undefined) overrides.ndkRoot = absolutePath(overrides.ndkRoot, projectRoot);
   validateNativeAbis(native);
   report('读取目标 PID 的实际架构');
   const abi = await device.processAbi(packageName, pid, signal);
