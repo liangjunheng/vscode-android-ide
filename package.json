@@ -175,7 +175,8 @@
       },
       {
         "command": "android-ide.showLogcat",
-        "title": "Device Tools: Show Logcat"
+        "title": "Device Tools: Show Logcat",
+        "icon": "media/icons/logcat.svg"
       },
       {
         "command": "android-ide.extendedControls",
@@ -208,14 +209,19 @@
           "group": "navigation@2"
         },
         {
-          "command": "android-ide.refresh",
+          "command": "android-ide.showLogcat",
           "when": "view == android-ide.runningDevice",
           "group": "navigation@3"
         },
         {
-          "submenu": "android-ide.more",
+          "command": "android-ide.refresh",
           "when": "view == android-ide.runningDevice",
           "group": "navigation@4"
+        },
+        {
+          "submenu": "android-ide.more",
+          "when": "view == android-ide.runningDevice",
+          "group": "navigation@5"
         }
       ],
       "android-ide.more": [

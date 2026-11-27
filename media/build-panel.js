@@ -296,13 +296,9 @@ function initBuildPanel(send) {
       project.disabled = state.busy || state.stopping;
       target.disabled = state.busy || state.stopping || !state.targets.length;
       variantSearch.update(state.project);
-      const buildDisabled = !!(state.busy || state.stopping || state.targetBuildable !== true);
-      get('build-build').disabled = buildDisabled;
-      get('build-install').disabled = state.busy || state.stopping || !state.target || !serial || state.targetInstallable !== true;
       const gradleLoading = state.gradleLoading ?? (state.busy && !state.running);
       get('build-project-loading').hidden = !gradleLoading;
       get('build-target-loading').hidden = !gradleLoading;
-      get('build-logcat').disabled = false;
       get('build-device-loading').hidden = !state.deviceLoading;
       const mirrorVisible = viewMode === 'mirror';
       get('build-mirror').setAttribute('aria-pressed', String(mirrorVisible));
@@ -317,7 +313,6 @@ function initBuildPanel(send) {
       get('build-mirror').title = mirrorVisible ? 'Hide mirroring' : 'Show mirroring';
       get('build-mirror').setAttribute('aria-label', get('build-mirror').title);
       document.body.classList.toggle('mirror-hidden', !mirrorVisible);
-      get('build-refresh').disabled = gradleLoading;
       get('build-root-count').textContent = (state.projects || []).length + ' Gradle roots';
       status.textContent = state.error || state.status || 'No Gradle project';
       status.title = status.textContent;
@@ -340,7 +335,7 @@ function initBuildPanel(send) {
   if (debugLaunch) debugLaunch.onclick = () => { if (!debugLaunch.disabled) action('debugLaunch'); };
   if (debugAttach) debugAttach.onclick = () => { if (!debugAttach.disabled) action('debugAttach'); };
   if (stop) stop.onclick = () => { if (!stop.disabled) action('stop'); };
-  // Logcat 只绑定模式与启停；npm test build panel UI 验证删去控件无DOM依赖且 Device Tools 保留全部动作。
+  // Device Tools 仅绑定设备视图与运行调试动作；Logcat 和刷新入口由 VS Code 视图标题栏提供。
   if (deviceTools) {
     // 功能：在用户切换项目时先关闭旧项目变体搜索，再发送原有项目动作。
     // 输入：项目 select 的 change 事件；前置条件是 Device Tools 已初始化。
@@ -352,11 +347,6 @@ function initBuildPanel(send) {
     // 输出：仅发送一次既有 target 动作，搜索和清查询均不发送。
     // 验证：tests/build-panel-ui.test.js；tests/logcat-browser.test.js：搜索 Enter/失焦无动作、鼠标及原生 option Enter 单次动作。
     target.onchange = (event) => { if (event.target === target) action('target', target.value); };
-    for (const name of ['build', 'install', 'refresh', 'output']) {
-      const button = get('build-' + name);
-      button.onclick = () => { if (!button.disabled) action(name); };
-    }
-    get('build-logcat').onclick = () => send({ type: 'logcat' });
     // 功能：从状态行打开 JDK 配置；输入宿主已标记的 JDK 失败；输出固定消息，不拼接错误中的命令；验证：tests/build-panel-ui.test.js。
     editConfig.onclick = () => { if (!editConfig.hidden) send({ type: 'editGradleConfig' }); };
     // 设备选择框后的三个按钮共用唯一模式，重复点击选中项隐藏；device-view-mode及build-panel-ui回归断言互斥和消息。

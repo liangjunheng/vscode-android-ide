@@ -1,0 +1,39 @@
+/**
+ * 功能点：Device Tools 顶部标题栏动作和页面内重复按钮移除。
+ * 受影响对象：package.json view/title、RunningDeviceView 模板、build-panel.js 和 build-panel.css。
+ * 复现路径：Node>=22，读取扩展清单与生产源码，不启动 VS Code 或设备。
+ * 测试范围：Create/Wi-Fi/Logcat/Refresh/More 顺序、Logcat 图标、页面内 Build/Install/Refresh/Logcat/Output 缺失及无残留绑定样式。
+ * 执行入口：node --test tests/device-tools-title-actions.test.js。
+ * 预期结果：顶部原生标题栏承担 Logcat/Refresh，设备选择框下方不再产生五个旧按钮。
+ * 判据：菜单顺序精确相等，生产模板、脚本和 CSS 均不包含旧入口。
+ */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const root = path.resolve(__dirname, '..');
+const read = relative => fs.readFileSync(path.join(root, relative), 'utf8');
+
+test('Device Tools keeps Logcat and refresh in the native title bar only', () => {
+  const manifest = JSON.parse(read('package.json'));
+  const title = manifest.contributes.menus['view/title'];
+  assert.deepEqual(title.map(item => [item.command || item.submenu, item.group]), [
+    ['android-ide.createAvd', 'navigation@1'],
+    ['android-ide.pairDevice', 'navigation@2'],
+    ['android-ide.showLogcat', 'navigation@3'],
+    ['android-ide.refresh', 'navigation@4'],
+    ['android-ide.more', 'navigation@5'],
+  ]);
+  const logcat = manifest.contributes.commands.find(item => item.command === 'android-ide.showLogcat');
+  assert.equal(logcat.icon, 'media/icons/logcat.svg');
+
+  const template = read('src/runningDevices.ts');
+  for (const id of ['build-build', 'build-install', 'build-refresh', 'build-logcat', 'build-output']) {
+    assert.equal(template.includes(`id="${id}"`), false, id);
+  }
+  const panel = read('media/build-panel.js');
+  assert.doesNotMatch(panel, /get\(['"]build-(?:build|install|refresh|logcat|output)['"]\)/);
+  const css = read('media/build-panel.css');
+  assert.doesNotMatch(css, /\.build-actions|\.build-device-actions|#build-logcat/);
+});
