@@ -192,7 +192,7 @@
       },
       {
         "command": "android-ide.gradleSetting",
-        "title": "Gradle Setting"
+        "title": "Gradle JDK Setting"
       },
       {
         "command": "android-ide.androidSdkSetting",

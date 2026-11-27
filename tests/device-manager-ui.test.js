@@ -96,8 +96,9 @@ test('title selector replaces device list and registers only the mirror view', a
   assert.equal(menus.find(m => m.command === 'android-ide.refresh').group, 'navigation@4');
   assert.match(runningSource, /id=\"open-dm\"/);
   assert.match(runningSource, /send\(\{type:'openDM'\}\)/);
-  assert.match(runningSource, /#tab\{[^}]*border:1px solid var\(--vscode-dropdown-border/);
-  assert.match(runningSource, /#tab\{[^}]*border-radius:6px/);
+  const panelCss = fs.readFileSync(path.join(__dirname, '../media/build-panel.css'), 'utf8');
+  assert.match(panelCss, /#tab\{[^}]*height:29px[^}]*border:1px solid var\(--vscode-dropdown-border[^}]*border-radius:4px/);
+  assert.match(panelCss, /#dev::picker\(select\)\{position-anchor:--device-row;width:anchor-size\(width\)/);
   assert.match(runningSource, /#tab select\{background:transparent/);
   assert.match(runningSource, /#tab select:hover,#tab select:active\{background:transparent\}/);
   assert.match(runningSource, /#tab \.dot\{display:none\}/);

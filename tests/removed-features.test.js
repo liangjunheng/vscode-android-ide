@@ -71,13 +71,15 @@ test('Device Tools title menu places Logcat between Wi-Fi and refresh', () => {
   const targetStart = source.indexOf('<div class="build-target-row">', projectLineStart);
   const controlsStart = source.indexOf('<div class="build-debug-controls"', targetStart);
   const targetEnd = source.indexOf('<div class="build-device-row">', controlsStart);
-  assert.ok(surfaceStart >= 0 && surfaceStart < projectLineStart && projectLineStart < projectStart && projectStart < targetStart && targetStart < controlsStart && controlsStart < targetEnd, 'Project must be directly above Variant inside build-surface');
+  const statusStart = source.indexOf('<div class="build-status">', targetEnd);
+  assert.ok(surfaceStart >= 0 && surfaceStart < projectLineStart && projectLineStart < projectStart && projectStart < targetStart && targetStart < controlsStart && controlsStart < targetEnd && targetEnd < statusStart, 'Project、Variant与执行按钮、设备选择、状态信息必须依次位于 build-surface');
   const projectButtons = [...source.slice(projectLineStart, targetStart).matchAll(/<button id="([^"]+)"/g)].map(match => match[1]);
   assert.equal(source.slice(projectStart, targetStart).includes('id="build-project"'), true);
   assert.deepEqual(projectButtons, ['build-clean-project']);
   assert.match(source.slice(projectLineStart, targetStart), /<div class="build-project-row">[\s\S]*?<\/div><button id="build-clean-project"/);
   assert.match(source.slice(projectLineStart, targetStart), /codicon-trashcan/);
   assert.doesNotMatch(source.slice(targetStart, controlsStart), /id="build-(debug-mode|target-build|run)"/);
+  assert.ok(source.slice(targetStart, targetEnd).indexOf('id="build-target"') < source.slice(targetStart, targetEnd).indexOf('id="build-run"'));
   assert.deepEqual([...source.slice(controlsStart, targetEnd).matchAll(/<button id="([^"]+)"/g)].map(match => match[1]), ['build-run', 'build-debug-launch', 'build-debug-attach', 'build-stop']);
   const panel = read('media/build-panel.js');
   assert.doesNotMatch(panel, /get\(['"]build-(?:logcat|output)['"]\)/);

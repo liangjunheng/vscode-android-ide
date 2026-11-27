@@ -221,8 +221,8 @@ async function browserBase(t, data, signal) {
  * 复现路径：启用 Edge 运行真实模板，在 240px 面板宽度下投递长 JDK 错误并点击；再投递普通错误及成功。
  * 测试范围：主题蓝色、同一行与顺序、长文字省略、原生鼠标/键盘、隐藏前后布局及消息数量。
  * 执行入口：LOGCAT_BROWSER=1 node --test --test-name-pattern="Device Tools edit config status row" tests/logcat-browser.test.js。
- * 预期结果：入口紧随错误且位于构建操作栏下方；普通错误不提供入口。
- * 判据：实际几何、CSS、命中消息及截图一致，页面无异常。
+ * 预期结果：状态信息行紧随设备选择行且位于同一选择列内，入口紧随错误；普通错误不提供入口。
+ * 判据：状态行父节点为 build-selection-column、top 不小于设备行 bottom，实际几何、CSS、命中消息及截图一致，页面无异常。
  */
 test('Device Tools edit config status row keeps the blue action after the Gradle error', { skip: !enabled, timeout: 60000 }, async t => {
   const page = await browserBase(t, await deviceToolsFixture(), AbortSignal.timeout(45000));
@@ -236,13 +236,13 @@ test('Device Tools edit config status row keeps the blue action after the Gradle
     const message=document.getElementById('build-status'), edit=document.getElementById('build-edit-config'),
       device=document.querySelector('.build-device-row'), m=message.getBoundingClientRect(), b=edit.getBoundingClientRect(), a=device.getBoundingClientRect();
     return { text:edit.textContent, color:getComputedStyle(edit).color, after:message.nextElementSibling===edit && b.left>=m.right,
-      below:b.top>=a.bottom, sameRow:Math.abs((b.top+b.bottom)-(m.top+m.bottom))<=2, fits:b.right<=edit.parentElement.getBoundingClientRect().right,
+      below:b.top>=a.bottom, inColumn:edit.parentElement.parentElement.classList.contains('build-selection-column'), sameRow:Math.abs((b.top+b.bottom)-(m.top+m.bottom))<=2, fits:b.right<=edit.parentElement.getBoundingClientRect().right,
       title:message.title, clipped:message.scrollWidth>message.clientWidth, height:edit.parentElement.getBoundingClientRect().height,
       x:(b.left+b.right)/2, y:(b.top+b.bottom)/2 };
   })()`);
   assert.equal(geometry.text, 'edit config');
   assert.equal(geometry.color, 'rgb(58, 148, 188)');
-  assert.ok(geometry.after && geometry.below && geometry.sameRow && geometry.fits && geometry.clipped, JSON.stringify(geometry));
+  assert.ok(geometry.after && geometry.below && geometry.inColumn && geometry.sameRow && geometry.fits && geometry.clipped, JSON.stringify(geometry));
   assert.equal(geometry.height, height);
   assert.equal(geometry.title, error);
   await page.screenshot('device-tools-edit-config-status');
@@ -375,13 +375,13 @@ test('Explorer loading browser animates below column headers without a serial ro
 });
 
 /**
- * 功能点：Device Tools 设备长标签裁剪与设备/变体外框原生交互。
- * 受影响对象：生产 runningDevices 模板、renderDevices、dropdowns.css、设备标签与变体 picker。
- * 复现路径：启用 Edge，无需 ADB；读取生产资源，投递长设备标签、空态与模拟器，240/283/480px 深浅主题鼠标展开。
- * 测试范围：设备标签裁剪、16px 图标、刷新、hover/按下/展开边框；设备 picker 仍对齐 select，变体 picker 外框对齐父行。
+ * 功能点：Device Tools 设备选择行位于 variants 下方，并与 variants 共用选择框及弹窗风格。
+ * 受影响对象：生产 runningDevices 模板、renderDevices、build-panel.css、dropdowns.css、设备标签、设备与变体 picker。
+ * 复现路径：启用 Edge，无需 ADB；读取生产资源，投递长设备标签、空态与模拟器，240/283/480px 深浅主题鼠标展开设备与 variants。
+ * 测试范围：设备行 DOM 顺序、29px 同款外框、纯文本选项、同宽锚定弹窗、标签裁剪、物理/模拟器手机图标外层与 SVG 均为18px、构建图标保持16px、刷新及 hover/按下/展开边框。
  * 执行入口：LOGCAT_BROWSER=1 node --test --test-name-pattern="Device Tools browser clips" tests/logcat-browser.test.js。
- * 预期结果：设备标签不覆盖箭头，设备原有定位保持，变体外宽/left 与 build-target-row 一致。
- * 判据：文字、尺寸、颜色与真实 picker 几何断言全部匹配；截图供人工核验。
+ * 预期结果：设备行紧随 variants 区域并位于状态行上方；深浅主题和三种宽度下设备与 variants 外框/弹窗风格一致，手机图标为18×18px且标签不覆盖箭头。
+ * 判据：设备行 top 不小于 variants bottom，两个外框高度/圆角/背景/边框一致；两个 picker 外宽与各自父行及 left 误差不超过1px；设备 option 无前置图标和勾选槽；尺寸、文字与交互断言全部匹配。
  */
 // 功能：验证设备长标签和原生下拉外框，不改写生产布局。
 // 输入：真实模板、渲染函数及三类设备快照；前置条件是 Edge 可用。
@@ -398,11 +398,16 @@ test('Device Tools browser clips long device labels', {skip:!enabled,timeout:600
     await page.viewport(width);await page.evaluate('document.body.className='+JSON.stringify('vscode-'+theme)+';document.body.style.setProperty("--vscode-focusBorder","#007acc");document.body.style.setProperty("--vscode-dropdown-border","#555")');
     for(const devices of [[{serial:'fixture-device-with-long-serial',label:'Android development device with a long readable name',state:'device',physical:true}],[],[{serial:'emulator-5554',label:'Android development device with a long readable name',state:'device',physical:false}]]){
       await page.evaluate('(()=>{const dev=document.getElementById("dev"),tdot=document.getElementById("tdot"),msg=document.getElementById("msg"),img=document.getElementById("screen"),cv=document.getElementById("cv"),ctx=cv.getContext("2d");'+render+';renderDevices('+JSON.stringify({devices,serial:devices[0]?.serial})+')})()');await page.frames();
+      await page.evaluate('document.activeElement?.blur()');await page.mouse('mouseMoved',width-1,700);await page.frames();
       const b=await page.evaluate('(()=>{const s=document.getElementById("dev"),l=s.querySelector("selectedcontent"),r=s.getBoundingClientRect(),t=l.getBoundingClientRect(),a=getComputedStyle(s,"::picker-icon"),c=getComputedStyle(s);return{count:s.querySelectorAll("selectedcontent").length,text:l.textContent,selected:s.selectedOptions[0].textContent,width:t.width,right:t.right,selectRight:r.right,tabRight:document.getElementById("tab").getBoundingClientRect().right,arrowLeft:r.right-parseFloat(c.paddingRight)-parseFloat(a.width),clip:getComputedStyle(l).overflow,ellipsis:getComputedStyle(l).textOverflow,scroll:l.scrollWidth,client:l.clientWidth}})()');
       assert.equal(b.count,1);assert.equal(b.text,b.selected);assert.ok(b.width>0,JSON.stringify(b));assert.ok(b.selectRight<=b.tabRight,JSON.stringify(b));assert.ok(b.right+7<=b.arrowLeft,JSON.stringify(b));assert.equal(b.clip,'hidden');assert.equal(b.ellipsis,'ellipsis');
+      const rows=await page.evaluate('(()=>{const box=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return {top:r.top,bottom:r.bottom,height:r.height,left:r.left,width:r.width,borderRadius:s.borderRadius,background:s.backgroundColor,border:s.borderColor}};return {device:box(document.getElementById("tab")),variant:box(document.querySelector(".build-target-row"))}})()');
+      assert.ok(rows.device.top>=rows.variant.bottom,JSON.stringify(rows));assert.equal(Math.round(rows.device.height),Math.round(rows.variant.height));assert.equal(rows.device.borderRadius,rows.variant.borderRadius);assert.equal(rows.device.background,rows.variant.background);assert.equal(rows.device.border,rows.variant.border);
       const icons=await page.evaluate('(()=>{const row=document.querySelector(".build-target-row"),tab=document.getElementById("tab"),target=row.querySelector(".codicon"),device=tab.querySelector(document.body.classList.contains("vscode-light")?"#tic-l":"#tic-d"),svg=device.querySelector("svg");return [target,device,svg].map(el=>{const r=el.getBoundingClientRect(),s=getComputedStyle(el);return {width:r.width,height:r.height,padding:s.padding,left:r.left}}).concat([{targetInset:target.getBoundingClientRect().left-row.getBoundingClientRect().left,deviceInset:device.getBoundingClientRect().left-tab.getBoundingClientRect().left,targetGap:document.getElementById("build-target").getBoundingClientRect().left-target.getBoundingClientRect().right,deviceGap:document.querySelector("#tab selectedcontent").getBoundingClientRect().left-device.getBoundingClientRect().right}])})()');
-      for(const icon of icons.slice(0,3)){assert.equal(icon.width,16);assert.equal(icon.height,16);assert.equal(icon.padding,'0px');}
-      assert.equal(icons[3].deviceInset,icons[3].targetInset);assert.equal(icons[3].deviceGap,icons[3].targetGap,JSON.stringify(icons));
+      assert.equal(icons[0].width,16); assert.equal(icons[0].height,16); assert.equal(icons[0].padding,'0px');
+      assert.equal(icons[1].width,18); assert.equal(icons[1].height,18); assert.equal(icons[1].padding,'0px');
+      assert.equal(icons[2].width,18); assert.equal(icons[2].height,18); assert.equal(icons[2].padding,'0px');
+      assert.equal(icons[3].deviceInset,icons[3].targetInset);assert.ok(icons[3].deviceGap>=icons[3].targetGap,JSON.stringify(icons));
       if(devices.length){assert.equal(b.text,devices[0].label+' ('+devices[0].serial+')');assert.ok(b.scroll>b.client,JSON.stringify(b));}
     }
     await page.screenshot('device-tools-label-'+theme+'-'+width);
@@ -415,17 +420,16 @@ test('Device Tools browser clips long device labels', {skip:!enabled,timeout:600
       await page.mouse('mouseReleased',p.x,p.y);await page.frames();assert.equal(await page.evaluate('document.getElementById('+JSON.stringify(id)+').matches(":open")'),true);
       assert.equal(await page.evaluate(border),'rgb(0, 122, 204)',id+' open');await page.key('Escape');
     }
-    // 原生 picker 通过展开后的后代几何定位；变体对齐父行，设备仍对齐原选择按钮。
+    // 原生 picker 通过展开后的后代几何定位；设备与 variants 均对齐各自完整父行。
     for(const id of ['dev','build-target']){
       const p=await page.evaluate('(()=>{const s=document.getElementById(\"'+id+'\"),r=s.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()');
       await page.mouse('mousePressed',p.x,p.y);await page.frames();await page.mouse('mouseReleased',p.x,p.y);await page.frames();
       const geometry=await page.evaluate('(()=>{const s=document.getElementById(\"'+id+'\"),o=s.options[0],sr=s.getBoundingClientRect(),or=o.getBoundingClientRect(),p=getComputedStyle(s,\"::picker(select)\");return{open:s.matches(\":open\"),selectLeft:sr.left,optionLeft:or.left,inset:parseFloat(p.borderLeftWidth)+parseFloat(p.paddingLeft)}})()');
       assert.equal(geometry.open,true,id+' picker open');
-      if(id==='build-target') {
-        const row=await page.evaluate('(()=>{const s=document.getElementById("build-target"),r=s.closest(".build-target-row").getBoundingClientRect(),p=getComputedStyle(s,"::picker(select)");return {left:r.left,width:r.width,popupWidth:parseFloat(p.width)+(p.boxSizing==="border-box"?0:parseFloat(p.paddingLeft)+parseFloat(p.paddingRight)+parseFloat(p.borderLeftWidth)+parseFloat(p.borderRightWidth))}})()');
-        assert.ok(Math.abs(geometry.optionLeft-geometry.inset-row.left)<=1,JSON.stringify({row,geometry}));
-        assert.ok(Math.abs(row.popupWidth-row.width)<=1,JSON.stringify(row));
-      } else assert.ok(Math.abs(geometry.optionLeft-geometry.inset-geometry.selectLeft)<1,JSON.stringify({id,...geometry}));
+      const row=await page.evaluate('(()=>{const s=document.getElementById("'+id+'"),r=s.closest("'+(id==='build-target'?'.build-target-row':'#tab')+'").getBoundingClientRect(),p=getComputedStyle(s,"::picker(select)"),o=s.options[0];return {left:r.left,width:r.width,popupWidth:parseFloat(p.width)+(p.boxSizing==="border-box"?0:parseFloat(p.paddingLeft)+parseFloat(p.paddingRight)+parseFloat(p.borderLeftWidth)+parseFloat(p.borderRightWidth)),before:getComputedStyle(o,"::before").display,check:getComputedStyle(o,"::checkmark").display}})()');
+      assert.ok(Math.abs(geometry.optionLeft-geometry.inset-row.left)<=1,JSON.stringify({row,geometry}));
+      assert.ok(Math.abs(row.popupWidth-row.width)<=1,JSON.stringify(row));
+      assert.equal(row.before,'none');assert.equal(row.check,'none');
       await page.key('Escape');await page.frames();
     }
   }
@@ -435,10 +439,10 @@ test('Device Tools browser clips long device labels', {skip:!enabled,timeout:600
  * 功能点：真实构建栏变体、调试能力与单次初始化的控件交互。
  * 受影响对象：browserBase、deviceToolsFixture、initBuildPanel、variants、targetDebuggable、三个启动按钮、Stop及Attach图标。
  * 复现路径：Node>=22并启用Edge；启动前读取生产Device Tools模板/CSS/icons，仅加载build-panel.js并初始化一次；投递标准/多维风味Debug和Release快照，鼠标展开变体后搜索获得焦点，首次下键进入 Debug，再下键移动到 Release 并 Enter 提交。
- * 测试范围：单次sync及选择消息、独立启动/Stop按钮、变体独立无勾选槽而其他下拉保留、变体 popup 外宽/left 对齐父行且设备仍对齐 select、能力字段独立于名称、普通Run与调试启动边界、busy/running/stopping、深浅主题/窄屏换行、PNG像素与页面异常。
+ * 测试范围：单次sync及选择消息、Variants右侧独立启动/Stop按钮、设备选择框右侧三个设备视图按钮、三行剩余宽度自适应及最右边界对齐、变体独立无勾选槽而其他下拉保留、变体 popup 外宽/left 对齐父行且设备仍对齐 select、能力字段独立于名称、普通Run与调试启动边界、busy/running/stopping、深浅主题/窄屏、PNG像素与页面异常。
  * 执行入口：LOGCAT_BROWSER=1 node --test --test-name-pattern="run mode" tests/logcat-browser.test.js；npm test按环境决定是否启用浏览器。
- * 预期结果：调试由targetDebuggable决定，安装/普通Run由targetInstallable决定，Debug Launch同时要求两者；活动任务可停止。
- * 判据：单次选择只发送一条精确消息，sync仅一次、__pageErrors为空、disabled符合能力、像素误差不超过3且截图核对通过；不替代真机验收。
+ * 预期结果：调试由targetDebuggable决定，安装/普通Run由targetInstallable决定，Debug Launch同时要求两者；Run/Debug/Stop位于Variants右侧，三个设备视图按钮位于设备选择框右侧，三行选择框按剩余宽度伸缩且最右边界对齐；活动任务可停止。
+ * 判据：项目、variants、设备行最右边界误差不超过1px，单次选择只发送一条精确消息，sync仅一次、__pageErrors为空、disabled符合能力、像素误差不超过3且截图核对通过；不替代真机验收。
  */
 // 功能：通过真实浏览器验证构建栏单次初始化及能力驱动交互；输入生产模板和宿主快照；输出消息、禁用态、布局和像素断言；验证：上述run mode定向命令。
 test('Device Tools run mode browser matches device picker and icon-only actions', {skip:!enabled,timeout:60000}, async t => {
@@ -465,11 +469,14 @@ test('Device Tools run mode browser matches device picker and icon-only actions'
     await page.mouse('mouseMoved',0,0);await page.frames();
     const sizes=await page.evaluate('(()=>{const box=e=>{const r=e.getBoundingClientRect();const c=getComputedStyle(e);return{left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height,cssWidth:c.width,minWidth:c.minWidth,maxWidth:c.maxWidth,flex:c.flex,display:c.display,borderRadius:c.borderRadius,backgroundColor:c.backgroundColor,borderColor:c.borderColor}};const toolbar=document.querySelector(".build-target-toolbar"),column=document.querySelector(".build-selection-column"),project=document.getElementById("build-project"),projectRow=project.closest(".build-project-row"),target=document.getElementById("build-target"),targetRow=target.closest(".build-target-row"),run=document.getElementById("build-run"),controls=document.querySelector(".build-debug-controls");return{toolbar:box(toolbar),column:box(column),project:box(project),projectRow:box(projectRow),target:box(target),targetRow:box(targetRow),run:box(run),controls:box(controls)}})()');
     assert.equal(Math.round(sizes.run.width),26);assert.ok(sizes.toolbar.width>0);
+    const lines=await page.evaluate('(()=>{const rect=selector=>document.querySelector(selector).getBoundingClientRect().toJSON();return {project:rect(".build-project-line"),target:rect(".build-target-line"),device:rect(".build-device-row"),views:rect(".build-view-modes")}})()');
+    assert.ok(Math.abs(lines.project.right-lines.target.right)<=1&&Math.abs(lines.device.right-lines.target.right)<=1,JSON.stringify({width,sizes,lines}));
+    assert.ok(Math.abs(lines.views.right-lines.device.right)<=1&&Math.abs(sizes.controls.right-lines.target.right)<=1,JSON.stringify({width,sizes,lines}));
     assert.ok(sizes.projectRow.bottom<=sizes.targetRow.top,JSON.stringify({width,sizes}));
     assert.ok(Math.abs(sizes.projectRow.left-sizes.targetRow.left)<=1,JSON.stringify({width,sizes}));
     assert.equal(Math.round(sizes.projectRow.height),Math.round(sizes.targetRow.height));
-    assert.equal(Math.round(sizes.projectRow.width),Math.round(sizes.targetRow.width));
-    assert.ok(Math.abs(sizes.projectRow.width-sizes.column.width)<=1,JSON.stringify({width,sizes}));
+    assert.ok(sizes.projectRow.width>0&&sizes.targetRow.width>0,JSON.stringify({width,sizes}));
+    assert.ok(Math.abs(sizes.column.width-lines.project.width)<=1,JSON.stringify({width,sizes,lines}));
     assert.equal(sizes.projectRow.borderRadius,sizes.targetRow.borderRadius);
     assert.equal(sizes.projectRow.backgroundColor,sizes.targetRow.backgroundColor);
     assert.equal(sizes.projectRow.borderColor,sizes.targetRow.borderColor);
@@ -956,13 +963,13 @@ test('variant full names', { skip: !enabled, timeout: 60000 }, async t => {
 });
 
 /**
- * 功能点：真实原生变体能力尾图标、AND 筛选和运行调试交互。
- * 受影响对象：生产 Device Tools 模板、build-panel.js/css、dropdowns.css、原生 selectedcontent、Run 和调试控件。
+ * 功能点：真实原生变体能力尾图标、AND 筛选和设备行右侧运行调试交互。
+ * 受影响对象：生产 Device Tools 模板、build-panel.js/css、dropdowns.css、原生 selectedcontent、设备选择框右侧 Run/Debug/Attach/Stop 和设备视图组。
  * 复现路径：Node>=22、支持 base-select 的 Edge；加载生产页面一次，投递四能力组合、库冲突和缺失能力，使用 CDP 真鼠标/键盘与宿主快照。
- * 测试范围：240/480px 深浅主题截图、popup 外宽/left 对齐父行、标签和尾图标分离、仅支持才显示、无前置槽/勾选、克隆不显示图标、AND 加文本、Space/Enter 完整按下释放、Tab/Escape、空结果、生命周期和无设备运行状态。
+ * 测试范围：240/480px 深浅主题截图、设备主行选择框与运行组右侧排列、popup 外宽/left 对齐父行、搜索三个按钮与选项三列能力图标中心对齐、标签和尾图标分离、仅支持才显示、无前置槽/勾选、克隆不显示图标、AND 加文本、Space/Enter 完整按下释放、Tab/Escape、空结果、生命周期和无设备运行状态。
  * 执行入口：LOGCAT_BROWSER=1 node --test --test-name-pattern="variant capabilities" tests/logcat-browser.test.js；LOGCAT_BROWSER_ARTIFACT_DIR 指定截图目录。
- * 预期结果：筛选不改值不发 target，按钮命中区不缩小；同项目保留筛选，关闭/项目变化/忙碌重置；页面不产生 Build/Install 动作。
- * 判据：精确消息、能力矩阵、原生焦点、几何、计算样式均通过，页面无异常；截图需人工核对，不代表真机验证。
+ * 预期结果：搜索区与选项区的调试、安装、构建图标逐列对齐，筛选不改值不发 target，按钮命中区不缩小；同项目保留筛选，关闭/项目变化/忙碌重置；页面不产生 Build/Install 动作。
+ * 判据：三个对应图标中心横坐标误差均不超过1px，精确消息、能力矩阵、原生焦点、其余几何和计算样式均通过，页面无异常；截图需人工核对，不代表真机验证。
  */
 // 功能：验证原生尾图标、筛选、父行对齐及运行调试行为。
 // 输入：生产页面、显式能力矩阵与原生鼠标键盘事件。
@@ -1049,18 +1056,19 @@ test('variant capabilities', { skip: !enabled, timeout: 60000 }, async t => {
       if (box.id !== 'build-target') { assert.equal(box.width, 26); assert.equal(box.height, 26); }
     }
     const [target, run, launch, attach, stop] = closed.controls;
+    const device=await page.evaluate(`document.getElementById('dev').getBoundingClientRect().toJSON()`);
+    const views=await page.evaluate(`document.querySelector('.build-view-modes').getBoundingClientRect().toJSON()`);
     assert.ok(run.right <= launch.left && launch.right <= attach.left && attach.right <= stop.left);
-    if (width <= 260) assert.ok(run.top >= target.bottom, '窄屏动作组整体换行');
-    else assert.ok(target.right <= run.left && Math.abs(target.top - run.top) < 4, '动作组在变体右侧');
+    assert.ok(device.right<=views.left&&Math.abs(device.top-views.top)<4,'设备视图组在设备选择框右侧');
     await page.screenshot('variant-capabilities-' + theme + '-' + width + '-closed');
     await open();
     await variantPickerGeometry(page);
     const geometry = await page.evaluate(`(() => {const box=e=>{const r=e.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height}};
       const input=document.getElementById('build-target-search'),s=document.getElementById('build-target');return {
       input:{...box(input),font:getComputedStyle(input).fontSize,color:getComputedStyle(input).color,background:getComputedStyle(input).backgroundColor},
-      buttons:window.__capButtons.map(button=>({id:button.id,...box(button),icon:button.firstElementChild.className,font:getComputedStyle(button.firstElementChild).fontSize})),
+      buttons:window.__capButtons.map(button=>({id:button.id,...box(button),icon:button.firstElementChild.className,font:getComputedStyle(button.firstElementChild).fontSize,center:(button.firstElementChild.getBoundingClientRect().left+button.firstElementChild.getBoundingClientRect().right)/2})),
       options:[...s.options].map(option=>({text:option.textContent,label:box(option.querySelector('.variant-option-label')),badges:box(option.querySelector('.variant-option-capabilities')),
-        children:[...option.children].map(child=>child.className),icons:[...option.querySelectorAll('.variant-option-capabilities .codicon')].map(icon=>({name:icon.className,...box(icon),font:getComputedStyle(icon).fontSize})),
+        children:[...option.children].map(child=>child.className),icons:[...option.querySelectorAll('.variant-option-capabilities .codicon')].map(icon=>({name:icon.className,capability:icon.dataset.capability,...box(icon),center:(icon.getBoundingClientRect().left+icon.getBoundingClientRect().right)/2,font:getComputedStyle(icon).fontSize})),
         before:getComputedStyle(option,'::before').content,beforeDisplay:getComputedStyle(option,'::before').display,check:getComputedStyle(option,'::checkmark').content,checkDisplay:getComputedStyle(option,'::checkmark').display})),
       other:['dev','build-project'].map(id=>{const option=document.getElementById(id).options[0];return {id,before:getComputedStyle(option,'::before').content,check:getComputedStyle(option,'::checkmark').content}})} })()`);
     assert.ok(geometry.input.width>40&&geometry.input.height>=28,JSON.stringify(geometry)); assert.equal(geometry.input.font,'13px');
@@ -1072,16 +1080,19 @@ test('variant capabilities', { skip: !enabled, timeout: 60000 }, async t => {
       assert.ok(button.left>=right&&button.right<=width&&button.top>=0&&button.bottom<=720,JSON.stringify(button)); right=button.right;
     }
     const expected = [['debug','cloud-download','tools'],['debug','tools'],['cloud-download','tools'],['tools'],['tools'],[],[],[],['debug','cloud-download']];
+    const capabilityIndex={debuggable:0,installable:1,buildable:2};
     for(const [index,option] of geometry.options.entries()) {
       assert.equal(option.text,targets[index].label); assert.deepEqual(option.children,['variant-option-label','variant-option-capabilities']);
       assert.deepEqual(option.icons.map(icon=>icon.name),expected[index].map(icon=>'codicon codicon-'+icon));
       assert.equal(option.before,'none'); assert.equal(option.check,'none'); assert.equal(option.beforeDisplay,'none'); assert.equal(option.checkDisplay,'none');
       assert.ok(option.label.width>0&&option.label.left>=0&&option.label.right<=option.badges.left&&option.badges.right<=width,JSON.stringify(option));
       let iconRight=option.badges.left;
-      for(const icon of option.icons) { assert.equal(icon.width,16); assert.equal(icon.font,'16px'); assert.ok(icon.left>=iconRight); iconRight=icon.right; }
+      for(const icon of option.icons) {
+        assert.equal(icon.width,16); assert.equal(icon.font,'16px'); assert.ok(icon.left>=iconRight); iconRight=icon.right;
+        assert.ok(Math.abs(icon.center-geometry.buttons[capabilityIndex[icon.capability]].center)<=1,JSON.stringify({button:geometry.buttons[capabilityIndex[icon.capability]],icon,option}));
+      }
     }
-    assert.notEqual(geometry.other[0].before,'none'); assert.notEqual(geometry.other[0].check,'none');
-    assert.deepEqual(geometry.other[1],{id:'build-project',before:'none',check:'none'});
+    assert.deepEqual(geometry.other,[{id:'dev',before:'none',check:'none'},{id:'build-project',before:'none',check:'none'}]);
     await page.screenshot('variant-capabilities-' + theme + '-' + width + '-open');
     await pointer('#' + buttonIds[0]); await pointer('#' + buttonIds[1]); await pointer('#' + buttonIds[2]); await query(' RELEASE ');
     assert.deepEqual((await view()).visible,[targets[0].id]); assert.equal((await view()).hiddenLayout,true);

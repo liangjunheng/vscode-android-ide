@@ -1,7 +1,7 @@
 /**
  * 功能点：Gradle/JVM 项目本机 JDK 配置、默认环境与菜单保存。
  * 受影响对象：android-compiler/gradleJavaHome.ts、GradleJdkError 与项目路径保存边界。
- * 复现路径：Node>=22，内存加载真实模块，模拟从 Gradle Setting 打开列表，分别提供项目配置、JAVA_HOME、扫描目录及无当前路径场景。
+ * 复现路径：Node>=22，内存加载真实模块，模拟从 Gradle JDK Setting 打开列表，分别提供项目配置、JAVA_HOME、扫描目录及无当前路径场景。
  * 测试范围：当前项置顶及图标、手动输入排序、每项来源详情、项目隔离、失焦选项、取消、确认后重新打开、非法路径、权限及错误分类。
  * 执行入口：node --test tests/gradle-java-home.test.js。
  * 预期结果：显式项目 JDK 优先，未设置使用 JAVA_HOME；取消不写，手动确认后重新打开即标记为当前路径。

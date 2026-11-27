@@ -26,12 +26,12 @@ function fixture(initialVisible = true, logcat = false) {
   const document = { activeElement: null };
   // 功能：创建支持真实后代文本聚合和后代选择器的最小元素树节点。
   // 输入：生产脚本请求的标签名，前置条件是不模拟原生浏览器选择提交。
-  // 输出：支持插入、移除、查询、冒泡和焦点的节点，不补充能力。
-  // 验证：variants search 与 variant capabilities 的文本、节点身份、尾图标和事件隔离。
+  // 输出：支持插入、移除、查询、dataset、冒泡和焦点的节点，不补充能力。
+  // 验证：variants search 与 variant capabilities 的文本、节点身份、尾图标固定列和事件隔离。
   function element(tagName) {
     const listeners = new Map();
     return {
-      tagName: tagName.toUpperCase(), value: '', children: [], parentNode: null, _text: '', className: '', disabled: false, hidden: false, title: '', open: false,
+      tagName: tagName.toUpperCase(), value: '', children: [], parentNode: null, _text: '', className: '', dataset: {}, disabled: false, hidden: false, title: '', open: false,
       // 功能：按真实 DOM 聚合后代文本，写入时移除原子树，不把无文本图标计入标签。
       // 输入：textContent 字符串或读取请求，子节点由生产脚本创建。
       // 输出：后代文本串联值，或替换原有子树后的文本。
@@ -443,10 +443,10 @@ test('variant full names', () => {
  * 功能点：变体能力决定尾图标、交集筛选及运行调试状态，不按名称猜测。
  * 受影响对象：initBuildPanel、变体元数据、能力按钮、原生 option、Run/Launch/Attach 及共享 CSS。
  * 复现路径：Node>=22 执行真实脚本，投递四种调试/安装组合、库原始能力冲突和缺失字段，输入关键词、切换按钮并更新快照。
- * 测试范围：严格 true、尾图标顺序、无前置槽、无文本图标、能力 AND 文本、完整 keydown/keyup、重复键、Tab/Escape、零消息、生命周期和无设备运行状态。
+ * 测试范围：严格 true、尾图标顺序和固定列标识、无文本图标、能力 AND 文本、完整 keydown/keyup、重复键、Tab/Escape、零消息、生命周期和无设备运行状态。
  * 执行入口：node --test --test-name-pattern="variant capabilities" tests/build-panel-ui.test.js。
- * 预期结果：仅支持能力显示图标，库禁调试安装，筛选不提交选择；页面不产生 Build/Install 动作，Run 不借用停止语义。
- * 判据：结构、能力组合、事件与精确消息全部匹配；原生克隆、命中区和鼠标行为由浏览器同名单功能入口覆盖。
+ * 预期结果：仅支持能力显示图标，三个能力各占与搜索按钮对应的固定列，库禁调试安装，筛选不提交选择；页面不产生 Build/Install 动作，Run 不借用停止语义。
+ * 判据：结构、列标识、能力组合、事件与精确消息全部匹配；原生克隆、中心对齐、命中区和鼠标行为由浏览器同名单功能入口覆盖。
  */
 test('variant capabilities', () => {
   const f = fixture(), target = f.get('build-target'), input = f.get('build-target-search');
@@ -480,15 +480,18 @@ test('variant capabilities', () => {
     assert.equal(option.textContent, targets[index].label, '图标不得增加文本或破坏原有断言');
     assert.equal(option.hidden, false, '默认不过滤，包括无能力与库');
     assert.deepEqual(badges.children.map(icon => icon.className), expectedIcons[index].map(icon => 'codicon codicon-' + icon));
+    assert.deepEqual(badges.children.map(icon => icon.dataset.capability), expectedIcons[index].map(icon => ({ debug: 'debuggable', 'cloud-download': 'installable', tools: 'buildable' })[icon]));
     for (const icon of badges.children) { assert.equal(icon['aria-hidden'], 'true'); assert.equal(icon.textContent, ''); }
     assert.equal(option['aria-label'], option.title);
   }
   const dropdowns = fs.readFileSync(path.join(__dirname, '../media/dropdowns.css'), 'utf8');
   const suppressed = [...dropdowns.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{[^{}]*display:none;content:none[^{}]*\}/g)];
   assert.equal(suppressed.length, 1);
-  assert.deepEqual(suppressed[0][1].trim().split(/,(?=body)/).map(selector => selector.trim()), ['body select:is(#build-project,#build-target) option::before', 'body select:is(#build-project,#build-target) option::checkmark']);
+  assert.deepEqual(suppressed[0][1].trim().split(/,(?=body)/).map(selector => selector.trim()), ['body select:is(#dev,#build-project,#build-target) option::before', 'body select:is(#dev,#build-project,#build-target) option::checkmark']);
   assert.match(css, /#build-target selectedcontent \.variant-option-capabilities\{display:none\}/);
-  assert.match(css, /#build-target \.variant-option-capabilities\{[^}]*margin-inline-start:auto/);
+  assert.match(css, /#build-target \.variant-capability-filters\{[^}]*grid-template-columns:repeat\(3,26px\)/);
+  assert.match(css, /#build-target \.variant-option-capabilities\{[^}]*grid-template-columns:repeat\(3,26px\)[^}]*margin-inline-start:auto/);
+  for (const [key, column] of [['debuggable', 1], ['installable', 2], ['buildable', 3]]) assert.match(css, new RegExp('\\[data-capability="' + key + '"\\]\\{grid-column:' + column + '\\}'));
   const baseline = f.sent.length, original = [...target.options];
   // 功能：派发真实绑定所需的最小事件，不模拟浏览器默认激活。
   // 输入：实际节点、事件类型及键盘属性，前置条件是生产监听已安装。
@@ -843,26 +846,37 @@ test('build panel bridge routes selected serial and publishes snapshots', async 
   assert.ok(tabsStart >= 0 && tabsEnd > tabsStart, '#tabs must close before device-explorer');
   const mirror = webview.html.indexOf('id="build-mirror"');
   assert.ok(mirror >= 0);
-  const deviceRow = webview.html.slice(webview.html.indexOf('<div class="build-device-row">'), webview.html.indexOf('<div class="build-status"'));
+  const deviceStart = webview.html.indexOf('<div class="build-device-row">');
+  const deviceRow = webview.html.slice(deviceStart, webview.html.indexOf('<div class="build-status"'));
+  assert.ok(deviceRow.indexOf('id="tic-d"') < deviceRow.indexOf('id="dev"'));
   assert.ok(deviceRow.indexOf('<selectedcontent></selectedcontent>') < deviceRow.indexOf('id="build-device-loading"'));
   const surfaceStart = webview.html.indexOf('<div class="build-surface">');
   const columnStart = webview.html.indexOf('<div class="build-selection-column">', surfaceStart);
   const projectStart = webview.html.indexOf('<div class="build-project-row">', columnStart);
   const targetStart = webview.html.indexOf('<div class="build-target-row">', projectStart);
   const controlsStart = webview.html.indexOf('<div class="build-debug-controls"', targetStart);
-  const surfaceEnd = webview.html.indexOf('<div class="build-device-row">', controlsStart);
+  const statusStart = webview.html.indexOf('<div class="build-status">', deviceStart);
+  const surfaceEnd = webview.html.indexOf('</div>\n<section id="device-explorer"', statusStart);
   const projectRow = webview.html.slice(projectStart, targetStart);
-  const targetRow = webview.html.slice(targetStart, controlsStart);
-  const execution = webview.html.slice(controlsStart, surfaceEnd);
-  assert.ok(surfaceStart < columnStart && columnStart < projectStart && projectStart < targetStart && targetStart < controlsStart && controlsStart < surfaceEnd);
+  const targetRow = webview.html.slice(targetStart, deviceStart);
+  const execution = webview.html.slice(controlsStart, deviceStart);
+  assert.ok(surfaceStart < columnStart && columnStart < projectStart && projectStart < targetStart && targetStart < controlsStart && controlsStart < deviceStart && deviceStart < statusStart && statusStart < surfaceEnd);
   assert.ok(projectRow.includes('class="build-project-control"'));
   assert.ok(projectRow.indexOf('<selectedcontent></selectedcontent>') < projectRow.indexOf('id="build-project-loading"'));
   assert.ok(targetRow.indexOf('<selectedcontent></selectedcontent>') < targetRow.indexOf('id="build-target-loading"'));
+  assert.ok(deviceRow.indexOf('id="build-target"') === -1);
+  assert.ok(webview.html.slice(deviceStart, statusStart).includes('id="dev"'));
   assert.equal((projectRow.match(/<button type="button">/g) || []).length, 1);
   assert.equal((targetRow.match(/<button type="button">/g) || []).length, 1);
   assert.match(css, /\.build-project-row,\.build-target-row\{[^}]*height:29px[^}]*border:1px solid/);
+  assert.match(css, /\.build-target-line\{[^}]*grid-template-columns:minmax\(0,1fr\) 104px/);
+  assert.match(css, /\.build-device-row\{[^}]*grid-template-columns:minmax\(0,1fr\) 82px/);
   assert.match(css, /#build-project::picker\(select\)\{position-anchor:--project-row;width:anchor-size\(width\)/);
   assert.match(css, /#build-target::picker\(select\)\{position-anchor:--variant-row;width:anchor-size\(width\)/);
+  assert.match(css, /#tab\{[^}]*height:29px[^}]*border:1px solid var\(--vscode-dropdown-border[^}]*border-radius:4px/);
+  assert.match(css, /#dev::picker\(select\)\{position-anchor:--device-row;width:anchor-size\(width\)/);
+  assert.ok(targetRow.indexOf('id="build-target"') < targetRow.indexOf('id="build-run"'));
+  assert.ok(targetRow.indexOf('id="build-stop"') < deviceRow.indexOf('id="dev"'));
   assert.ok(deviceRow.indexOf('id="dev"') < deviceRow.indexOf('id="build-mirror"'));
   for (const id of ['build-mirror', 'build-explorer', 'build-processes']) assert.equal(deviceRow.split('id="' + id + '"').length, 2);
   assert.equal(webview.html.includes('id="build-wifi"'), false);
@@ -870,7 +884,7 @@ test('build panel bridge routes selected serial and publishes snapshots', async 
   assert.ok(css.includes('body.mirror-hidden #wrap'));
   assert.ok(css.includes('grid-template-columns:repeat(3,minmax(0,1fr))'));
   assert.ok(targetRow.includes('id="build-target"'));
-  assert.doesNotMatch(targetRow, /id="build-(run|target-build|debug-mode)"/);
+  assert.doesNotMatch(targetRow, /id="build-(target-build|debug-mode)"/);
   assert.deepEqual([...execution.matchAll(/<button id="([^"]+)"/g)].map(match => match[1]), ['build-run', 'build-debug-launch', 'build-debug-attach', 'build-stop']);
   assert.ok(execution.includes('id="build-debug-launch-icon" class="codicon codicon-debug"'));
   assert.ok(execution.includes('id="build-debug-attach-image" class="build-debug-attach-image"'));
@@ -885,8 +899,9 @@ test('build panel bridge routes selected serial and publishes snapshots', async 
   assert.ok(webview.html.includes('class="build-view-modes"'));
   assert.ok(webview.html.includes('id="build-explorer"'));
   assert.ok(webview.html.indexOf('build-panel.css') > webview.html.indexOf('</style>'));
+  assert.match(css, /#tabs\{[^}]*padding:0 8px 8px/);
+  assert.match(css, /\.build-surface\{[^}]*padding:10px 6px/);
   assert.ok(css.includes('min-width:0'));
-  assert.ok(css.includes('@media(max-width:260px)'));
 });
 // 功能点：构建栏与当前扩展异步激活入口的接线。
 // 受影响对象：extension.activate/deactivate、构建控制器、Device Tools/Logcat动作与调试注册。

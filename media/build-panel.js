@@ -207,8 +207,8 @@ function initBuildPanel(send) {
 
   // 功能：刷新宿主下拉选项，变体只移除旧 option，保持搜索输入节点及焦点。
   // 输入：select、宿主 id/label 列表、选择值和空态文字；文本均以 textContent 写入。
-  // 输出：替换选项并回显宿主选择；变体搜索与提示不重建，其余下拉保留原按钮。
-  // 验证：tests/build-panel-ui.test.js；tests/logcat-browser.test.js：转义、空列表、同项目快照输入不中断及其他下拉回归。
+  // 输出：替换选项并回显宿主选择；变体能力图标携带固定列标识，与搜索区对应按钮中心对齐；搜索与提示不重建，其余下拉保留原按钮。
+  // 验证：tests/build-panel-ui.test.js；tests/logcat-browser.test.js：转义、空列表、同项目快照输入不中断、三列能力图标对齐及其他下拉回归。
   function options(select, items, value, empty) {
     if (select.querySelector('[data-variant-search]')) {
       for (const option of Array.from(select.options)) option.remove();
@@ -237,6 +237,7 @@ function initBuildPanel(send) {
           supported.push(capability.label);
           const icon = document.createElement('i');
           icon.className = 'codicon codicon-' + capability.icon;
+          icon.dataset.capability = capability.key;
           icon.title = capability.label;
           icon.setAttribute('aria-hidden', 'true');
           badges.appendChild(icon);

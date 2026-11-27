@@ -11,7 +11,7 @@ interface JdkPickItem extends vscode.QuickPickItem {
 
 export const GRADLE_JAVA_HOME_CONFIG = 'gradleJavaHome';
 const CONFIG_SOURCE = '.vscode/android-ide.local.json: gradleJavaHome';
-const MISSING_JAVA_HOME = `Neither ${CONFIG_SOURCE} nor JAVA_HOME is set. Select a JDK in Gradle Setting.`;
+const MISSING_JAVA_HOME = `Neither ${CONFIG_SOURCE} nor JAVA_HOME is set. Select a JDK in Gradle JDK Setting.`;
 type JavaHomeSelection = { home: unknown; source: string };
 export type GradleJavaRuntime = { home: string; java: string };
 
