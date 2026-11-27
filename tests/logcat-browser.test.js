@@ -531,9 +531,9 @@ test('Device Tools run mode browser matches device picker and icon-only actions'
  * 功能点：工具栏颜色、右下Loading、右下蓝点及真实浏览器点击。
  * 受影响对象：Device Tools 生产模板、build-panel.js/css、三个启动按钮和 Stop。
  * 复现路径：Node>=22 与 Edge，240/480px、深浅主题下投递加载/运行/停止/失败快照，点击每个可用动作。
- * 测试范围：Run/Launch/Attach颜色、Run启用时悬停与按下反馈及禁用时保持背景、8px Loading右下各内缩2px及90%不透明度、5px蓝点右下各内缩5px及主图标中心可见、真实坐标命中区、状态矩阵、布局不跳动、禁用和零页面异常。
+ * 测试范围：Stop启用红色/禁用主题灰色及禁用不发送动作，Run/Launch/Attach颜色、Run启用时悬停与按下反馈及禁用时保持背景、8px Loading右下各内缩2px及90%不透明度、5px蓝点右下各内缩5px及主图标中心可见、真实坐标命中区、状态矩阵、布局不跳动、禁用和零页面异常。
  * 执行入口：LOGCAT_BROWSER=1 node --test --test-name-pattern="toolbar activity" tests/logcat-browser.test.js。
- * 预期结果：绿色启动、红色Stop、Loading转蓝点，按钮矩阵与点击消息一致，停止保留角标后清除。
+ * 预期结果：绿色启动、可用Stop红色且禁用Stop灰色、Loading转蓝点，按钮矩阵与点击消息一致，停止保留角标后清除。
  * 判据：真实计算样式、矩形及宿主消息全部满足断言；不替代真机调试连接验证。
  */
 // 功能：在实际浏览器中验证独立状态角标及运行矩阵。
@@ -551,8 +551,16 @@ test('Device Tools browser toolbar activity colors and mode matrix', { skip: !en
   await page.post({ type: 'devices', serial: 'phone' });
   for (const theme of ['dark', 'light']) for (const width of [240, 480]) {
     await page.viewport(width);
-    await page.evaluate('document.body.className=' + JSON.stringify('vscode-' + theme));
+    await page.evaluate('document.body.className=' + JSON.stringify('vscode-' + theme) + ';document.body.style.setProperty("--vscode-disabledForeground",' + JSON.stringify(theme === 'dark' ? '#808080' : '#707070') + ')');
     await page.post(state);
+    const disabledStop = await page.evaluate('(()=>{const e=document.getElementById("build-stop"),r=e.getBoundingClientRect();return {disabled:e.disabled,color:getComputedStyle(e).color,opacity:getComputedStyle(e).opacity,x:r.x+r.width/2,y:r.y+r.height/2}})()');
+    assert.equal(disabledStop.disabled, true);
+    assert.equal(disabledStop.color, theme === 'dark' ? 'rgb(128, 128, 128)' : 'rgb(112, 112, 112)');
+    assert.equal(disabledStop.opacity, '0.4');
+    const beforeStopClick = await page.evaluate('window.__hostMessages.length');
+    await page.mouse('mouseMoved', disabledStop.x, disabledStop.y); await page.mouse('mousePressed', disabledStop.x, disabledStop.y); await page.mouse('mouseReleased', disabledStop.x, disabledStop.y); await page.mouse('mouseMoved', 0, 0); await page.frames();
+    assert.equal(await page.evaluate('window.__hostMessages.length'), beforeStopClick);
+    assert.equal(await page.evaluate('getComputedStyle(document.getElementById("build-stop")).color'), disabledStop.color);
     const baseline = await page.evaluate('Array.from(document.querySelectorAll(".build-debug-controls>button"),e=>{const r=e.getBoundingClientRect();return [r.x,r.y,r.width,r.height]})');
     await page.evaluate('document.body.style.setProperty("--vscode-button-secondaryBackground","rgb(18, 52, 86)");document.body.style.setProperty("--vscode-toolbar-hoverBackground","rgb(171, 205, 239)")');
     for (const id of ids) {
@@ -597,6 +605,8 @@ test('Device Tools browser toolbar activity colors and mode matrix', { skip: !en
       assert.equal(await page.evaluate('document.getElementById(' + JSON.stringify(ids[index]) + ').dataset.activity'), 'running');
       await page.post({ ...state, toolbarAction: action, running: true, status: 'Failed', error: 'Start failed' });
       assert.equal(await page.evaluate('document.getElementById(' + JSON.stringify(ids[index]) + ').dataset.activity'), 'idle');
+      await page.post(state);
+      assert.equal(await page.evaluate('getComputedStyle(document.getElementById("build-stop")).color'), disabledStop.color, '运行结束后Stop恢复主题灰色');
     }
     await page.post({ ...state, toolbarAction: 'debugAttach', running: true });
     await page.screenshot('toolbar-activity-' + theme + '-' + width);

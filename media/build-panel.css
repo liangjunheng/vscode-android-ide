@@ -48,6 +48,8 @@
 .build-debug-controls>button{position:relative;width:26px;height:26px;min-width:26px;border-radius:3px;padding:0;color:var(--vscode-testing-iconPassed,#73c991)}
 .build-debug-controls .build-debug-attach-image{color:inherit}
 .build-debug-controls>#build-stop{color:var(--vscode-testing-iconFailed,#f14c4c)}
+/* Stop禁用时切换为主题灰色，而非仅淡化红色；验证：tests/logcat-browser.test.js 的 toolbar activity 深浅主题及禁用点击。 */
+.build-debug-controls>#build-stop:disabled{color:var(--vscode-disabledForeground)}
 .build-debug-controls>button[data-activity="loading"]::after,.build-debug-controls>button[data-activity="running"]::after{content:"";position:absolute;right:0;bottom:0;width:8px;height:8px;box-sizing:border-box;border-radius:50%;pointer-events:none}
 .build-debug-controls>button[data-activity="loading"]::after{right:2px;bottom:2px;opacity:.9;border:1px solid var(--vscode-descriptionForeground);border-top-color:transparent;animation:build-action-spin .8s linear infinite}
 .build-debug-controls>button[data-activity="running"]::after{right:5px;bottom:5px;width:5px;height:5px;background:var(--vscode-charts-blue,#3794ff)}
@@ -57,7 +59,7 @@
 .build-debug-attach-image{display:flex;align-items:center;justify-content:center;width:18px;height:18px;color:var(--vscode-icon-foreground)}
 .build-debug-attach-image[hidden],#build-debug-attach-icon[hidden]{display:none!important}
 .build-debug-attach-image svg{display:block;width:18px;height:18px}
-.build-device-row{display:flex;align-items:center;gap:4px;min-width:0}
+.build-device-row{display:flex;align-items:center;gap:4px;min-width:0}.build-device-actions{display:flex;align-items:center;gap:2px;flex:none}.build-device-actions button{width:26px;height:26px;border-radius:4px;flex:none;padding:0}.build-device-actions button svg{width:16px;height:16px}
 #tab{height:28px;gap:6px;padding:2px 6px;flex:1}
 /* 与构建风味共用16px图标槽及零内边距；Attach图标为18px；Device Tools browser回归对比真机/模拟器的尺寸、左留白和文字间距。 */
 .build-target-row>.codicon,#tab>#tic-d,#tab>#tic-l{width:16px;height:16px;flex:0 0 16px;padding:0;margin:0;align-items:center;justify-content:center;box-sizing:border-box}
@@ -76,7 +78,7 @@ button:disabled{opacity:.4;cursor:default}
 #build-edit-config:hover{color:var(--vscode-textLink-activeForeground);text-decoration:underline}
 .build-status>.codicon{flex:none}
 select:focus-visible,button:focus-visible{outline:1px solid var(--vscode-focusBorder);outline-offset:1px}
-@media(max-width:260px){#build-root-count{display:none}.build-actions{gap:1px}.build-actions button{width:23px}}
+@media(max-width:260px){#build-root-count{display:none}.build-actions{gap:1px;grid-template-columns:repeat(2,minmax(16px,26px))}.build-actions button{width:23px}.build-device-row{flex-wrap:wrap}.build-device-actions{margin-inline-start:auto}.build-device-row>.build-view-separator:last-of-type{display:none}}
 .build-actions{display:grid;grid-template-columns:repeat(5,minmax(16px,26px));gap:2px}
 .build-view-separator{height:18px;width:1px;flex:none;background:var(--vscode-panel-border,#555)}
 .build-view-modes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:2px;height:26px;min-width:0;flex:0 0 82px}
