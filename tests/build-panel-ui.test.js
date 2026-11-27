@@ -731,11 +731,11 @@ test('build panel displays cached variants without ending the real refresh loadi
     for (const id of ['build-project', 'build-target']) assert.equal(f.get(id).disabled, true);
     assert.equal(f.get('build-status').textContent, 'Discovering Gradle tasks');
   }
-  f.receive({ ...cached, busy: false, targets: [{ id: ':app:PaidDebug', label: 'app | PaidDebug', kind: 'application', buildable: true, debuggable: true, installable: true }], target: ':app:PaidDebug', status: 'Ready' });
+  f.receive({ ...cached, busy: false, gradleLoading: false, targets: [{ id: ':app:PaidDebug', label: 'app | PaidDebug', kind: 'application', buildable: true, debuggable: true, installable: true }], target: ':app:PaidDebug', status: 'Ready' });
   assert.equal(f.get('build-target').value, ':app:PaidDebug');
   for (const id of ['build-project-loading', 'build-target-loading']) assert.equal(f.get(id).hidden, true);
   assert.equal(f.get('build-run').disabled, true);
-  f.receive({ ...cached, busy: false, targets: [], target: '', status: 'Failed', error: 'Gradle refresh failed' });
+  f.receive({ ...cached, busy: false, gradleLoading: false, targets: [], target: '', status: 'Failed', error: 'Gradle refresh failed' });
   assert.equal(f.get('build-target-loading').hidden, true);
   assert.equal(f.get('build-status').textContent, 'Gradle refresh failed');
 });
