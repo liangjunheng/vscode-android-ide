@@ -43,11 +43,11 @@ test('removed Profiler source resources and dedicated tests stay absent', () => 
 });
 
 // 功能点：Device Tools 标题栏动作与构建选择卡片布局。
-// 受影响对象：package.json 标题栏命令、RunningDeviceView 构建模板及 Project/Variant 两个原生选择器。
+// 受影响对象：package.json 标题栏命令、RunningDeviceView 构建模板、Project/Variant 两个原生选择器及项目清理入口。
 // 复现路径：读取当前清单和生产模板，核对标题栏顺序及构建卡片边界。
-// 测试范围：Wi-Fi/Logcat/Refresh/More、页面内不重复标题栏动作、Project 位于 Variant 上方且同属 build-surface。
+// 测试范围：Wi-Fi/Logcat/Refresh/More、页面内不重复标题栏动作、Project 位于 Variant 上方、Clean Project 位于 Project 行右侧且同属 build-surface。
 // 执行入口：node --test tests/removed-features.test.js。
-// 预期结果：页面不再保留 Build/Install/Refresh/Logcat/Output，两个选择器顺序和父容器唯一且运行按钮不重复。
+// 预期结果：页面不再保留 Build/Install/Refresh/Logcat/Output，两个选择器顺序和父容器唯一，Project 行只新增 Clean Project，运行按钮不重复。
 // 判据：命令顺序、按钮集合和模板边界全部精确相等。
 test('Device Tools title menu places Logcat between Wi-Fi and refresh', () => {
   const manifest = JSON.parse(read('package.json'));
@@ -66,12 +66,17 @@ test('Device Tools title menu places Logcat between Wi-Fi and refresh', () => {
   assert.doesNotMatch(source.slice(deviceStart, deviceEnd), /build-(?:build|install|refresh|logcat|output)/);
   assert.deepEqual([...source.slice(deviceStart, deviceEnd).matchAll(/<button id="([^"]+)"/g)].map(match => match[1]), ['build-mirror', 'build-explorer', 'build-processes']);
   const surfaceStart = source.indexOf('<div class="build-surface">');
-  const projectStart = source.indexOf('<div class="build-project-row">', surfaceStart);
-  const targetStart = source.indexOf('<div class="build-target-row">', projectStart);
+  const projectLineStart = source.indexOf('<div class="build-project-line">', surfaceStart);
+  const projectStart = source.indexOf('<div class="build-project-row">', projectLineStart);
+  const targetStart = source.indexOf('<div class="build-target-row">', projectLineStart);
   const controlsStart = source.indexOf('<div class="build-debug-controls"', targetStart);
   const targetEnd = source.indexOf('<div class="build-device-row">', controlsStart);
-  assert.ok(surfaceStart >= 0 && surfaceStart < projectStart && projectStart < targetStart && targetStart < controlsStart && controlsStart < targetEnd, 'Project must be directly above Variant inside build-surface');
+  assert.ok(surfaceStart >= 0 && surfaceStart < projectLineStart && projectLineStart < projectStart && projectStart < targetStart && targetStart < controlsStart && controlsStart < targetEnd, 'Project must be directly above Variant inside build-surface');
+  const projectButtons = [...source.slice(projectLineStart, targetStart).matchAll(/<button id="([^"]+)"/g)].map(match => match[1]);
   assert.equal(source.slice(projectStart, targetStart).includes('id="build-project"'), true);
+  assert.deepEqual(projectButtons, ['build-clean-project']);
+  assert.match(source.slice(projectLineStart, targetStart), /<div class="build-project-row">[\s\S]*?<\/div><button id="build-clean-project"/);
+  assert.match(source.slice(projectLineStart, targetStart), /codicon-trashcan/);
   assert.doesNotMatch(source.slice(targetStart, controlsStart), /id="build-(debug-mode|target-build|run)"/);
   assert.deepEqual([...source.slice(controlsStart, targetEnd).matchAll(/<button id="([^"]+)"/g)].map(match => match[1]), ['build-run', 'build-debug-launch', 'build-debug-attach', 'build-stop']);
   const panel = read('media/build-panel.js');

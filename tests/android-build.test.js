@@ -1393,6 +1393,60 @@ test('android-build empty workspace and unavailable prerequisites', async t => {
   await assert.rejects(f.action('refresh'), /disposed/);
 });
 
+/// 功能点：Clean Project 按 Android Studio 语义清理当前 Gradle 根。
+/// 受影响对象：AndroidBuildController.handle/execute、Gradle Wrapper 参数、输出状态和 APK 复用记录。
+/// 复现路径：发现一个有效 Gradle 根，以受控产物状态记录复用资格，移除当前变体选择后执行 cleanProject；再分别挂起并停止 Clean、注入 Gradle 失败。
+/// 测试范围：无需变体和设备、固定根任务 clean、项目 cwd/JDK/SDK 环境、输出可见性、产物失效、互斥、取消、失败传播及空项目拒绝。
+/// 执行入口：node --test --test-name-pattern="Clean Project" tests/android-build.test.js。
+/// 预期结果：仅执行 `clean --console=plain`；成功状态为 Clean Project succeeded，停止时等待进程关闭且不伪造成功，失败保持原错误。
+/// 判据：命令、参数、工作目录、环境、状态、输出、缓存、互斥、取消及拒绝断言全部通过。
+test('android-build Clean Project executes the selected Gradle root clean task', async t => {
+  const f = fixture(t); await f.action('refresh');
+  let currentArtifact = true;
+  f.controller.inputTracker.isCurrent = (root, variant) => root === f.root && variant === 'app:debug' && currentArtifact;
+  f.controller.inputTracker.invalidate = root => { assert.equal(root, f.root); currentArtifact = false; };
+  assert.equal(f.controller.inputTracker.isCurrent(f.root, 'app:debug'), true);
+  f.controller.targetId = '';
+  const shown = f.channel.shown;
+  await f.action('cleanProject');
+  const call = f.calls.at(-1);
+  assert.deepEqual(Array.from(call.args.slice(0, 2)), ['clean', '--console=plain']);
+  assert.equal(call.options.cwd, f.root);
+  assert.equal(call.options.env.JAVA_HOME, f.javaHome);
+  assert.equal(call.options.env.ANDROID_HOME, f.sdk);
+  assert.equal(call.options.env.ANDROID_SDK_ROOT, f.sdk);
+  assert.equal(call.options.env.ANDROID_SERIAL, undefined);
+  assert.equal(f.controller.inputTracker.isCurrent(f.root, 'app:debug'), false);
+  assert.equal(f.last().status, 'Clean Project succeeded');
+  assert.equal(f.channel.shown, shown + 1);
+  assert.match(f.channel.text, /\[阶段\] 执行 Clean Project：clean/);
+  assert.match(f.channel.text, /\[结果\] Clean Project succeeded/);
+  f.hold = true; f.closeOnKill = false;
+  const pending = f.action('cleanProject');
+  const cancelled = assert.rejects(pending, /cancelled/);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.last().busy, true);
+  await assert.rejects(f.action('build'), /already running/);
+  let stopped = false;
+  const stop = f.action('stop').then(() => { stopped = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(stopped, false);
+  assert.equal(f.last().stopping, true);
+  f.hold = false; f.held.finish(null, 'SIGTERM');
+  await Promise.all([stop, cancelled]);
+  assert.equal(f.last().status, 'Stopped');
+  assert.doesNotMatch(f.channel.text, /\[结果\] Clean Project succeeded/);
+  f.closeOnKill = true;
+  f.fail = 'Clean failure';
+  await assert.rejects(f.action('cleanProject'), /Clean failure/);
+  assert.equal(f.last().status, 'Failed');
+  f.controller.projects = []; f.controller.projectId = '';
+  const count = f.calls.length;
+  await assert.rejects(f.action('cleanProject'), /Select a Gradle project first/);
+  assert.equal(f.calls.length, count);
+  await f.controller.dispose();
+});
+
 // npm test：Build 不要求设备，Install 使用独立 install task 和 ANDROID_SERIAL，失败保留日志并恢复 UI。
 test('android-build build and targeted install preserve task and error semantics', async t => {
   const f = fixture(t); await f.action('refresh');

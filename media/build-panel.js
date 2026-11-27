@@ -6,7 +6,7 @@ function initBuildPanel(send) {
   const get = (id) => document.getElementById(id);
   const project = get('build-project'), target = get('build-target');
   const status = get('build-status'), editConfig = get('build-edit-config'), run = get('build-run'), runMode = get('build-run-mode');
-  const debugLaunch = get('build-debug-launch'), debugAttach = get('build-debug-attach'), stop = get('build-stop');
+  const debugLaunch = get('build-debug-launch'), debugAttach = get('build-debug-attach'), stop = get('build-stop'), cleanProject = get('build-clean-project');
   const deviceTools = !!get('build-mirror');
   const capabilities = [
     { key: 'debuggable', label: 'Debuggable', icon: 'debug' },
@@ -251,12 +251,13 @@ function initBuildPanel(send) {
     select.value = value || '';
   }
 
-  // 功能：根据宿主快照更新设备工具栏的四个动作及 Logcat 原有运行控件。
+  // 功能：根据宿主快照更新设备工具栏动作及 Logcat 原有运行控件。
   // 输入：项目/变体真实选择、操作归属、忙碌与清理状态、设备及 AGP 能力；前置条件是共享控件已初始化。
-  // 输出：无有效项目或变体时四个按钮统一禁用；其余按运行矩阵启用，角标只跟随所属操作；Logcat 行为不变。
+  // 输出：Clean Project 只依赖已选择项目，执行期间与其他操作互斥；运行按钮按原矩阵启用，Logcat 行为不变。
   // 验证：node --test tests/build-panel-ui.test.js；LOGCAT_BROWSER=1 node --test tests/logcat-browser.test.js。
   function render() {
     const stoppable = state.busy || state.running || state.stopping;
+    const projectReady = deviceTools && (state.projects || []).some(item => item.id === state.project);
     const selectedMode = runMode ? (state.runModes || []).find(mode => mode.id === (runMode.value || state.runMode)) || { action: 'run' } : { action: 'run' };
     const modeAction = selectedMode.action;
     const activeAction = deviceTools ? state.toolbarAction : (state.activeAction || (stoppable ? 'run' : undefined));
@@ -268,6 +269,7 @@ function initBuildPanel(send) {
     const toolbarReady = !deviceTools || (state.projects || []).some(item => item.id === state.project)
       && (state.targets || []).some(item => item.id === state.target);
     if (runMode) runMode.disabled = stoppable;
+    if (cleanProject) cleanProject.disabled = !projectReady || !!stoppable;
     const blocked = deviceTools && (!toolbarReady || state.stopping || !serial || (state.running && !activeAction) || (state.busy && (!activeAction || state.operationAction !== activeAction)));
     if (deviceTools) {
       run.disabled = !!(blocked || !state.target || !state.targetInstallable || (state.busy && !activeRun));
@@ -280,7 +282,8 @@ function initBuildPanel(send) {
     run.setAttribute('aria-label', !deviceTools && !stoppable ? 'Run app' : run.title);
     run.setAttribute('data-mode', activeRun && stoppable ? (deviceTools ? 'repeat' : 'stop') : 'run');
     get('build-run-icon').className = 'codicon codicon-' + (deviceTools ? 'play' : activeRun && stoppable ? 'debug-pause' : selectedRunIsDebug ? 'debug-alt' : 'play');
-    if (stop) { stop.disabled = !stoppable || !toolbarReady; stop.classList.toggle('active', stoppable && toolbarReady); }
+    const stopReady = !deviceTools || (projectReady && (state.operationAction === 'cleanProject' || toolbarReady));
+    if (stop) { stop.disabled = !stoppable || !stopReady; stop.classList.toggle('active', stoppable && stopReady); }
     run.classList.toggle('active', activeRun && stoppable);
     if (debugLaunch) { debugLaunch.title = activeLaunch && stoppable ? 'Debug Launch again' : 'Debug Launch'; debugLaunch.setAttribute('aria-label', debugLaunch.title); debugLaunch.setAttribute('data-mode', activeLaunch && stoppable ? 'repeat' : 'debugLaunch'); debugLaunch.classList.toggle('active', activeLaunch && stoppable); }
     if (debugAttach) { debugAttach.title = activeAttach && stoppable ? 'Debug Attach again' : 'Debug Attach'; debugAttach.setAttribute('aria-label', debugAttach.title); debugAttach.setAttribute('data-mode', activeAttach && stoppable ? 'repeat' : 'debugAttach'); debugAttach.classList.toggle('active', activeAttach && stoppable); }
@@ -335,6 +338,10 @@ function initBuildPanel(send) {
   if (debugLaunch) debugLaunch.onclick = () => { if (!debugLaunch.disabled) action('debugLaunch'); };
   if (debugAttach) debugAttach.onclick = () => { if (!debugAttach.disabled) action('debugAttach'); };
   if (stop) stop.onclick = () => { if (!stop.disabled) action('stop'); };
+  // 功能：清理所选 Gradle 根的全部构建输出，不依赖变体或设备。
+  // 输入：已同步项目选择且当前无其他操作；输出：固定 cleanProject 消息。
+  // 验证：node --test tests/build-panel-ui.test.js。
+  if (cleanProject) cleanProject.onclick = () => { if (!cleanProject.disabled) action('cleanProject'); };
   // Device Tools 仅绑定设备视图与构建动作；Logcat 入口由 VS Code 视图标题栏命令提供。
   if (deviceTools) {
     // 功能：在用户切换项目时先关闭旧项目变体搜索，再发送原有项目动作。

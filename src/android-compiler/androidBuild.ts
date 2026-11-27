@@ -674,16 +674,25 @@ export class AndroidBuildController implements vscode.Disposable {
     this.log('[阶段] install 完成\n');
   }
 
-  // 功能：独占保存显式选择或执行构建、安装、Run 和调试；Debug Launch 显式安装，Attach 不隐式构建。
-  // 输入：受控操作、动作、设备、显式选择值及 AGP 真实能力，需要安装的动作必须有真实 install 任务。
-  // 输出：在真实异步边界记录任务、设备、启动及连接阶段；执行精确任务并返回状态，不将宿主启动事件当连接成功。
-  // 验证：node --test tests/android-build.test.js，覆盖 operation output、六模式、反名称能力、自定义变体、安装及取消释放。
+  // 功能：独占保存显式选择或执行项目清理、构建、安装、Run 和调试；Debug Launch 显式安装，Attach 不隐式构建。
+  // 输入：受控操作、动作、设备、显式选择值及 AGP 真实能力；Clean Project 只要求真实项目根，其余执行动作要求真实变体。
+  // 输出：在真实异步边界记录任务、设备、启动及连接阶段；项目清理精确执行根任务 clean，不将宿主启动事件当连接成功。
+  // 验证：node --test tests/android-build.test.js，覆盖 Clean Project、operation output、六模式、反名称能力、自定义变体、安装及取消释放。
   private async execute(operation: Operation, action: string, serial?: string, value?: unknown): Promise<string> {
     if (action === 'project' || action === 'target') { await this.saveSelection(operation, action, value); return 'Ready'; }
     if (action === 'refresh') { await this.discover(operation); return this.projects.length ? 'Ready' : 'No Gradle project'; }
     const project = this.projects.find(p => p.id === this.projectId);
+    if (!project) throw new Error('Select a Gradle project first.');
+    if (action === 'cleanProject') {
+      this.log('[阶段] 执行 Clean Project：clean\n');
+      this.inputTracker.invalidate(project.root);
+      await this.runGradle(operation, project.wrapper, ['clean', '--console=plain'], project.root);
+      this.check(operation);
+      this.log('[阶段] Clean Project 完成\n');
+      return 'Clean Project succeeded';
+    }
     const target = buildTargets(project).find(t => t.id === this.targetId);
-    if (!project || !target) throw new Error('Select a Gradle project and Android variant first.');
+    if (!target) throw new Error('Select an Android variant first.');
     if (action === 'build') {
       if (!target.buildable) throw new Error('The selected Gradle task has no associated assemble task for Build: ' + target.task);
       this.log('[阶段] 执行 assemble：' + target.assemble + '\n');
@@ -772,14 +781,14 @@ export class AndroidBuildController implements vscode.Disposable {
     }
   }
 
-  // 功能：分派面板动作并为实际新执行建立独立输出；加载期仅当前动作可重执行，运行期允许工具栏模式切换，Launch 禁止切至 Attach。
-  // 输入：面板动作、选择值、设备序列号和刷新是否显式触发；后台刷新不清空输出，相同刷新共享进行中的 Promise。
-  // 输出：重执行与切换均等待旧资源完整释放，清理失败时不启动新任务，Logcat 原有运行约束不变。
-  // 验证：node --test tests/android-build.test.js，覆盖 output fresh operation、operation output、debug toolbar 切换矩阵、能力、清理等待、失败、取消及原有操作回归。
+  // 功能：分派面板动作并为 Clean Project 等实际执行建立独立输出；加载期仅当前动作可重执行，运行期允许工具栏模式切换，Launch 禁止切至 Attach。
+  // 输入：面板动作、选择值、设备序列号和刷新是否显式触发；Clean Project 不读取设备，后台刷新不清空输出，相同刷新共享进行中的 Promise。
+  // 输出：项目清理与其他操作互斥；重执行与切换均等待旧资源完整释放，清理失败时不启动新任务，Logcat 原有运行约束不变。
+  // 验证：node --test tests/android-build.test.js，覆盖 Clean Project、output fresh operation、operation output、debug toolbar 切换矩阵、能力、清理等待、失败、取消及原有操作回归。
   async handle(message: any, serial?: string, explicitRefresh = true): Promise<void> {
     const started = performance.now();
     if (this.disposed) throw new Error('Android build controller is disposed');
-    if (!message || message.type !== 'buildPanel' || !['sync', 'refresh', 'project', 'target', 'build', 'install', 'run', 'runMode', 'debug', 'stop', 'output', ...TOOLBAR_ACTIONS].includes(message.action)) throw new Error('Invalid build panel action');
+    if (!message || message.type !== 'buildPanel' || !['sync', 'refresh', 'project', 'target', 'cleanProject', 'build', 'install', 'run', 'runMode', 'debug', 'stop', 'output', ...TOOLBAR_ACTIONS].includes(message.action)) throw new Error('Invalid build panel action');
     if (message.action === 'sync') {
       if (this.snapshot) { this.post(this.snapshot); return; }
       return this.handle({ type: 'buildPanel', action: 'refresh' }, undefined, false);
@@ -824,13 +833,13 @@ export class AndroidBuildController implements vscode.Disposable {
       return;
     }
     const operation: Operation = { controller: new AbortController(), done: Promise.resolve(), action: message.action };
-    const visible = ['build', 'install', 'run', 'runApp', 'debug', 'debugLaunch', 'debugAttach'].includes(message.action);
+    const visible = ['cleanProject', 'build', 'install', 'run', 'runApp', 'debug', 'debugLaunch', 'debugAttach'].includes(message.action);
     const reportsOutput = visible || (message.action === 'refresh' && explicitRefresh);
     let result = '失败';
     if (reportsOutput) {
       this.resetOutput();
       this.log('\n--- 操作开始 ---\naction=' + message.action + ' project=' + (this.projectId || '未选择')
-        + ' target=' + (this.targetId || '未选择') + ' device=' + (message.action === 'build' || message.action === 'refresh' ? '不需要' : serial || '未选择') + '\n');
+        + ' target=' + (this.targetId || '未选择') + ' device=' + (['cleanProject', 'build', 'refresh'].includes(message.action) ? '不需要' : serial || '未选择') + '\n');
       if (visible) { this.flushOutput(); this.output.show(true); }
     }
     this.operation = operation;

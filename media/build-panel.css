@@ -1,15 +1,19 @@
 
 #tabs{flex-direction:column;gap:5px;padding:8px;border-bottom:1px solid var(--vscode-panel-border,#444)}
 .build-surface{display:flex;flex-direction:column;gap:5px;border:1px solid var(--vscode-panel-border,#444);border-radius:6px;padding:6px;min-width:0;background:var(--vscode-editorWidget-background)}
-/* Project 与 Variant 共用同一按钮外框及原生 popup 风格；Project 位于 Variant 正上方。验证：build-panel-ui 与 Device Tools run mode 浏览器入口。 */
+/* Project 与 Variant 共用同款选择框，Clean 图标位于 Project 选择框外侧；验证：build-panel-ui 与 Device Tools run mode 浏览器入口。 */
+.build-project-line{display:flex;align-items:center;gap:4px;min-width:0;width:100%}
 .build-project-row,.build-target-row{display:flex;align-items:center;gap:6px;height:29px;border:1px solid var(--vscode-dropdown-border,var(--vscode-panel-border,#444));border-radius:4px;padding:0 6px;background:var(--vscode-dropdown-background);min-width:0;box-sizing:border-box}
-.build-project-row{width:100%;anchor-name:--project-row}
+.build-project-row{flex:1 1 auto;width:auto;anchor-name:--project-row}
 .build-project-row>.codicon,.build-target-row>.codicon{color:var(--vscode-testing-iconPassed,#73c991);width:16px;height:16px;flex:0 0 16px;padding:0;margin:0;align-items:center;justify-content:center;box-sizing:border-box}
 .build-project-control,.build-target-control{display:flex;align-items:center;gap:3px;min-width:0;flex:1;height:100%}
 .build-loading{color:var(--vscode-descriptionForeground);font-size:14px;flex:0 0 16px}.build-loading[hidden]{display:none!important}
 #build-project,#build-target{border:0;background:transparent;color:var(--vscode-dropdown-foreground);font:inherit;min-width:0;width:100%;height:100%;flex:1}
 #build-project:focus-visible,#build-target:focus-visible{outline:0;box-shadow:0 0 0 1px var(--vscode-focusBorder);border-radius:4px}
 #build-root-count{flex:none;color:var(--vscode-descriptionForeground);font-size:10px;white-space:nowrap}
+/* Clean Project 作为选择框外侧的独立图标按钮，保留 26px 命中区；验证入口：tests/build-panel-ui.test.js。 */
+#build-clean-project{width:26px;height:26px;min-width:26px;flex:0 0 26px;padding:0;border-radius:3px;color:var(--vscode-icon-foreground)}
+#build-clean-project .codicon{font-size:16px}
 .build-target-toolbar{display:flex;align-items:flex-end;gap:1px;min-width:0;width:100%}
 .build-selection-column{display:flex;flex-direction:column;gap:5px;min-width:0;flex:1 1 0}
 .build-target-row{width:100%;anchor-name:--variant-row}

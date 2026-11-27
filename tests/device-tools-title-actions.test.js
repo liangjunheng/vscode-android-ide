@@ -2,10 +2,10 @@
  * 功能点：Device Tools 顶部标题栏动作和页面内重复按钮移除。
  * 受影响对象：package.json view/title、RunningDeviceView 模板、build-panel.js 和 build-panel.css。
  * 复现路径：Node>=22，读取扩展清单与生产源码，不启动 VS Code 或设备。
- * 测试范围：Create/Wi-Fi/Logcat/Refresh/More 顺序、Logcat 18px 深浅主题图标、页面内 Build/Install/Refresh/Logcat/Output 缺失及无残留绑定样式。
+ * 测试范围：Create/Wi-Fi/Logcat/Refresh/More 顺序、Logcat 20px 深浅主题图标、页面内 Build/Install/Refresh/Logcat/Output 缺失及无残留绑定样式。
  * 执行入口：node --test tests/device-tools-title-actions.test.js。
- * 预期结果：顶部原生标题栏承担 Logcat/Refresh，Logcat 命令按主题加载 18px 固定色图标，设备选择框下方不再产生五个旧按钮。
- * 判据：菜单顺序精确相等，两套图标路径、尺寸及固定色满足约束，生产模板、脚本和 CSS 均不包含旧入口。
+ * 预期结果：顶部原生标题栏承担 Logcat/Refresh，Logcat 命令按主题加载 20px 固定色图标，设备选择框下方不再产生五个旧按钮。
+ * 判据：菜单顺序精确相等，两套图标路径、20px 实际坐标、尺寸及固定色满足约束，生产模板、脚本和 CSS 均不包含旧入口。
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -27,14 +27,17 @@ test('Device Tools keeps Logcat and refresh in the native title bar only', () =>
   ]);
   const logcat = manifest.contributes.commands.find(item => item.command === 'android-ide.showLogcat');
   assert.deepEqual(logcat.icon, { light: 'media/icons/logcat-light.svg', dark: 'media/icons/logcat-dark.svg' });
+  const themeColors = { light: '#424242', dark: '#C5C5C5' };
   for (const theme of ['light', 'dark']) {
     const svg = read(logcat.icon[theme]);
-    assert.match(svg, /<svg width="18" height="18" viewBox="0 0 18 18"/);
-    assert.doesNotMatch(svg, /currentColor/);
+    assert.match(svg, /<svg width="20" height="20" viewBox="0 0 20 20"/);
+    assert.ok(svg.includes(themeColors[theme]));
+    assert.doesNotMatch(svg, /currentColor|transform=|scale\(/);
   }
   const panelIcon = read(manifest.contributes.viewsContainers.panel[0].icon);
-  assert.match(panelIcon, /<svg width="18" height="18" viewBox="0 0 18 18"/);
+  assert.match(panelIcon, /<svg width="20" height="20" viewBox="0 0 20 20"/);
   assert.match(panelIcon, /currentColor/);
+  assert.doesNotMatch(panelIcon, /transform=|scale\(/);
 
   const template = read('src/runningDevices.ts');
   for (const id of ['build-build', 'build-install', 'build-refresh', 'build-logcat', 'build-output']) {
