@@ -176,7 +176,10 @@
       {
         "command": "android-ide.showLogcat",
         "title": "Device Tools: Show Logcat",
-        "icon": "media/icons/logcat.svg"
+        "icon": {
+          "light": "media/icons/logcat-light.svg",
+          "dark": "media/icons/logcat-dark.svg"
+        }
       },
       {
         "command": "android-ide.extendedControls",

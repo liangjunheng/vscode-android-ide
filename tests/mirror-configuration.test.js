@@ -218,12 +218,14 @@ test('mirror configuration changes sync live and own the settings subscription',
   f.disposable.dispose(); assert.equal(f.disposable.disposed, true);
 });
 
-// npm test：VS Code 布尔配置与 CSS 专用 20px 图标声明可被现有运行器发现并严格断言。
-test('mirror configuration schema and enlarged Logcat icon are registered', () => {
-  const schema = require('../package.json').contributes.configuration.properties['android-ide.mirrorVisible'];
+// npm test：VS Code 布尔配置与顶部标题栏 Logcat 深浅主题图标声明可被现有运行器发现并严格断言。
+test('mirror configuration schema and title Logcat icon are registered', () => {
+  const pkg = require('../package.json');
+  const schema = pkg.contributes.configuration.properties['android-ide.mirrorVisible'];
   assert.equal(schema.type, 'boolean'); assert.equal(schema.default, true); assert.equal(schema.scope, 'window');
-  const css = fs.readFileSync(path.join(__dirname, '../media/build-panel.css'), 'utf8');
-  assert.match(css, /#build-logcat svg\{width:20px;height:20px;max-width:100%;flex:none\}/);
+  assert.deepEqual(pkg.contributes.commands.find(command => command.command === 'android-ide.showLogcat').icon, {
+    light: 'media/icons/logcat-light.svg', dark: 'media/icons/logcat-dark.svg'
+  });
 });
 
 // 执行真实activate配置接线，Processes写入后扩展重建、设置监听及工作区覆盖均保持同一模式。

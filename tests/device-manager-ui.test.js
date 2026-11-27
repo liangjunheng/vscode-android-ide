@@ -1,11 +1,11 @@
 /**
  * 功能点：设备选择器、镜像与标题栏UI契约。
- * 受影响对象：RunningDeviceView、设备命令、SDK发现及extension.activate。
- * 复现路径：Node>=22，加载真实入口与页面片段，隔离设备和调试注册边界。
- * 测试范围：选择、掉线、错误传播、布局、刷新、两个调试注册入口参数及清单不暴露旧调试命令。
+ * 受影响对象：RunningDeviceView、设备命令、SDK发现、extension.activate、package.json 图标声明及 Logcat 三份 SVG 资源。
+ * 复现路径：Node>=22，加载真实入口、清单和 Logcat 18px 通用/深浅主题资源，隔离设备和调试注册边界。
+ * 测试范围：选择、掉线、错误传播、布局、刷新、两个调试注册入口参数、清单不暴露旧调试命令、Logcat panel 的 currentColor 图标及 command 的 light/dark 固定色 18px 图标。
  * 执行入口：node --test tests/device-manager-ui.test.js。
- * 预期结果：UI行为和布局不变，仅调用registerAndroidDebugging与registerJvmDebugger。
- * 判据：既有UI断言及注册边界断言全部满足，不加载原生适配器。
+ * 预期结果：UI行为和布局不变，仅调用registerAndroidDebugging与registerJvmDebugger；Logcat 三份资源尺寸为18x18且颜色模式正确。
+ * 判据：既有UI断言、图标资源断言及注册边界断言全部满足，不加载原生适配器。
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -79,6 +79,18 @@ test('title selector replaces device list and registers only the mirror view', a
   }
   assert.equal(menus.find(m => m.command === 'android-ide.createAvd').group, 'navigation@1');
   assert.equal(menus.find(m => m.command === 'android-ide.pairDevice').group, 'navigation@2');
+  const logcat = pkg.contributes.commands.find(c => c.command === 'android-ide.showLogcat');
+  assert.deepEqual(logcat.icon, { light: 'media/icons/logcat-light.svg', dark: 'media/icons/logcat-dark.svg' });
+  for (const theme of ['light', 'dark']) {
+    const svg = fs.readFileSync(path.join(__dirname, '..', logcat.icon[theme]), 'utf8');
+    assert.match(svg, /<svg width="18" height="18" viewBox="0 0 18 18"/);
+    assert.doesNotMatch(svg, /currentColor/);
+  }
+  const panelIcon = fs.readFileSync(path.join(__dirname, '..', pkg.contributes.viewsContainers.panel[0].icon), 'utf8');
+  assert.match(panelIcon, /<svg width="18" height="18" viewBox="0 0 18 18"/);
+  assert.match(panelIcon, /currentColor/);
+  assert.equal(menus.find(m => m.command === 'android-ide.showLogcat').group, 'navigation@3');
+  assert.equal(menus.find(m => m.command === 'android-ide.refresh').group, 'navigation@4');
   assert.match(runningSource, /id=\"open-dm\"/);
   assert.match(runningSource, /send\(\{type:'openDM'\}\)/);
   assert.match(runningSource, /#tab\{[^}]*border:1px solid var\(--vscode-dropdown-border/);
