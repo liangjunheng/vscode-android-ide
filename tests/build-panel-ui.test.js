@@ -92,8 +92,8 @@ function fixture(initialVisible = true, logcat = false) {
   const selects = new Set(['build-project', 'build-target', 'build-run-mode', 'build-debug-mode']);
   // 功能：获取固定控件或查找生产脚本创建的动态搜索与筛选节点。
   // 输入：控件 id，前置条件是动态节点必须由生产脚本创建。
-  // 输出：同一节点或动态节点缺失时的 null，固定 select 仅预置原生按钮树。
-  // 验证：既有面板回显、variants search 与 variant capabilities 的节点身份和缺失节点断言。
+  // 输出：同一节点或动态节点缺失时的 null，固定 select 预置原生按钮树，Clean Project 使用真实独立图标按钮节点。
+  // 验证：既有面板回显、variants search、variant capabilities 与 Clean Project 按钮状态断言。
   const get = id => {
     const find = node => node.id === id ? node : node.children.map(find).find(Boolean);
     const existing = find(document.body);
@@ -107,7 +107,7 @@ function fixture(initialVisible = true, logcat = false) {
     }
     return nodes[id];
   };
-  document.getElementById = id => logcat && ['build-mirror', 'build-explorer', 'build-processes', 'device-explorer', 'build-project', 'build-target', 'build-project-loading', 'build-target-loading', 'build-status', 'build-edit-config', 'build-root-count', 'build-progress', 'build-debug-launch', 'build-debug-attach'].includes(id) ? null : get(id);
+  document.getElementById = id => logcat && ['build-mirror', 'build-explorer', 'build-processes', 'device-explorer', 'build-project', 'build-target', 'build-project-loading', 'build-target-loading', 'build-status', 'build-edit-config', 'build-root-count', 'build-progress', 'build-clean-project', 'build-debug-launch', 'build-debug-attach'].includes(id) ? null : get(id);
   document.createElement = element;
   vm.runInNewContext(js + ';initBuildPanel(send);', { document, send: m => sent.push(m), addEventListener: (type, fn) => { receive = fn; } });
   return { get, sent, document, receive: data => receive({ data }) };
@@ -146,18 +146,19 @@ test('Device Tools edit config follows the JDK error status, not arbitrary failu
   assert.equal(logcat.document.getElementById('build-edit-config'), null);
 });
 
-// 功能点：验证 Device Tools 的独立 Run、Launch、Attach 与 Stop 控件。
-// 受影响对象：build-panel.js 状态渲染、启动/停止动作消息和构建栏状态控件。
-// 复现路径：创建可安装可调试变体的 fixture，接收 buildState，点击三个启动入口与 Stop，再切换 busy、running、错误和空目标。
-// 测试范围：页面初始化 sync、三类启动动作、运行可用性矩阵、设备缺失、停止状态，以及已移至标题栏的 Logcat/Output 不再形成 DOM 依赖。
+// 功能点：验证 Device Tools 的 Clean Project、Run、Launch、Attach 与 Stop 控件。
+// 受影响对象：build-panel.js 状态渲染、清理/启动/停止动作消息和构建栏状态控件。
+// 复现路径：创建可安装可调试变体的 fixture，接收 buildState，点击项目清理、三个启动入口与 Stop，再切换 busy、running、错误和空目标。
+// 测试范围：页面初始化 sync、Clean Project 不依赖设备或变体、无变体清理仍可 Stop、三类启动动作、运行可用性矩阵、设备缺失、停止状态，以及已移至标题栏的 Logcat/Output 不再形成 DOM 依赖。
 // 执行入口：node --test --test-name-pattern="build panel UI renders" tests/build-panel-ui.test.js。
-// 预期结果：缺少页面内 Logcat/Output 节点时仍完成初始化并回显项目，动作消息准确，禁用状态与角标跟随宿主快照。
-// 判据：首次消息为 sync/getMirrorVisibility，项目和变体均可回显，全部消息、状态及结构断言通过。
+// 预期结果：缺少页面内 Logcat/Output 节点时仍完成初始化并回显项目，清理与运行消息准确，禁用状态与角标跟随宿主快照。
+// 判据：首次消息为 sync/getMirrorVisibility，项目和变体均可回显，Clean Project 只在项目有效且空闲时启用，全部消息、状态及结构断言通过。
 test('build panel UI renders safe options and routes all commands', () => {
   const f = fixture(), get = f.get;
   assert.equal(f.sent[0].action, 'sync');
   assert.equal(f.sent[1].type, 'getMirrorVisibility');
   assert.equal(get('build-run').disabled, true);
+  assert.equal(get('build-clean-project').disabled, true);
   assert.equal(get('build-project-loading').hidden, true);
   assert.equal(get('build-target-loading').hidden, true);
   assert.equal(get('build-device-loading').hidden, false);
@@ -172,6 +173,12 @@ test('build panel UI renders safe options and routes all commands', () => {
   assert.equal(get('build-project').options[0].textContent, '<Project>');
   assert.equal(get('build-project').value, 'root');
   assert.equal(get('build-target').value, ':app:Debug');
+  assert.equal(get('build-clean-project').disabled, false);
+  get('build-clean-project').onclick();
+  assert.equal(f.sent.at(-1).action, 'cleanProject');
+  f.receive({ ...state, target: '', targets: [], busy: false });
+  assert.equal(get('build-clean-project').disabled, false, 'Clean Project 不依赖变体');
+  f.receive(state);
   f.receive({ type: 'devices', serial: 'phone' });
   f.receive({ type: 'deviceLoading', loading: false });
   assert.equal(get('build-device-loading').hidden, true);
@@ -211,6 +218,11 @@ test('build panel UI renders safe options and routes all commands', () => {
   f.receive({ type: 'error', text: 'ADB timeout' });
   assert.equal(get('build-status').textContent, 'ADB timeout');
   assert.equal(get('build-status').classList?.failed, undefined);
+  f.receive({ ...state, target: '', targets: [], operationAction: 'cleanProject', busy: true, gradleLoading: false, deviceLoading: false, status: 'cleanProject: root' });
+  assert.equal(get('build-clean-project').disabled, true);
+  assert.equal(get('build-stop').disabled, false, '无 Variant 的 Clean Project 仍可停止');
+  get('build-stop').onclick();
+  assert.equal(f.sent.at(-1).action, 'stop');
   f.receive({ ...state, activeAction: 'run', toolbarAction: 'runApp', operationAction: 'runApp', busy: true, gradleLoading: false, deviceLoading: false, status: 'Starting Android debugger' });
   assert.equal(get('build-project-loading').hidden, true);
   assert.equal(get('build-target-loading').hidden, true);
@@ -233,9 +245,9 @@ test('build panel UI renders safe options and routes all commands', () => {
   f.receive({ type: 'devices', serial: undefined });
   f.receive({ type: 'buildState', targets: [], projects: [], project: '', target: '', busy: false });
   assert.equal(get('build-target').options[0].textContent, 'No Android variants');
-  for (const id of ['build-run', 'build-debug-launch', 'build-debug-attach', 'build-stop']) assert.equal(get(id).disabled, true, id);
+  for (const id of ['build-clean-project', 'build-run', 'build-debug-launch', 'build-debug-attach', 'build-stop']) assert.equal(get(id).disabled, true, id);
   f.receive({ ...state, project: '', target: '', targets: [], targetVariant: undefined, targetDebuggable: false, targetInstallable: false });
-  for (const id of ['build-run', 'build-debug-launch', 'build-debug-attach', 'build-stop']) assert.equal(get(id).disabled, true, id);
+  for (const id of ['build-clean-project', 'build-run', 'build-debug-launch', 'build-debug-attach', 'build-stop']) assert.equal(get(id).disabled, true, id);
   f.receive({ ...state, target: ':app:Release', targetVariant: 'release', targetDebuggable: false });
   assert.equal(get('build-debug-launch').disabled, true);
   assert.equal(get('build-debug-attach').disabled, true);
