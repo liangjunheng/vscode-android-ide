@@ -27,7 +27,7 @@ interface ApkMetadata { applicationId: string; elements?: unknown; metadataPath:
 interface Target { id: string; label: string; module: string; variant: string; task: string; action: VariantTask['action']; kind?: AndroidVariant['kind']; buildable: boolean; debuggable: boolean; installable: boolean; assemble: string; install: string; }
 interface RunMode { id: string; label: string; action: 'run' | 'debug'; config?: vscode.DebugConfiguration; }
 interface LaunchedApp { serial: string; packageName: string; cwd: string; }
-interface Operation { controller: AbortController; done: Promise<void>; action?: string; debugCleanup?: Promise<void>; stopDebugSession?: (destroy: boolean) => Promise<void>; cleanupApp?: LaunchedApp; }
+interface Operation { controller: AbortController; done: Promise<void>; action?: string; debugCleanup?: Promise<void>; stopDebugSession?: (destroy: boolean) => Promise<void>; app?: LaunchedApp; appStart?: Promise<void>; }
 interface OwnedProcess { child: ChildProcess; closed: Promise<void>; termination?: Promise<void>; }
 interface GradleProjectCache { projects: { root: string; tasks: string[]; variants: AndroidVariant[]; variantTasks: VariantTask[] }[]; }
 const GRADLE_CACHE_KEY = 'android-ide.gradleProjects.v1';
@@ -241,6 +241,7 @@ export class AndroidBuildController implements vscode.Disposable {
   private activeSessionStop?: (destroy: boolean) => Promise<void>;
   private cleanupPending = false;
   private readonly orphanCleanups = new Set<Promise<void>>();
+  private readonly appStops = new Map<string, Promise<void>>();
   private pendingOutput = '';
   private outputQueued = false;
   private outputClosed = false;
@@ -682,8 +683,8 @@ export class AndroidBuildController implements vscode.Disposable {
 
   // 功能：独占保存显式选择或执行项目清理、构建、安装、Run 和调试；Debug Launch 显式安装，Attach 不隐式构建。
   // 输入：受控操作、动作、设备、显式选择值及 AGP 真实能力；Clean Project 只要求真实项目根，其余执行动作要求真实变体。
-  // 输出：在真实异步边界记录任务、设备、启动及连接阶段；项目清理精确执行根任务 clean，不将宿主启动事件当连接成功。
-  // 验证：node --test tests/android-build.test.js，覆盖 Clean Project、operation output、六模式、反名称能力、自定义变体、安装及取消释放。
+  // 输出：在真实异步边界记录阶段；同设备同包的启动和调试等待已登记的旧包级停止，不等待旧调试组。
+  // 验证：node --test tests/android-build.test.js，覆盖 Clean Project、operation output、same package restart、六模式、能力及取消释放。
   private async execute(operation: Operation, action: string, serial?: string, value?: unknown): Promise<string> {
     if (action === 'project' || action === 'target') { await this.saveSelection(operation, action, value); return 'Ready'; }
     if (action === 'refresh') { await this.discover(operation); return this.projects.length ? 'Ready' : 'No Gradle project'; }
@@ -734,9 +735,12 @@ export class AndroidBuildController implements vscode.Disposable {
       if (action === 'install') return 'Install succeeded';
       const packageName = packageFor(project, target);
       const app = { serial, packageName, cwd: project.root };
+      await this.appStops.get(JSON.stringify([serial, packageName]));
+      this.check(operation);
       this.log('[阶段] 启动 package：' + packageName + '\n');
-      await new DebugDevice(serial, project.root).startApplication(packageName, config?.launchActivity, undefined, isDebugLaunch,
-        operation.controller.signal, isDebugLaunch ? () => { this.launched = app; } : undefined);
+      operation.appStart = new DebugDevice(serial, project.root).startApplication(packageName, config?.launchActivity, undefined, isDebugLaunch,
+        operation.controller.signal, () => { operation.app = app; if (isDebugLaunch) this.launched = app; });
+      await operation.appStart;
       if (this.operation === operation) this.launched = app;
       this.check(operation);
       if (!isDebugLaunch) return 'Running';
@@ -747,6 +751,8 @@ export class AndroidBuildController implements vscode.Disposable {
     const debugProjectRoot = builtIn && !config!.androidProjectRoot ? { androidProjectRoot: project.root } : {};
     const debugConfig: vscode.DebugConfiguration = { ...config!, ...debugProjectRoot, ...(packageName ? { packageName } : {}) };
     const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(project.root));
+    if (packageName) await this.appStops.get(JSON.stringify([serial, packageName]));
+    this.check(operation);
     this.state('Starting Android debugger');
     let owned: vscode.DebugSession | undefined;
     const ended = new Set<string>();
@@ -915,10 +921,24 @@ export class AndroidBuildController implements vscode.Disposable {
     this.flushGradleRefresh();
   }
 
-  // 功能：取消前台操作并等待所属资源释放；重执行仅在完整清理成功后启动。
-  // 输入：handle 登记的重执行请求及停止中显式发出的强制重置请求。
-  // 输出：第一次 Stop 等待真实清理；强制重置只解除面板等待，旧清理不能再变更面板或针对包名启动新命令。
-  // 验证：node --test tests/android-build.test.js，覆盖重执行、真实 close、挂起清理和迟到退出。
+  /** 功能：登记独立于调试组的包级停止；输入本面板启动的应用及尚未结算的启动请求。
+   * 输出：同设备同包可等待真实 ADB 停止结束，其他目标和会话清理不受影响。
+   * 验证：node --test --test-name-pattern="same package restart" tests/android-build.test.js。
+   */
+  private stopApplication(app: LaunchedApp, starting?: Promise<void>): Promise<void> {
+    const key = JSON.stringify([app.serial, app.packageName]);
+    const stopped = Promise.allSettled([starting]).then(async () => {
+      const cleanup: Operation = { controller: new AbortController(), done: Promise.resolve() };
+      await this.run(cleanup, adbPath(), ['-s', app.serial, 'shell', 'am', 'force-stop', app.packageName], app.cwd, process.env, undefined, undefined, false);
+    }).finally(() => { this.appStops.delete(key); });
+    this.appStops.set(key, stopped);
+    return stopped;
+  }
+
+  // 功能：取消前台操作，分别回收包和会话；普通停止等待两侧，强制重置只解除面板等待。
+  // 输入：当前资源、可撤销的重执行请求以及停止中显式发出的重置请求。
+  // 输出：旧包级停止不能晚于新同包启动；迟到会话清理不得修改新状态。
+  // 验证：node --test tests/android-build.test.js，覆盖重执行、真实 close、挂起清理和同包重启。
   private stop(): Promise<void> {
     if (this.stopping) return this.stopping;
     const started = performance.now();
@@ -928,14 +948,13 @@ export class AndroidBuildController implements vscode.Disposable {
     const child = this.child;
     let sessionStop = this.activeSessionStop;
     const session = this.debugSession;
-    const app = this.launched;
-    const action = this.activeAction;
-    const repeat = this.repeatAction;
+    const app = this.launched ?? operation?.app;
     const termination = this.debugTermination;
     const forcedPromise = new Promise<'reset'>(resolve => { this.releaseStopWait = () => resolve('reset'); });
     this.cleanupPending = false;
-    let stopping!: Promise<void>;
-    const cleanup = Promise.resolve().then(async () => {
+    const appStop = app && !(this.activeAction === 'runApp' && this.repeatAction?.message.action === 'debugAttach')
+      ? this.stopApplication(app, operation?.appStart) : undefined;
+    const sessionCleanup = Promise.resolve().then(async () => {
       if (operation) {
         if (child) await this.terminate(child);
         try { await operation.done; } catch (error) { if (!operation.controller.signal.aborted) throw error; }
@@ -954,16 +973,13 @@ export class AndroidBuildController implements vscode.Disposable {
           await terminated;
         } finally { listener.dispose(); }
       }
-      termination?.dispose();
-      if (app && !(action === 'runApp' && repeat?.message.action === 'debugAttach')) {
-        const cleanup: Operation = { controller: new AbortController(), done: Promise.resolve() };
-        await this.run(cleanup, adbPath(), ['-s', app.serial, 'shell', 'am', 'force-stop', app.packageName], app.cwd, process.env, undefined, undefined, false);
-      }
+    }).finally(() => termination?.dispose());
+    const cleanup = Promise.allSettled([sessionCleanup, appStop]).then(results => {
+      const failures = results.filter(result => result.status === 'rejected').map(result => result.reason);
+      if (failures.length === 1) throw failures[0];
+      if (failures.length > 1) throw new AggregateError(failures, '停止 Android 会话和应用失败');
     });
-    void cleanup.catch(error => {
-      if (this.stopping !== stopping) console.warn('W: 已重置面板的 Android 操作清理失败', error);
-    });
-    stopping = Promise.race([cleanup, forcedPromise]).then(async outcome => {
+    const stopping = Promise.race([cleanup, forcedPromise]).then(async outcome => {
       this.stopping = undefined;
       this.releaseStopWait = undefined;
       if (outcome === 'reset') {
@@ -974,6 +990,10 @@ export class AndroidBuildController implements vscode.Disposable {
         return;
       }
       this.cleanupPending = false;
+      this.launched = undefined;
+      this.debugSession = undefined;
+      this.debugTermination = undefined;
+      this.activeSessionStop = undefined;
       this.activeAction = undefined;
       result = '完成；所属资源已释放';
       this.log('[结果] Stop ' + result + '\n');

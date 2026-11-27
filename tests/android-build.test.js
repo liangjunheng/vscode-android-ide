@@ -172,7 +172,7 @@ function fixture(t, platform = 'linux') {
     const call = { command, args, options, child }; f.calls.push(call);
     if (command === 'taskkill') {
       queueMicrotask(() => { if (f.closeOnKill) f.held?.finish(null, 'SIGTERM'); child.finish(); });
-    } else if (f.hold) { f.held = child; }
+    } else if (f.hold || (f.holdForceStop && args.includes('force-stop'))) { f.held = child; }
     else queueMicrotask(() => {
       if (f.fail) { const failure = f.fail; f.fail = null; child.stderr.emit('data', Buffer.from(failure)); child.finish(1); return; }
       let output = args.includes('get-state') ? (f.offline ? 'offline' : 'device') : args.some(a => String(a).includes('tasks')) ? f.tasks : '';
@@ -2295,6 +2295,39 @@ for (const phase of ['startup', 'running', 'failed']) test('android-build forced
   f.vscode.debug.startDebugging = startDebugging;
   f.vscode.debug.stopDebugging = stopDebugging;
   await f.controller.dispose();
+});
+
+/** 功能点：强制暂停后的同包重启隔离。
+ * 受影响对象：AndroidBuildController.stop、设备应用启动及包级停止。
+ * 复现路径：启动 Debug Launch，挂起调试组清理，Stop 后强制重置，再 Run 同一设备和包。
+ * 测试范围：迟到的调试清理、真实 close 屏障及同设备同包和异设备同包再次启动。
+ * 执行入口：node --test --test-name-pattern="same package restart" tests/android-build.test.js。
+ * 预期结果：同设备同包等待旧 ADB close，异设备不等待；均不必等旧调试组退出。
+ * 判据：旧调试组结算前新 Run 完成；打开后没有旧包级停止，且同目标不会在 ADB close 前启动。
+ */
+for (const serial of ['phone', 'another-phone']) test('android-build same package restart after forced stop on ' + serial, async t => {
+  const f = fixture(t); await f.action('refresh'); await f.action('debugLaunch', undefined, 'phone');
+  const group = Promise.withResolvers(); f.groupCleanup = group.promise;
+  f.holdForceStop = true;
+  const stop = f.action('stop');
+  assert.equal(await pendingState(stop), 'pending');
+  await f.action('stop', 'force'); await stop;
+  const oldStop = f.held;
+  try {
+    assert.ok(oldStop, '旧包级停止必须在调试组退出前发出');
+    const restart = f.action('runApp', undefined, serial);
+    assert.equal(await pendingState(restart), serial === 'phone' ? 'pending' : 'fulfilled');
+    oldStop.finish(); await restart;
+    const launch = f.calls.findLastIndex(call => call.args.includes('start'));
+    group.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(f.calls.slice(0, launch).some(call => call.args.includes('force-stop')), '旧包级停止未在新实例启动前发出');
+    assert.ok(!f.calls.slice(launch + 1).some(call => call.args.includes('force-stop')), '旧包级停止发生在新实例启动之后');
+  } finally {
+    f.holdForceStop = false;
+    if (oldStop?.exitCode === null) oldStop.finish();
+    group.resolve(); await f.controller.dispose();
+  }
 });
 
 // Run 的 UI 停止不代表底层 child 已退出，重复 Stop 与重叠 Run 均不得绕过 close 屏障。
