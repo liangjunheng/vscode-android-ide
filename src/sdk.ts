@@ -27,10 +27,11 @@ const exe = (n: string) => (process.platform === 'win32' ? n + '.exe' : n);
 // 优先使用统一 RuntimeContext 的平台 ADB；缺失时回退 Android SDK，再回退 PATH。
 // 回归：node --test tests/android-toolchain.test.js tests/runtime-context.test.js，覆盖扩展资产、SDK 和 PATH 顺序。
 export function adbPath(projectRoot?: string) {
-  const bundled = getRuntimeContext()?.dependencies.adb;
-  if (bundled) return bundled;
   const root = sdkRoot(projectRoot);
-  return (root && existingRuntimeFile(sdkToolPath(root, 'adb'))) || exe('adb');
+  const sdkAdb = root && existingRuntimeFile(sdkToolPath(root, 'adb'));
+  if (sdkAdb) return sdkAdb;
+  const bundled = getRuntimeContext()?.dependencies.adb;
+  return bundled || exe('adb');
 }
 
 // 读取项目本机配置中的原生scrcpy路径，未配置时交给系统PATH解析；独立窗口回归验证启动参数不经过Webview。

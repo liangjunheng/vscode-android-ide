@@ -33,7 +33,7 @@ export function resolveNativeToolchain(projectRoot?: string, overrides?: NativeT
   const ndk = explicitNdk || runtime?.ndkRoot || process.env.ANDROID_NDK_ROOT || findNdk(sdk);
   if (!ndk || !validNdk(ndk)) throw new Error('Cannot determine valid Android NDK root' + (ndk ? ': ' + ndk : ''));
   const selectedSdkAdb = sdk ? path.join(sdk, 'platform-tools', process.platform === 'win32' ? 'adb.exe' : 'adb') : undefined;
-  const adb = local.debugger?.adbPath || runtime?.adb || (selectedSdkAdb && fs.existsSync(selectedSdkAdb) ? selectedSdkAdb : adbPath());
+  const adb = local.debugger?.adbPath || (selectedSdkAdb && fs.existsSync(selectedSdkAdb) ? selectedSdkAdb : undefined) || adbPath(projectRoot);
   if (!adb) throw new Error('Cannot determine Android ADB');
   // 主 sdk.ts 可返回 PATH 命令；显式/绝对路径仍须是普通文件，不能将不存在文件伪装成 PATH 回退。
   if ((path.isAbsolute(adb) || adb.includes('/') || adb.includes('\\')) && !fs.statSync(adb).isFile()) throw new Error('Invalid Android ADB: ' + adb);
