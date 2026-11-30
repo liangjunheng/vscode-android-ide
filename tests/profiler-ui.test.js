@@ -2,9 +2,9 @@
  * 功能点：底部 Profiler 视图的四张占位任务卡片。
  * 受影响对象：Profiler 清单、registerProfiler、renderProfiler、Webview 脚本、样式及本地 SVG。
  * 复现路径：Node>=22；加载实际扩展模块，在无设备的宿主夹具中执行命令、呈现视图、触发四次点击并销毁视图。
- * 测试范围：两个入口顺序、资源/CSP、卡片内容、一次点击一次通知、无效消息、销毁释放；不测试真实性能采集。
+ * 测试范围：两个入口顺序、面板复用浅色 SVG、旧图标移除、资源/CSP、卡片与占位通知、无效消息和销毁释放。
  * 执行入口：npm test；定向入口 node --test tests/profiler-ui.test.js。
- * 预期结果：Profiler 在两个入口均早于 Logcat；点击四张卡片只弹出通知。
+ * 预期结果：Profiler 在两个入口均早于 Logcat，面板只引用现有浅色资源；点击四张卡片只弹出通知。
  * 判据：真实模块渲染的顺序、资源、消息和宿主调用与预期逐项相等。
  */
 const test = require('node:test');
@@ -36,10 +36,9 @@ test('Profiler sits directly before Logcat in both native entry points', () => {
   assert.equal(actions[profiler].when, 'view == android-ide.runningDevice');
   assert.equal(actions[profiler + 1].command, 'android-ide.showLogcat');
   assert.ok(Number(actions[profiler].group.split('@')[1]) < Number(actions[profiler + 1].group.split('@')[1]));
-  const icon = manifest.contributes.viewsContainers.panel[0].icon;
-  assert.equal(icon, 'media/profiler/profiler.svg');
-  assert.match(read(icon), /viewBox="0 0 22 22"/);
-  assert.match(read(icon), /#3871E1/);
+  const profilerIcon = manifest.contributes.viewsContainers.panel[0].icon;
+  assert.equal(profilerIcon, 'media/icons/profiler-light.svg');
+  assert.equal(fs.existsSync(path.join(root, 'media/profiler/profiler.svg')), false);
   for (const [, , , filename, color] of expected) {
     const svg = read('media/profiler/' + filename);
     assert.match(svg, /viewBox="0 0 48 48"/);

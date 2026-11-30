@@ -110,13 +110,23 @@ test('repository runtime manifest matches every shipped platform-tools file', ()
   assert.deepEqual(winFiles.sort(), ['AdbWinApi.dll', 'AdbWinUsbApi.dll', 'NOTICE.txt', 'adb-provenance.json', 'adb.exe', 'source.properties'].sort());
 });
 
-// 对真实仓库执行 vsce 收集和 ZIP 打包，确保 runtime 进入 VSIX 且 tools 源目录不泄漏。
+// 功能点：真实仓库的 VSIX 文件收集、归档与扩展激活。
+// 受影响对象：vsce 文件清单、Profiler 主题资源、运行时资产和生产 bundle。
+// 复现路径：Node>=22，在项目根收集文件、构建归档并从临时安装根加载。
+// 测试范围：新主题资源纳入、旧图标排除、其他运行时资源和激活一致性。
+// 执行入口：node --test tests/vsix-content.test.js。
+// 预期结果：两个 Profiler 主题 SVG 都存在且无旧图标，归档可读取并激活。
+// 判据：文件、资源字节和激活注册结果均符合断言。
 test('repository VSIX contains runtime assets and excludes source tools', async t => {
   const root = path.resolve(__dirname, '..');
   const files = new Set(await vsce.listFiles({ cwd: root, packageManager: vsce.PackageManager.None }));
-  for (const name of ['profiler.svg', 'main.css', 'main.js', 'system-trace-large_dark.svg', 'live-view-large_dark.svg', 'java-kotlin-method-trace-large_dark.svg', 'callstack-sample-large_dark.svg']) {
+  for (const name of ['main.css', 'main.js', 'system-trace-large_dark.svg', 'live-view-large_dark.svg', 'java-kotlin-method-trace-large_dark.svg', 'callstack-sample-large_dark.svg']) {
     assert.ok(files.has('media/profiler/' + name), 'VSIX 文件清单缺少 Profiler 资源：' + name);
   }
+  for (const name of ['profiler-light.svg', 'profiler-dark.svg']) {
+    assert.ok(files.has('media/icons/' + name), 'VSIX 文件清单缺少 Profiler 主题资源：' + name);
+  }
+  assert.equal(files.has('media/profiler/profiler.svg'), false);
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'resources/platform-tools/runtime-manifest.json'), 'utf8'));
   for (const [host, info] of Object.entries(manifest.hosts)) {
     for (const entry of info.dependencies.platformTools.files) assert.ok(files.has('resources/platform-tools/' + host + '/' + entry.path), 'runtime omitted: ' + host + '/' + entry.path);
