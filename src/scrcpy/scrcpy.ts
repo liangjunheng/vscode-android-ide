@@ -6,7 +6,6 @@ import { adb, adbPath, freePort, sdkRoot, runBuffer } from '../sdk';
 // Must match the bundled resources/scrcpy/scrcpy-server.jar
 export const SCRCPY_VERSION = '3.3.3';
 const REMOTE_JAR = '/data/local/tmp/scrcpy-server-vscode.jar';
-const POINTER_MOUSE = 0xffffffffffffffffn;
 
 export type PacketKind = 'config' | 'key' | 'delta';
 
@@ -165,15 +164,22 @@ export class ScrcpySession {
     this.send(b);
   }
 
-  /** action: 0=down 1=up 2=move */
-  touch(action: number, x: number, y: number, w: number, h: number) {
-    const b = Buffer.alloc(32);
-    b.writeUInt8(2, 0); b.writeUInt8(action, 1); b.writeBigUInt64BE(POINTER_MOUSE, 2);
-    b.writeInt32BE(Math.round(x), 10); b.writeInt32BE(Math.round(y), 14);
-    b.writeUInt16BE(w, 18); b.writeUInt16BE(h, 20);
-    b.writeUInt16BE(action === 1 ? 0 : 0xffff, 22);
-    b.writeUInt32BE(1, 24); // action button: primary
-    b.writeUInt32BE(action === 1 ? 0 : 1, 28);
+  // 功能：将一组同动作的触点按顺序写入 Scrcpy 控制连接，服务端根据独立 ID 合成多指事件。
+  // 输入：0 按下、1 释放、2 移动，归一化坐标与当前 Scrcpy 帧尺寸；输出：连续的 32 字节协议包。
+  // 验证：node --test tests/mirror-touch-input.test.js。
+  touch(action: number, points: readonly { id: number; x: number; y: number }[], w: number, h: number) {
+    const messageSize = 32;
+    const b = Buffer.alloc(messageSize * points.length);
+    points.forEach(({ id, x, y }, index) => {
+      const i = index * messageSize;
+      b.writeUInt8(2, i); b.writeUInt8(action, i + 1); b.writeBigUInt64BE(id < 0 ? 0xffffffffffffffffn : BigInt(id), i + 2);
+      b.writeInt32BE(Math.min(w - 1, Math.round(x * w)), i + 10);
+      b.writeInt32BE(Math.min(h - 1, Math.round(y * h)), i + 14);
+      b.writeUInt16BE(w, i + 18); b.writeUInt16BE(h, i + 20);
+      b.writeUInt16BE(action === 1 ? 0 : 0xffff, i + 22);
+      b.writeUInt32BE(id < 0 ? 1 : 0, i + 24);
+      b.writeUInt32BE(id < 0 && action !== 1 ? 1 : 0, i + 28);
+    });
     this.send(b);
   }
 

@@ -10,6 +10,7 @@ import { Skin, skinForAvd } from './skin';
 import { captureDirectory, copyCapture } from './captureClipboard';
 
 type Mode = 'emulator' | 'scrcpy' | 'screencap';
+type TouchInput = { action: number; points: readonly { id: number; x: number; y: number }[]; w: number; h: number };
 interface MirrorHost {
   getView(): vscode.WebviewView | undefined;
   getSerial(): string | undefined;
@@ -444,9 +445,12 @@ export class MirrorController {
     }
   }
 
+  // 功能：把当前画面的多指批次交给模拟器，保留滚轮、文本、按键和截图入口。
+  // 输入：活动模拟器、画面消息和所选串号；输出：一次 gRPC 触点批次或对应设备操作。
+  // 验证：node --test tests/mirror-touch-input.test.js tests/mirror-interaction.test.js。
   private async onEmulatorInput(emu: EmulatorSession, m: any, serial: string) {
     switch (m.type) {
-      case 'touch': emu.touch(m.action, m.x, m.y, m.w, m.h); break;
+      case 'touch': { const touch = m as TouchInput; emu.touch(touch.action, touch.points, touch.w, touch.h); break; }
       case 'scroll': emu.swipe(m.x, m.y, m.x, Math.min(0.95, Math.max(0.05, m.y + m.v * 0.25)), m.w, m.h, 120); break;
       case 'text': emu.key(String(m.text)); break;
       case 'key': await adb(serial, 'shell', 'input', 'keyevent', String(m.code)); break;
@@ -454,9 +458,12 @@ export class MirrorController {
     }
   }
 
+  // 功能：转发当前画面的触摸批次和其他设备输入至活动 Scrcpy 会话。
+  // 输入：活动 Scrcpy、画面消息和所选串号；输出：控制连接上的有序消息或截图操作。
+  // 验证：node --test tests/mirror-touch-input.test.js tests/mirror-interaction.test.js。
   private async onScrcpyInput(sess: ScrcpySession, m: any, serial: string) {
     switch (m.type) {
-      case 'touch': sess.touch(m.action, m.x * m.w, m.y * m.h, m.w, m.h); break;
+      case 'touch': { const touch = m as TouchInput; sess.touch(touch.action, touch.points, touch.w, touch.h); break; }
       case 'scroll': sess.scroll(m.x * m.w, m.y * m.h, m.w, m.h, m.v); break;
       case 'key': sess.key(Number(m.code)); break;
       case 'text': sess.text(String(m.text)); break;

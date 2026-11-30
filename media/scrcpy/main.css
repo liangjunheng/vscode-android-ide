@@ -14,7 +14,7 @@ button svg{width:20px;height:20px}
 #rec-timer{font-size:11px;color:var(--vscode-errorForeground,#db3b4b);font-variant-numeric:tabular-nums;white-space:nowrap}
 #status{display:flex;flex:none;align-items:center;justify-content:center;max-width:100%;min-height:18px}
 #wrap{flex:1;min-height:0;display:flex;align-items:flex-start;justify-content:center;width:100%;padding:0 8px 8px;box-sizing:border-box}
-#screen,#cv{max-width:100%;max-height:100%;object-fit:contain;object-position:top center;border-radius:8px;cursor:default;user-select:none;outline:none}
+#screen,#cv{max-width:100%;max-height:100%;object-fit:contain;object-position:top center;border-radius:8px;cursor:default;user-select:none;touch-action:none;outline:none}
 #screen{display:none}
 #stage{display:flex;flex-direction:column;flex:none;min-width:0;gap:0}
 #navigation{--nav-icon-ratio:0.064;--nav-padding:4px;--nav-icon-size:0px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:100%;height:auto;flex:none}

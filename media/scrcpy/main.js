@@ -102,22 +102,71 @@ function onVideo(kind,raw){
 }
 
 // ---- 设备输入 ----
-const rel=e=>{const r=target.getBoundingClientRect();return{x:Math.min(1,Math.max(0,(e.clientX-r.left)/r.width)),y:Math.min(1,Math.max(0,(e.clientY-r.top)/r.height))}};
-let down=null,movePending=null,moveFrame=0;
-const raf=typeof requestAnimationFrame==='function'?requestAnimationFrame:f=>setTimeout(f,0);
-const caf=typeof cancelAnimationFrame==='function'?cancelAnimationFrame:clearTimeout;
-// 绑定画面输入；主键按下发送幂等唤醒并保留各模式触摸/拖动，右键不触发唤醒。
-// 拖动移动按显示帧合并，保留最新坐标，避免控制消息队列落后于画面。
+// 功能：用当前画面矩形将浏览器坐标转换为设备归一化坐标，包括离开画面的捕获位置。
+// 输入：浏览器坐标、非空画面矩形；输出：限制在 0 到 1 之间的坐标。
+// 验证：node --test tests/mirror-touch-input.test.js。
+const rel=(e,r=target.getBoundingClientRect())=>({x:Math.min(1,Math.max(0,(e.clientX-r.left)/r.width)),y:Math.min(1,Math.max(0,(e.clientY-r.top)/r.height))});
+// Scrcpy 和模拟器 gRPC 的协议均最多支持 10 个同时接触点。
+const maxTouches=10,contacts=new Map(),moves=new Map();
+let moveFrame=0;
+// 功能：以一条宿主消息发送同一阶段内的设备接触变更。
+// 输入：动作和归一化接触点；输出：带当前视频尺寸的触摸消息。
+// 验证：node --test tests/mirror-touch-input.test.js。
+function sendTouches(action,points){send({type:'touch',action,points,w:fw,h:fh})}
+// 功能：每帧按指针合并移动；添加或释放触点前也同步发送已有移动，不跨越事件边界。
+// 输入：当前画面的待发送移动；输出：按更新顺序发送最新坐标并清空本帧状态。
+// 验证：node --test tests/mirror-touch-input.test.js。
+function flushMoves(){
+ if(moveFrame){cancelAnimationFrame(moveFrame);moveFrame=0}
+ if(!moves.size)return;
+ const rect=target.getBoundingClientRect(),points=[];
+ for(const [id,e] of moves){const c=contacts.get(id),p={...c.point,...rel(e,rect)};c.point=p;points.push(p)}
+ moves.clear();sendTouches(2,points);
+}
+// 功能：结束当前手势；失焦时给当前连接释放触点，重新加载时只清理旧会话的页面状态。
+// 输入：是否仍应向当前会话发释放事件；输出：取消帧回调、清空联系人并释放浏览器捕获。
+// 验证：node --test tests/mirror-touch-input.test.js。
+function clearTouches(release){
+ if(release&&mode!=='screencap'){flushMoves();if(contacts.size)sendTouches(1,Array.from(contacts.values(),c=>c.point))}
+ if(moveFrame){cancelAnimationFrame(moveFrame);moveFrame=0}
+ moves.clear();const ids=[...contacts.keys()];contacts.clear();
+ for(const id of ids)if(target.hasPointerCapture(id))target.releasePointerCapture(id);
+}
+// 功能：绑定画面的原生指针输入；按下无需等待鼠标合成事件，拖出画面仍可收到释放。
+// 输入：画面元素及当前模式；输出：实时触摸、截图单指点击/滑动和原有滚轮、键盘消息。
+// 验证：node --test tests/mirror-touch-input.test.js tests/mirror-interaction.test.js。
 function bind(el){
- el.onmousedown=e=>{if(e.button!==0)return;e.preventDefault();el.focus();send({type:'wake'});const p=rel(e);down={...p,t:Date.now()};
-  if(mode!=='screencap')send({type:'touch',action:0,...p,w:fw,h:fh})};
- el.onmousemove=e=>{if(down&&mode!=='screencap'&&e.buttons){movePending=rel(e);if(!moveFrame)moveFrame=raf(()=>{moveFrame=0;const p=movePending;movePending=null;if(down&&p)send({type:'touch',action:2,...p,w:fw,h:fh})})}};
- const up=e=>{if(!down)return;if(moveFrame){caf(moveFrame);moveFrame=0}movePending=null;const u=rel(e);
-  if(mode!=='screencap')send({type:'touch',action:1,...u,w:fw,h:fh});
-  else if(Math.hypot(u.x-down.x,u.y-down.y)<0.015)send({type:'tap',x:u.x,y:u.y});
-  else send({type:'swipe',x:down.x,y:down.y,x2:u.x,y2:u.y,ms:Date.now()-down.t});
-  down=null};
- el.onmouseup=up;el.onmouseleave=e=>{if(down&&mode!=='screencap')up(e)};
+ el.onpointerdown=e=>{
+  const id=e.pointerId;
+  if(e.button!==0||el!==target||!fw||!fh||contacts.has(id)||contacts.size>=(mode==='screencap'?1:maxTouches))return;
+  e.preventDefault();el.setPointerCapture(id);
+  const point={id:e.pointerType==='mouse'?-1:id,...rel(e)},first=contacts.size===0;
+  flushMoves();contacts.set(id,{point,t:Date.now()});
+  if(first){el.focus();send({type:'wake'})}
+  if(mode!=='screencap')sendTouches(0,[point]);
+ };
+ el.onpointermove=e=>{
+  const id=e.pointerId;
+  if(el!==target||!contacts.has(id))return;
+  if(e.pointerType==='mouse'&&!(e.buttons&1)){end(e,false);return}
+  if(mode==='screencap')return;
+  moves.delete(id);moves.set(id,{clientX:e.clientX,clientY:e.clientY});
+  if(!moveFrame)moveFrame=requestAnimationFrame(flushMoves);
+ };
+ // 功能：正常抬手提交最后一个移动和释放；取消或失去捕获时使用最后已知点，截图模式不触发点击。
+ // 输入：当前元素收到的完整指针事件和取消状态；输出：该接触点只释放一次。
+ // 验证：node --test tests/mirror-touch-input.test.js。
+ function end(e,canceled){
+  const id=e.pointerId,c=contacts.get(id);if(!c||el!==target)return;
+  flushMoves();contacts.delete(id);
+  if(mode!=='screencap')sendTouches(1,[canceled?c.point:{...c.point,...rel(e)}]);
+  else if(!canceled){const u=rel(e),p=c.point;
+   if(Math.hypot(u.x-p.x,u.y-p.y)<0.015)send({type:'tap',x:u.x,y:u.y});
+   else send({type:'swipe',x:p.x,y:p.y,x2:u.x,y2:u.y,ms:Date.now()-c.t});
+  }
+  if(el.hasPointerCapture(id))el.releasePointerCapture(id);
+ }
+ el.onpointerup=e=>end(e,false);el.onpointercancel=el.onlostpointercapture=e=>end(e,true);
  el.onwheel=e=>{e.preventDefault();const p=rel(e);
   if(mode!=='screencap')send({type:'scroll',...p,w:fw,h:fh,v:-Math.sign(e.deltaY)*Math.min(1,Math.abs(e.deltaY)/100)});
   else{const s=e.deltaY>0?[.5,.65,.5,.35]:[.5,.35,.5,.65];send({type:'swipe',x:s[0],y:s[1],x2:s[2],y2:s[3],ms:200})}};
@@ -126,9 +175,12 @@ function bind(el){
   else if(e.key.length===1&&!e.metaKey&&!e.ctrlKey){send({type:'text',text:e.key});e.preventDefault()}};
 }
 bind(img);bind(cv);
+addEventListener('blur',()=>clearTouches(true));
 
-// 模式启动或回退时恢复加载占位；截图仅在图片加载成功后退出，失败保留黑底错误；npm test 的 mirror loading 覆盖三模式。
-function setMode(m){mode=m;const c=m!=='screencap';target=c?cv:img;cv.style.display=c?'block':'none';img.style.display=c?'none':'block';setPresentation('loading')}
+// 功能：切换投屏画面和传输；新连接开始前清除旧连接的指针状态，保持首帧加载占位。
+// 输入：新投屏模式；输出：切换画面元素并恢复加载状态，不向新连接发送旧事件。
+// 验证：node --test tests/mirror-touch-input.test.js tests/mirror-interaction.test.js。
+function setMode(m){clearTouches(true);mode=m;const c=m!=='screencap';target=c?cv:img;cv.style.display=c?'block':'none';img.style.display=c?'none':'block';setPresentation('loading')}
 // 图片加载完成代表截图首帧可显示；npm test 的 mirror loading 验证未完成、成功及图片错误状态。
 img.onload=()=>{if(mode==='screencap')setPresentation('live')};
 img.onerror=()=>{if(mode==='screencap'){const text='投屏画面加载失败';msg.textContent=text;setPresentation('error',text)}};
@@ -171,7 +223,7 @@ addEventListener('message',({data:m})=>{
  else if(m.type==='recording')setRecording(m);
  else if(m.type==='frame'){fw=m.w;fh=m.h;img.src='data:image/png;base64,'+m.data;layout();msg.textContent=m.w+'×'+m.h}
  else if(m.type==='mode'){setMode(m.mode);spsKey=undefined;codecName=undefined;if(m.mode==='scrcpy'&&typeof VideoDecoder==='undefined')send({type:'noDecoder'})}
- else if(m.type==='loading')setPresentation('loading');
+ else if(m.type==='loading'){clearTouches(true);setPresentation('loading')}
   else if(m.type==='devices')renderDevices(m);
  else if(m.type==='select'){dev.value=m.serial}
  else if(m.type==='skin')setSkin(m.skin);

@@ -127,7 +127,13 @@ test('mirror wake routes idempotent wake independently of transport and reports 
   assert.equal(f.messages.at(-1).text, 'device offline');
 });
 
-// 嵌入式scrcpy的触摸、滚轮、按键和文本消息必须统一进入当前session，不能落入截图ADB分支。
+/// 功能点：嵌入式 Scrcpy 宿主输入分发。
+/// 受影响对象：RunningDeviceView 及 MirrorController 的触摸、滚轮、键盘与文本分派。
+/// 复现路径：Node>=22，建立模拟会话，依次注入多指移动、滚轮、按键和文本。
+/// 测试范围：多指批次原样传递，其他输入保持现有协议，不进入截图 ADB 分支。
+/// 执行入口：node --test tests/mirror-interaction.test.js。
+/// 预期结果：活动会话按顺序收到输入。
+/// 判据：参数与顺序完全一致，且没有额外的 ADB 命令。
 test('embedded scrcpy input events dispatch to the active session', async () => {
   const f = fixture(), events = [];
   f.mirror.serial = 'phone';
@@ -137,16 +143,35 @@ test('embedded scrcpy input events dispatch to the active session', async () => 
     key: (...args) => events.push(['key', ...args]),
     text: (...args) => events.push(['text', ...args]),
   };
-  await f.receive({ type: 'touch', action: 2, x: 0.25, y: 0.5, w: 1000, h: 2000 });
+  const points = [{ id: 7, x: 0.25, y: 0.5 }, { id: 12, x: 0.75, y: 0.5 }];
+  await f.receive({ type: 'touch', action: 2, points, w: 1000, h: 2000 });
   await f.receive({ type: 'scroll', x: 0.25, y: 0.5, v: -1, w: 1000, h: 2000 });
   await f.receive({ type: 'key', code: '3' });
   await f.receive({ type: 'text', text: 'abc' });
   assert.deepEqual(events, [
-    ['touch', 2, 250, 1000, 1000, 2000],
+    ['touch', 2, points, 1000, 2000],
     ['scroll', 250, 1000, 1000, 2000, -1],
     ['key', 3],
     ['text', 'abc'],
   ]);
+  assert.deepEqual(f.calls, []);
+});
+
+/// 功能点：模拟器宿主转发多指释放。
+/// 受影响对象：RunningDeviceView、MirrorController 的模拟器输入分派。
+/// 复现路径：Node>=22，向活动模拟器发送同一批次的两个释放点。
+/// 测试范围：指针 ID、坐标、动作、尺寸和 ADB 调用记录。
+/// 执行入口：node --test tests/mirror-interaction.test.js。
+/// 预期结果：两个释放点随一次调用按原顺序抵达模拟器，不访问 ADB。
+/// 判据：模拟器实参必须与发送消息一致，且 ADB 调用次数为零。
+test('embedded emulator forwards a multi-pointer release as one batch', async () => {
+  const f = fixture(), events = [];
+  const points = [{ id: 7, x: 0.25, y: 0.5 }, { id: 12, x: 0.75, y: 0.5 }];
+  f.mirror.serial = 'emulator-5554';
+  f.mirror.mirrorController.emu = { touch: (...args) => events.push(args) };
+  await f.receive({ type: 'touch', action: 1, points, w: 1000, h: 2000 });
+  assert.deepEqual(events, [[1, points, 1000, 2000]]);
+  assert.deepEqual(f.calls, []);
 });
 
 // 旧Webview重建后继续发送的输入事件不得进入当前投屏session，避免事件错发到新设备。
@@ -157,7 +182,7 @@ test('stale webview events are ignored after the view is replaced', async () => 
   f.mirror.mirrorController.session = { touch: (...args) => events.push(args) };
   const webview = { cspSource: 'test:', asWebviewUri: p => p, postMessage() {}, onDidReceiveMessage: fn => f.receives.push(fn) };
   f.mirror.resolveWebviewView({ visible: true, webview, onDidChangeVisibility() {}, onDidDispose() {} });
-  await first({ type: 'touch', action: 0, x: 0.5, y: 0.5, w: 100, h: 200 });
+  await first({ type: 'touch', action: 0, points: [{ id: 1, x: 0.5, y: 0.5 }], w: 100, h: 200 });
   assert.deepEqual(events, []);
 });
 
@@ -206,38 +231,6 @@ test('recording spawn error clears its state and cannot clear a later recording'
   f.processes[0].emit('exit');
   assert.equal(f.mirror.mirrorController.rec.proc, f.processes[1]);
   assert.equal(f.messages.at(-1).on, true);
-});
-
-// 执行生成页面的真实 bind/rel 函数；canvas 和 img 分别覆盖主键点击、拖动、右键和释放消息。
-test('mirror wake preserves click and drag input in every rendering mode', () => {
-  const input = script.slice(script.indexOf('const rel='), script.indexOf('bind(img);bind(cv);'));
-  for (const mode of ['emulator', 'scrcpy', 'screencap']) {
-    for (const tag of ['canvas', 'img']) {
-      const sent = [];
-      const el = { tag, focus() {}, getBoundingClientRect: () => ({ left: 0, top: 0, width: 200, height: 400 }) };
-      const context = { mode, target: el, fw: 1000, fh: 2000, requestAnimationFrame: f => { f(); return 1; }, cancelAnimationFrame: () => {}, send: m => sent.push(JSON.parse(JSON.stringify(m))) };
-      vm.runInNewContext(input + ';this.bindElement=bind;', context);
-      context.bindElement(el);
-      const event = { button: 0, buttons: 1, clientX: 100, clientY: 200, preventDefault() {} };
-      el.onmousedown({ ...event, button: 2 });
-      el.onmouseup(event);
-      assert.equal(sent.length, 0);
-      el.onmousedown(event);
-      el.onmouseup(event);
-      assert.equal(sent[0].type, 'wake');
-      if (mode === 'screencap') assert.deepEqual(sent[1], { type: 'tap', x: 0.5, y: 0.5 });
-      else assert.deepEqual(sent.slice(1).map(m => [m.type, m.action, m.x, m.y, m.w, m.h]), [['touch', 0, 0.5, 0.5, 1000, 2000], ['touch', 1, 0.5, 0.5, 1000, 2000]]);
-      sent.length = 0;
-      el.onmousedown(event);
-      el.onmousemove({ ...event, clientY: 300 });
-      el.onmouseup({ ...event, clientY: 300 });
-      assert.equal(sent.filter(m => m.type === 'wake').length, 1);
-      if (mode === 'screencap') {
-        assert.equal(sent[1].type, 'swipe');
-        assert.equal(sent[1].y2, 0.75);
-      } else assert.deepEqual(sent.slice(1).map(m => m.action), [0, 2, 1]);
-    }
-  }
 });
 
 // 从真实页面断言响应式图标与上下 4px 留白、上方图标不变，并验证画面与导航共用边界。
@@ -391,7 +384,7 @@ function loadingFixture() {
     barEl: { offsetHeight: 43 }, navigation: navigationElement(), getComputedStyle: navigationStyle, wrapEl: { getBoundingClientRect: () => ({ width: 800, height: 600 }) },
     skin: { lw: 200, lh: 400, dw: 180, dh: 360, dx: 10, dy: 20, radius: 8 }, frameOn: true, skinOn: false,
     fw: 0, fh: 0, cv: { width: 300, height: 150, style }, img: { style }, fg: {}, msg: {}, mode: 'emulator', videoAckPending: true,
-    ctx: { putImageData() {}, drawImage() {} }, sent: [], send: m => context.sent.push(m), sendVp() {}, place() {},
+    ctx: { putImageData() {}, drawImage() {} }, sent: [], send: m => context.sent.push(m), sendVp() {}, place() {}, clearTouches() {},
     ImageData: class {}, EncodedVideoChunk: class { constructor(value) { Object.assign(this, value); } }, performance: { now: () => 1 }, decoder: undefined,
     VideoDecoder: class { constructor(options) { output = options.output; decoderInstance = this; this.state = 'unconfigured'; } configure() { this.state = 'configured'; } close() { this.state = 'closed'; } get decodeQueueSize() { return decoderState.queue; } decode(chunk) { decoderState.decoded.push(chunk); } },
     addEventListener: (event, fn) => { listener = fn; },

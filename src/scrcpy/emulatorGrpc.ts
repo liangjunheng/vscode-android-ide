@@ -106,23 +106,31 @@ export class EmulatorSession {
     this.client.setPhysicalModel({ target: 'ROTATION', value: { data: [0, 0, angle] } }, () => {});
   }
 
-  /** Convert normalized (0..1) coordinates to the emulator's native pixel space. */
+  // 功能：把画面归一化坐标映射到模拟器的像素范围。
+  // 输入：归一化坐标和当前帧尺寸；输出：按最近一帧比例换算的有效像素坐标。
+  // 验证：node --test tests/mirror-touch-input.test.js。
   private toNative(nx: number, ny: number, fw: number, fh: number) {
     const s = this.lastScale || 1;
-    return { x: Math.round(nx * fw * s), y: Math.round(ny * fh * s) };
+    return { x: Math.min(Math.round(fw * s) - 1, Math.round(nx * fw * s)), y: Math.min(Math.round(fh * s) - 1, Math.round(ny * fh * s)) };
   }
 
-  touch(action: number, nx: number, ny: number, fw: number, fh: number) {
-    const { x, y } = this.toNative(nx, ny, fw, fh);
-    this.client.sendTouch({ touches: [{ x, y, identifier: 0, pressure: action === 1 ? 0 : 1 }] }, () => {});
+  // 功能：用 Emulator Controller gRPC 批量发送接触点更新或释放。
+  // 输入：动作、带非负标识的坐标、帧尺寸；输出：同一请求中保留各指针 ID，抬手压力为零。
+  // 验证：node --test tests/mirror-touch-input.test.js。
+  touch(action: number, points: readonly { id: number; x: number; y: number }[], fw: number, fh: number) {
+    const touches = points.map(({ id, x, y }) => ({ ...this.toNative(x, y, fw, fh), identifier: id < 0 ? 0 : id, pressure: action === 1 ? 0 : 1 }));
+    this.client.sendTouch({ touches }, (error: Error | null) => { if (error && !this.closed) { console.warn('模拟器触摸分发失败：', error); } });
   }
 
+  // 功能：将滚轮位移转化为独立于页面指针 ID 的单指滑动。
+  // 输入：起点、终点、画面尺寸及手势时长；输出：虚拟触点 0 的按下、移动和释放。
+  // 验证：node --test tests/mirror-touch-input.test.js。
   async swipe(nx: number, ny: number, nx2: number, ny2: number, fw: number, fh: number, ms: number) {
     const steps = 8;
-    for (let i = 0; i <= steps; i++) {
+    for (let i = 0; i <= steps && !this.closed; i++) {
       const t = i / steps;
-      this.touch(i === steps ? 1 : 0, nx + (nx2 - nx) * t, ny + (ny2 - ny) * t, fw, fh);
-      await new Promise((r) => setTimeout(r, ms / steps));
+      this.touch(i === 0 ? 0 : i === steps ? 1 : 2, [{ id: 0, x: nx + (nx2 - nx) * t, y: ny + (ny2 - ny) * t }], fw, fh);
+      if (i < steps) { await new Promise((r) => setTimeout(r, ms / steps)); }
     }
   }
 
