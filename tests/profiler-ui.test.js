@@ -26,7 +26,7 @@ const expected = [
 // 功能：读取指定生产资源；输入仓库相对路径；输出 UTF-8 文件正文；验证：本文件全部用例。
 const read = relative => fs.readFileSync(path.join(root, relative), 'utf8');
 
-// 功能：核对独立面板贡献、官方图标几何/配色和标题栏位置；验证：本文件定向入口。
+// 功能：核对独立面板贡献、底部面板与卡片资源及标题栏位置；验证：本文件定向入口。
 test('Profiler sits directly before Logcat in both native entry points', () => {
   assert.deepEqual(manifest.contributes.viewsContainers.panel.map(item => item.id), ['androidProfiler', 'androidLogcat']);
   assert.deepEqual(manifest.contributes.views.androidProfiler, [{ type: 'webview', id: 'android-ide.profiler', name: 'Profiler' }]);
@@ -36,8 +36,8 @@ test('Profiler sits directly before Logcat in both native entry points', () => {
   assert.equal(actions[profiler].when, 'view == android-ide.runningDevice');
   assert.equal(actions[profiler + 1].command, 'android-ide.showLogcat');
   assert.ok(Number(actions[profiler].group.split('@')[1]) < Number(actions[profiler + 1].group.split('@')[1]));
-  const icon = manifest.contributes.commands.find(item => item.command === 'android-ide.showProfiler').icon;
-  assert.equal(icon, manifest.contributes.viewsContainers.panel[0].icon);
+  const icon = manifest.contributes.viewsContainers.panel[0].icon;
+  assert.equal(icon, 'media/profiler/profiler.svg');
   assert.match(read(icon), /viewBox="0 0 22 22"/);
   assert.match(read(icon), /#3871E1/);
   for (const [, , , filename, color] of expected) {

@@ -1,11 +1,11 @@
 /**
  * 功能点：Device Tools 顶部标题栏动作和页面内重复按钮移除。
- * 受影响对象：package.json view/title、RunningDeviceView 模板、build-panel.js 和 build-panel.css。
- * 复现路径：Node>=22，读取扩展清单与生产源码，不启动 VS Code 或设备。
- * 测试范围：Create/Wi-Fi/Profiler/Logcat/Refresh/More 顺序、Profiler 入口图标、Logcat 22px 深浅主题图标、页面内 Build/Install/Refresh/Logcat/Output 缺失及无残留绑定样式。
+ * 受影响对象：package.json 的命令图标和标题栏、Profiler/Logcat 深浅主题 SVG、RunningDeviceView 模板、build-panel.js 和 build-panel.css。
+ * 复现路径：Node>=22，读取扩展清单和生产资源，按命令解析浅色和深色图标文件。
+ * 测试范围：原生标题栏顺序、主题图标路径/尺寸/颜色及 Profiler 无背景、页面内旧动作和绑定样式。
  * 执行入口：node --test tests/device-tools-title-actions.test.js。
- * 预期结果：顶部原生标题栏按 Profiler/Logcat/Refresh 顺序工作，Profiler 命令加载官方图标，设备选择框下方不再产生五个旧按钮。
- * 判据：菜单顺序精确相等，两套图标路径、22px 实际坐标、尺寸及固定色满足约束，生产模板、脚本和 CSS 均不包含旧入口。
+ * 预期结果：Profiler 位于 Logcat 左侧，两者均为 22px 单色透明 SVG，同一主题下颜色相同，旧动作仍只由标题栏承担。
+ * 判据：菜单顺序、两套主题路径、SVG 尺寸、固定色、Profiler 两主题的路径一致性及旧入口检查全部通过。
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -26,15 +26,23 @@ test('Device Tools keeps Profiler, Logcat and refresh in the native title bar on
     ['android-ide.refresh', 'navigation@5'],
     ['android-ide.more', 'navigation@6'],
   ]);
+  const profiler = manifest.contributes.commands.find(item => item.command === 'android-ide.showProfiler');
+  assert.deepEqual(profiler.icon, { light: 'media/profiler/profiler-light.svg', dark: 'media/profiler/profiler-dark.svg' });
   const logcat = manifest.contributes.commands.find(item => item.command === 'android-ide.showLogcat');
   assert.deepEqual(logcat.icon, { light: 'media/icons/logcat-light.svg', dark: 'media/icons/logcat-dark.svg' });
   const themeColors = { light: '#424242', dark: '#C5C5C5' };
-  for (const theme of ['light', 'dark']) {
+  for (const [theme, color] of Object.entries(themeColors)) {
     const svg = read(logcat.icon[theme]);
     assert.match(svg, /<svg width="22" height="22" viewBox="0 0 22 22"/);
-    assert.ok(svg.includes(themeColors[theme]));
+    assert.ok(svg.includes(color));
     assert.doesNotMatch(svg, /currentColor|transform=|scale\(/);
+    const gauge = read(profiler.icon[theme]);
+    assert.match(gauge, /<svg width="22" height="22" viewBox="0 0 22 22"/);
+    assert.deepEqual([...gauge.matchAll(/(?:fill|stroke)="([^"]+)"/g)].map(match => match[1]), [color]);
+    assert.doesNotMatch(gauge, /<(?:rect|image)\b|#3871E1/i);
+    assert.equal([...gauge.matchAll(/<path\b/g)].length, 2);
   }
+  assert.equal(read(profiler.icon.light).split('<svg')[1].replace(themeColors.light, themeColors.dark), read(profiler.icon.dark).split('<svg')[1]);
   const panelIcon = read(manifest.contributes.viewsContainers.panel.find(item => item.id === 'androidLogcat').icon);
   assert.match(panelIcon, /<svg width="22" height="22" viewBox="0 0 22 22"/);
   assert.match(panelIcon, /currentColor/);

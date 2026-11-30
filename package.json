@@ -188,7 +188,10 @@
       {
         "command": "android-ide.showProfiler",
         "title": "Device Tools: Show Profiler",
-        "icon": "media/profiler/profiler.svg"
+        "icon": {
+          "light": "media/profiler/profiler-light.svg",
+          "dark": "media/profiler/profiler-dark.svg"
+        }
       },
       {
         "command": "android-ide.showLogcat",
