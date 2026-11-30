@@ -5,9 +5,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { projectLocalRoot, readProjectLocalConfig, saveProjectLocalPath, selectProjectLocalRoot } from '../projectLocalConfig';
 
-interface JdkPickItem extends vscode.QuickPickItem {
-  javaHome?: string;
-}
+type JdkPickItem = vscode.QuickPickItem & ({ javaHome: string } | { action: 'input' | 'browse' });
 
 export const GRADLE_JAVA_HOME_CONFIG = 'gradleJavaHome';
 const CONFIG_SOURCE = '.vscode/android-ide.local.json: gradleJavaHome';
@@ -95,8 +93,8 @@ export async function ensureGradleJavaHome(reportMissing: (error: GradleJdkError
 /**
  * 功能：打开 Gradle JDK 选择器，供用户查看或更改本扩展的设置。
  * 输入：当前项目根；未明确时先选择唯一工作区。
- * 输出：仅实际可用的当前路径带靶子图标并置顶，手动输入紧随其后；确认有效路径后保存为当前路径，取消不写入。
- * 验证：node --test tests/gradle-java-home.test.js tests/mirror-configuration.test.js；隔离 VS Code 菜单用例。
+ * 输出：可用的当前路径带靶子图标置顶，随后是手动输入和浏览文件夹；JDK 路径项显示可读取的版本号，确认有效路径后保存，取消不写入。
+ * 验证：node --test tests/gradle-java-home.test.js 的版本描述、排序、目录浏览、校验与保存用例。
  */
 export async function selectGradleJavaHome(projectRoot?: string): Promise<void> {
   const root = await selectProjectLocalRoot(projectRoot);
@@ -108,7 +106,7 @@ export async function selectGradleJavaHome(projectRoot?: string): Promise<void> 
 
 /**
  * 功能：共享初始化与菜单的 JDK 选择及项目保存。
- * 输入：明确项目根和可选当前 JDK。
+ * 输入：明确项目根和可选当前 JDK；目录可由自动候选、手动输入或文件夹浏览提供。
  * 输出：只保存用户确认且通过校验的路径，保留文件中其他字段。
  * 验证：node --test tests/gradle-java-home.test.js。
  */
@@ -144,56 +142,77 @@ function isUsableJavaHome({ home, source }: JavaHomeSelection): boolean {
 }
 
 /**
- * 功能：从 .jdks 一级子目录和手动输入项中选择 Gradle JDK。
+ * 功能：从 .jdks 一级子目录、手动输入项和文件夹浏览项中选择 Gradle JDK。
  * 输入：JDK 根目录和可选当前 JDK；目录不存在时按无自动候选处理，其他读取错误继续抛出。
- * 输出：仅实际可用的当前路径带靶子图标并排第一，手动输入紧随其后；无当前路径时手动输入排第一，其余选项按 Source 名称排序，每项详情均显示来源。失焦关闭遵循 VS Code 的 closeOnFocusLost 设置，取消或输入空值时返回 undefined。
- * 验证：node --test tests/gradle-java-home.test.js 的当前标记、来源详情、手动输入排序、失焦配置和取消场景。
+ * 输出：当前路径置顶并带靶子图标，其后是手动输入和浏览文件夹；没有当前路径时两个操作项前移。自动候选按名称排序，所有路径项均展示可读取的 JDK 版本号，操作项不展示版本。失焦关闭遵循 VS Code 的 closeOnFocusLost 设置，取消或输入空值时返回 undefined。
+ * 验证：node --test tests/gradle-java-home.test.js 的当前标记、浏览项、版本描述、来源详情、手动输入排序、失焦配置和取消场景。
  */
 async function pickJavaHome(jdksDirectory: string, current?: JavaHomeSelection): Promise<string | undefined> {
   const candidates: JdkPickItem[] = [];
-  if (typeof current?.home === 'string') {
+  const currentHome = typeof current?.home === 'string' ? current.home : undefined;
+  if (currentHome !== undefined) {
     candidates.push({
-      label: `$(target) ${current.home}`,
-      description: 'Current active path',
-      detail: current.source === 'JAVA_HOME' ? 'Source: JAVA_HOME' : 'Source: .vscode/android-ide.local.json · gradleJavaHome',
-      javaHome: current.home,
+      label: `$(target) ${currentHome}`,
+      description: await readJavaVersion(currentHome),
+      detail: current?.source === 'JAVA_HOME' ? 'Source: JAVA_HOME' : 'Source: .vscode/android-ide.local.json · gradleJavaHome',
+      javaHome: currentHome,
     });
   }
-  candidates.push({ label: 'Enter a JDK path manually', description: 'Enter the local JDK home directory', detail: 'Source: Manual input' });
+  candidates.push(
+    { label: 'Enter a JDK path manually', detail: 'Source: Manual input', action: 'input' },
+    { label: 'Browse for a JDK folder', detail: 'Source: Folder picker', action: 'browse' },
+  );
   try {
     const entries = await fs.readdir(jdksDirectory, { withFileTypes: true });
     for (const entry of entries.filter(entry => entry.isDirectory()).sort((left, right) => left.name.localeCompare(right.name))) {
       const entryPath = path.join(jdksDirectory, entry.name);
-      candidates.push({ label: entry.name, description: entryPath, detail: `Source: ${jdksDirectory}`, javaHome: await resolveJdkHome(entryPath, entry.name) });
+      const javaHome = await resolveJdkHome(entryPath, entry.name);
+      candidates.push({ label: entry.name, description: await readJavaVersion(javaHome), detail: `Source: ${jdksDirectory}`, javaHome });
     }
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-      throw error;
-    }
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
-  const currentItem = current ? candidates.shift() : undefined;
-  const manual = candidates.shift()!;
-  candidates.sort((left, right) => (left.detail ?? '').localeCompare(right.detail ?? '') || left.label.localeCompare(right.label));
-  candidates.unshift(manual);
-  if (currentItem) candidates.unshift(currentItem);
 
-  const picked = await vscode.window.showQuickPick(candidates, { title: 'Select the JDK for Gradle', placeHolder: 'Select a JDK from ~/.jdks or enter a path manually', ignoreFocusOut: false });
-  if (!picked) {
-    return undefined;
-  }
-  if (picked.javaHome) {
-    return picked.javaHome;
+  const picked = await vscode.window.showQuickPick(candidates, { title: 'Select the JDK for Gradle', placeHolder: 'Select a JDK from ~/.jdks, browse for a folder, or enter a path manually', ignoreFocusOut: false });
+  if (!picked) return undefined;
+  if ('javaHome' in picked) return picked.javaHome;
+  if (picked.action === 'browse') {
+    const selected = (await vscode.window.showOpenDialog({
+      title: 'Select the JDK home directory',
+      canSelectFiles: false,
+      canSelectFolders: true,
+      canSelectMany: false,
+      defaultUri: currentHome === undefined ? undefined : vscode.Uri.file(currentHome),
+    }))?.[0]?.fsPath;
+    return selected === undefined ? undefined : resolveJdkHome(selected, path.basename(selected));
   }
   const input = await vscode.window.showInputBox({ title: 'Enter a JDK path', prompt: 'Enter the JDK home directory path', placeHolder: 'For example, C:\\Program Files\\Java\\jdk-17', ignoreFocusOut: false });
-  const trimmed = input?.trim();
-  return trimmed || undefined;
+  return input?.trim() || undefined;
+}
+
+/**
+ * 功能：读取 JDK 自带的版本元数据，不执行 Java，也不从目录名猜版本。
+ * 输入：实际 JDK Home 的绝对路径；包含 macOS bundle 的 Contents/Home。
+ * 输出：release 中的 JAVA_VERSION；未提供版本时不显示描述，非缺失的读取错误记录警告且不阻断目录选择。
+ * 验证：node --test tests/gradle-java-home.test.js 的版本描述和元数据不可用用例。
+ */
+async function readJavaVersion(javaHome: string): Promise<string | undefined> {
+  const releaseFile = path.join(javaHome, 'release');
+  try {
+    const release = await fs.readFile(releaseFile, 'utf8');
+    return /^JAVA_VERSION="([0-9][0-9A-Za-z._+-]*)"\r?$/m.exec(release)?.[1];
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') console.warn(`W: 无法读取 JDK 版本文件 ${releaseFile}`, error);
+    return undefined;
+  }
 }
 
 /**
  * 功能：解析 macOS JDK bundle 的实际 Java Home。
- * 输入：.jdks 下的候选目录及其名称，普通 JDK 目录直接返回原路径。
- * 输出：存在 Contents/Home 目录时返回该目录，否则返回候选目录；非缺失读取错误继续抛出。
- * 验证：node --test tests/gradle-java-home.test.js 的 macOS bundle 和普通目录场景。
+ * 输入：.jdks 下的候选目录或从文件夹对话框选中的目录，以及目录名称。
+ * 输出：.jdk 目录存在 Contents/Home 时返回该目录，普通目录保持原路径；非缺失读取错误继续抛出。
+ * 验证：node --test tests/gradle-java-home.test.js 的 macOS bundle 版本读取、浏览保存和普通目录场景。
  */
 async function resolveJdkHome(entryPath: string, entryName: string): Promise<string> {
   if (!entryName.endsWith('.jdk')) {

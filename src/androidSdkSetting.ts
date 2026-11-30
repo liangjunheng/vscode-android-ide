@@ -23,9 +23,9 @@ function validateSdk(value: string): string {
 /**
  * 功能：展示所有可用来源的 SDK 候选及当前路径，确认后保存项目 sdkPath。
  * 输入：可选面板项目根；已配置且存在的目录为当前路径，未配置时按 local.properties、环境变量和系统标准目录自动发现。
- * 输出：当前路径排第一并带靶子图标，手动输入紧随其后；无当前路径时手动输入排第一，自动候选保持运行时查找顺序，浏览项排最后。确认有效路径后保存为当前项；失焦关闭遵循 VS Code 的 closeOnFocusLost 设置，取消不写配置。
+ * 输出：当前路径排第一并带靶子图标，保留来源详情，不显示额外描述，手动输入紧随其后；无当前路径时手动输入排第一，自动候选保持运行时查找顺序，浏览项排最后。确认有效路径后保存为当前项；失焦关闭遵循 VS Code 的 closeOnFocusLost 设置，取消不写配置。
  * 来源：项目 JSON、local.properties、ANDROID_HOME、ANDROID_SDK_ROOT、系统标准目录；候选顺序与通用运行时自动发现一致。
- * 验证：node --test tests/android-sdk-setting.test.js 的来源、去重、当前标记、浏览/输入、失焦配置、取消与无效路径场景。
+ * 验证：node --test tests/android-sdk-setting.test.js 的来源、去重、当前标记与无额外描述、浏览/输入、失焦配置、取消与无效路径场景。
  */
 export async function selectAndroidSdkRoot(projectRoot?: string): Promise<void> {
   const root = await selectProjectLocalRoot(projectRoot);
@@ -53,7 +53,6 @@ export async function selectAndroidSdkRoot(projectRoot?: string): Promise<void> 
   const ordered = current ? [current, ...all.filter(item => item !== current)] : all;
   const items: SdkItem[] = ordered.map(item => ({
     label: item === current ? `$(target) ${item.value}` : item.value,
-    description: item === current ? 'Current active path' : undefined,
     detail: 'Source: ' + item.sources.join(' · '),
     sdkPath: item.value,
   }));
