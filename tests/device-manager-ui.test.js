@@ -1,10 +1,10 @@
 /**
  * 功能点：设备选择器、镜像与标题栏UI契约。
- * 受影响对象：RunningDeviceView、设备命令、SDK发现、extension.activate、package.json 图标声明及 Logcat 三份 SVG 资源。
- * 复现路径：Node>=22，加载真实入口、清单和 Logcat 22px 通用/深浅主题资源，隔离设备和调试注册边界。
- * 测试范围：选择、掉线、错误传播、布局、刷新、两个调试注册入口参数、清单不暴露旧调试命令、Logcat panel 的 currentColor 实际坐标图标及 command 的 light/dark 固定色 22px 图标。
+ * 受影响对象：RunningDeviceView、设备命令、SDK 发现、extension.activate、package.json 图标声明及 Logcat 浅色和深色 SVG。
+ * 复现路径：Node>=22，加载真实入口、清单和 Logcat 主题资源，隔离设备和调试注册边界。
+ * 测试范围：选择、掉线、错误传播、布局、刷新、两个调试注册入口参数、清单不暴露旧调试命令、Logcat 面板与标题栏的图标引用、正方形画布和等比完整显示。
  * 执行入口：node --test tests/device-manager-ui.test.js。
- * 预期结果：UI行为和布局不变，仅调用registerAndroidDebugging与registerJvmDebugger；Logcat 三份资源尺寸为22x22且颜色模式正确。
+ * 预期结果：UI 行为和布局不变，仅调用 registerAndroidDebugging 与 registerJvmDebugger；标题栏按主题选图，面板复用浅色图标，两套 SVG 均为正方形画布且保持原图比例。
  * 判据：既有UI断言、图标资源断言及注册边界断言全部满足，不加载原生适配器。
  */
 const test = require('node:test');
@@ -85,14 +85,11 @@ test('title selector replaces device list and registers only the mirror view', a
   const themeColors = { light: '#424242', dark: '#C5C5C5' };
   for (const theme of ['light', 'dark']) {
     const svg = fs.readFileSync(path.join(__dirname, '..', logcat.icon[theme]), 'utf8');
-    assert.match(svg, /<svg width="22" height="22" viewBox="0 0 22 22"/);
+    assert.match(svg, /<svg width="22" height="22" viewBox="1\.5625 1\.5625 18\.875 18\.875"/);
     assert.ok(svg.includes(themeColors[theme]));
-    assert.doesNotMatch(svg, /currentColor|transform=|scale\(/);
+    assert.doesNotMatch(svg, /currentColor|preserveAspectRatio=|transform=|scale\(/);
   }
-  const panelIcon = fs.readFileSync(path.join(__dirname, '..', pkg.contributes.viewsContainers.panel.find(item => item.id === 'androidLogcat').icon), 'utf8');
-  assert.match(panelIcon, /<svg width="22" height="22" viewBox="0 0 22 22"/);
-  assert.match(panelIcon, /currentColor/);
-  assert.doesNotMatch(panelIcon, /transform=|scale\(/);
+  assert.equal(pkg.contributes.viewsContainers.panel.find(item => item.id === 'androidLogcat').icon, logcat.icon.light);
   assert.equal(menus.find(m => m.command === 'android-ide.showProfiler').group, 'navigation@3');
   assert.equal(menus.find(m => m.command === 'android-ide.showLogcat').group, 'navigation@4');
   assert.equal(menus.find(m => m.command === 'android-ide.refresh').group, 'navigation@5');

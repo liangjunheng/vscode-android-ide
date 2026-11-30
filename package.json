@@ -106,7 +106,7 @@
         {
           "id": "androidLogcat",
           "title": "Logcat",
-          "icon": "media/icons/logcat.svg"
+          "icon": "media/icons/logcat-light.svg"
         }
       ]
     },
