@@ -11,7 +11,8 @@ const POINTER_MOUSE = 0xffffffffffffffffn;
 export type PacketKind = 'config' | 'key' | 'delta';
 
 export interface ScrcpyHandlers {
-  onPacket(kind: PacketKind, data: Buffer): void;
+  /** 每个完整视频包按原始编码顺序交付；返回的Promise完成后才继续读取下一个包。 */
+  onPacket(kind: PacketKind, data: Buffer): void | Promise<void>;
   onClose(reason?: string): void;
 }
 
@@ -108,23 +109,38 @@ export class ScrcpySession {
     this.readVideo(sock, first.subarray(1));
   }
 
+  /**
+   * 功能：按 Scrcpy 编码顺序解析视频包，并将消费背压传递到 TCP socket。
+   * 输入：已完成握手的视频 socket 及首包中除 dummy byte 外的剩余数据。
+   * 输出：同一时刻只交付一个 config、key 或 delta 包；处理完成前暂停读取，停止时不再继续解析。
+   * 验证：node --test --test-name-pattern="actual scrcpy video packets" tests/view-idle.test.js。
+   */
   private readVideo(sock: net.Socket, initial: Buffer) {
     let buf = initial;
     let metaDone = false;
+    let delivering = false;
     const parse = () => {
+      if (delivering || this.stopped || sock.destroyed) { return; }
       if (!metaDone) {
         if (buf.length < 76) { return; } // 64 name + 4 codec + 4 w + 4 h
         buf = buf.subarray(76);
         metaDone = true;
       }
-      while (buf.length >= 12) {
-        const hi = buf.readUInt32BE(0);
-        const size = buf.readUInt32BE(8);
-        if (buf.length < 12 + size) { return; }
-        const kind: PacketKind = hi & 0x80000000 ? 'config' : hi & 0x40000000 ? 'key' : 'delta';
-        this.h.onPacket(kind, Buffer.from(buf.subarray(12, 12 + size)));
-        buf = buf.subarray(12 + size);
-      }
+      if (buf.length < 12) { return; }
+      const hi = buf.readUInt32BE(0);
+      const size = buf.readUInt32BE(8);
+      if (buf.length < 12 + size) { return; }
+      const kind: PacketKind = hi & 0x80000000 ? 'config' : hi & 0x40000000 ? 'key' : 'delta';
+      const data = Buffer.from(buf.subarray(12, 12 + size));
+      buf = buf.subarray(12 + size);
+      delivering = true;
+      sock.pause();
+      Promise.resolve().then(() => this.h.onPacket(kind, data)).then(() => {
+        delivering = false;
+        if (this.stopped || sock.destroyed) { return; }
+        parse();
+        if (!delivering) { sock.resume(); }
+      }, error => this.close(error instanceof Error ? error.message : String(error)));
     };
     sock.on('data', (d: Buffer) => { buf = buf.length ? Buffer.concat([buf, d]) : d; parse(); });
     sock.on('close', () => this.close('video stream closed'));

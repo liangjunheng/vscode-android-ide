@@ -26,11 +26,7 @@ export class RunningDeviceView implements vscode.WebviewViewProvider {
   private nativeMirror = true;
   private emu?: EmulatorSession;
   private inflight = false;
-  private videoInFlight = 0;
-  private videoAwaitingKey = false;
-  private static readonly videoWindow = 6;
-  private pendingVideoConfig?: Uint8Array;
-  private pendingVideo?: { kind: 'key' | 'delta'; data: Uint8Array };
+  private videoAck?: (error?: Error) => void;
   private pending?: { w: number; h: number; data: Uint8Array };
   private viewport = { w: 1080, h: 2200 };
   private mirrorConnection?: { serial: string; controller: AbortController; starting?: Promise<void> };
@@ -178,7 +174,7 @@ export class RunningDeviceView implements vscode.WebviewViewProvider {
     const nativeSession = this.nativeSession; this.nativeSession = undefined; nativeSession?.stop();
     const session = this.session, emu = this.emu; this.session = undefined; this.emu = undefined;
     this.trackMirrorRelease(session?.stop()); emu?.stop(); this.pending = undefined; this.inflight = false;
-    this.videoInFlight = 0; this.videoAwaitingKey = false; this.pendingVideoConfig = undefined; this.pendingVideo = undefined;
+    const acknowledgeVideo = this.videoAck; this.videoAck = undefined; acknowledgeVideo?.(new Error('Video stream stopped'));
   }
 
   // 异步forward清理由提供方持有并报告失败，销毁等待它结束；view-idle回归验证释放任务不遗留。
@@ -350,26 +346,9 @@ export class RunningDeviceView implements vscode.WebviewViewProvider {
     this.post({ type: 'rgba', ...f });
   }
 
-  // 限制进入 Webview 的在途视频包；解码端请求关键帧后，暂不发送待发增量帧。
-  private flushVideo() {
-    if (!this.mirrorVisible || !this.view?.visible || this.videoInFlight >= RunningDeviceView.videoWindow) { return; }
-    if (this.pendingVideoConfig) {
-      const data = this.pendingVideoConfig;
-      this.pendingVideoConfig = undefined;
-      this.videoInFlight++;
-      this.post({ type: 'video', kind: 'config', data });
-      return;
-    }
-    const packet = this.pendingVideo;
-    if (!packet || (this.videoAwaitingKey && packet.kind !== 'key')) { return; }
-    this.pendingVideo = undefined;
-    this.videoInFlight++;
-    this.post({ type: 'video', kind: packet.kind, data: packet.data });
-  }
-
-  // 功能：启动当前连接的 scrcpy 会话，按既有背压策略处理视频包。
-  // 输入：当前设备和连接，以及会话回调收到的配置包、关键帧和增量帧。
-  // 输出：优先发送配置包和关键帧；未等待关键帧时，新的待发增量帧替换旧的待发增量帧。
+  // 功能：启动当前连接的 scrcpy 会话，并为每个完整视频包等待 Webview 消费确认。
+  // 输入：当前设备连接，以及按编码顺序收到的配置包、关键帧和增量帧。
+  // 输出：保持视频包顺序，不覆盖或跳过增量帧；Webview 确认后才允许 socket 读取下一个包。
   // 验证：node --test tests/mirror-interaction.test.js tests/view-idle.test.js。
   private async startScrcpy() {
     const connection = this.mirrorConnection; if (!connection) { throw new Error('Mirror connection owner is missing'); }
@@ -378,15 +357,29 @@ export class RunningDeviceView implements vscode.WebviewViewProvider {
     const maxSize = Math.min(1280, Math.max(200, Math.max(this.viewport.w, this.viewport.h)));
     const session = new ScrcpySession(serial, bundledJar(this.extPath), {
       onPacket: (kind, data) => {
-        if (connection.controller.signal.aborted) { return; }
-        const bytes = new Uint8Array(data);
-        if (kind === 'config') { this.pendingVideoConfig = bytes; }
-        else if (kind === 'key') { this.pendingVideo = { kind, data: bytes }; this.videoAwaitingKey = false; }
-        else if (!this.videoAwaitingKey && this.pendingVideo?.kind !== 'key') { this.pendingVideo = { kind, data: bytes }; }
-        this.flushVideo();
+        if (connection.controller.signal.aborted || !this.view) { return; }
+        return new Promise<void>((resolve, reject) => {
+          let settled = false;
+          const settle = (error?: Error) => {
+            if (settled) { return; }
+            settled = true;
+            if (this.videoAck === settle) { this.videoAck = undefined; }
+            error ? reject(error) : resolve();
+          };
+          this.videoAck = settle;
+          try {
+            const sent = this.view?.webview.postMessage({ type: 'video', kind, data: new Uint8Array(data) });
+            if (sent && typeof (sent as PromiseLike<boolean>).then === 'function') {
+              void sent.then(undefined, error => settle(error instanceof Error ? error : new Error(String(error))));
+            }
+          } catch (error) {
+            settle(error instanceof Error ? error : new Error(String(error)));
+          }
+        });
       },
 
       onClose: (reason) => {
+        const acknowledgeVideo = this.videoAck; this.videoAck = undefined; acknowledgeVideo?.(new Error(reason || 'Video stream closed'));
         if (connection.controller.signal.aborted) { return; }
         this.session = undefined; this.trackMirrorRelease(session.stop());
         if (reason) { this.post({ type: 'error', text: `Stream stopped: ${reason}` }); }
@@ -514,7 +507,7 @@ export class RunningDeviceView implements vscode.WebviewViewProvider {
       case 'wake': if (s) { await adb(s, 'shell', 'input', 'keyevent', 'KEYCODE_WAKEUP'); } return;
       case 'openDM': vscode.commands.executeCommand('android-ide.addDevice'); return;
       case 'viewport': this.viewport = { w: Math.max(200, m.w), h: Math.max(200, m.h) }; if (this.mirrorVisible && this.view?.visible) { this.emu?.setViewport(this.viewport); } return;
-      case 'videoAck': if (m.awaitKey) { this.videoAwaitingKey = true; } this.videoInFlight = Math.max(0, this.videoInFlight - 1); return this.flushVideo();
+      case 'videoAck': { const acknowledgeVideo = this.videoAck; this.videoAck = undefined; acknowledgeVideo?.(); return; }
       case 'ack': this.inflight = false; return this.flush();
       case 'rotate': if (this.emu) { this.emu.rotate(m.dir); return; } if (s) { return this.rotate(s, m.dir); } return;
       case 'record': if (s) { return this.toggleRecording(s); } return;
@@ -811,16 +804,15 @@ document.addEventListener('click',()=>menu.style.display='none');
 document.getElementById('m-ext').onclick=()=>send({type:'ext'});document.getElementById('m-log').onclick=()=>send({type:'logcat'});;
 
 // ---- video decoding (scrcpy H.264 annex-B) ----
-// 只在解码积压超过两帧时丢弃delta，避免延迟扩散同时保持连续播放；mirror-interaction.test.js验证队列丢帧与恢复解码。
-let decoder,configData,spsKey,codecName,needKey=true;
+// 视频输入严格按编码顺序确认消费，不再通过丢弃增量帧来控制积压；mirror-interaction.test.js验证顺序和确认边界。
+let decoder,configData,spsKey,codecName,videoAckPending=false;
 // 创建视频解码器并在实际绘制首帧后退出加载；npm test 的 mirror loading 和 navigation frame updates 验证真实回调。
 function newDecoder(){
  if(decoder&&decoder.state!=='closed')decoder.close();
  decoder=new VideoDecoder({
   // 解码帧尺寸变化时同步画面和底部导航；npm test 的 mirror navigation frame updates 执行 output 并断言横屏尺寸更新。
-  output:f=>{const changed=fw!==f.displayWidth||fh!==f.displayHeight;if(cv.width!==f.displayWidth||cv.height!==f.displayHeight){cv.width=f.displayWidth;cv.height=f.displayHeight}fw=f.displayWidth;fh=f.displayHeight;if(changed)layout();ctx.drawImage(f,0,0);f.close();setPresentation('live');msg.textContent=fw+'×'+fh},
-  error:e=>send({type:'decodeError',text:String(e.message||e)})});
- needKey=true;
+  output:f=>{const acknowledge=videoAckPending;videoAckPending=false;try{const changed=fw!==f.displayWidth||fh!==f.displayHeight;if(cv.width!==f.displayWidth||cv.height!==f.displayHeight){cv.width=f.displayWidth;cv.height=f.displayHeight}fw=f.displayWidth;fh=f.displayHeight;if(changed)layout();ctx.drawImage(f,0,0);setPresentation('live');msg.textContent=fw+'×'+fh;if(acknowledge)send({type:'videoAck'})}catch(e){send({type:'decodeError',text:String(e&&e.message||e)});if(acknowledge)send({type:'videoAck'})}finally{try{f.close()}catch{}}},
+  error:e=>{const acknowledge=videoAckPending;videoAckPending=false;send({type:'decodeError',text:String(e.message||e)});if(acknowledge)send({type:'videoAck'})}});
 }
 function onConfig(d){
  const key=Array.from(d.slice(0,16)).join();
@@ -832,15 +824,12 @@ function onConfig(d){
 }
 function onVideo(kind,raw){
  const d=raw instanceof Uint8Array?raw:new Uint8Array(raw);
- if(kind==='config'){onConfig(d);send({type:'videoAck'});return}
+ if(kind==='config'){try{onConfig(d);send({type:'videoAck'})}catch(e){send({type:'decodeError',text:String(e&&e.message||e)});send({type:'videoAck'})}return}
  if(!decoder||decoder.state!=='configured'){send({type:'videoAck'});return}
- if(needKey&&kind!=='key'){send({type:'videoAck'});return}
- if(decoder.decodeQueueSize>8&&kind!=='key'){needKey=true;send({type:'videoAck',awaitKey:true});return}
  let data=d;
  if(kind==='key'&&configData){data=new Uint8Array(configData.length+d.length);data.set(configData);data.set(d,configData.length)}
- if(kind==='key')needKey=false;
- decoder.decode(new EncodedVideoChunk({type:kind==='key'?'key':'delta',timestamp:performance.now()*1000,data}));
- send({type:'videoAck'});
+ videoAckPending=true;
+ try{decoder.decode(new EncodedVideoChunk({type:kind==='key'?'key':'delta',timestamp:performance.now()*1000,data}))}catch(e){videoAckPending=false;send({type:'decodeError',text:String(e&&e.message||e)});send({type:'videoAck'})}
 }
 
 // ---- input ----

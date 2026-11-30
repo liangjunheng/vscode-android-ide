@@ -2,9 +2,9 @@
  * 功能点：真实投屏 Webview 的工具栏、导航、输入、传输和状态交互回归。
  * 受影响对象：src/runningDevices.ts 的视频背压、录屏进程、重启生命周期、HTML 与脚本，以及电源和重启图标。
  * 复现路径：Node>=22，转译真实投屏类并替换 VS Code、子进程和设备依赖，模拟 ACK 堵塞、录屏启动错误及设备切换。
- * 测试范围：既有视频背压和解码端关键帧恢复、录屏错误清理及工具栏、布局、状态和交互回归；电源保留开口环，重启采用荣耀电源菜单的八向圆头短线，留空中心，与电源保持同线宽，保留原视口、主题配色和消息接线；分隔符位于重启与音量、音量与旋转、旋转与截图之间，录屏与更多之间不设分隔符。
+ * 测试范围：视频端到端有序背压、所有 H.264 包保留与绘制确认、录屏错误清理及工具栏、布局、状态和交互回归；电源保留开口环，重启采用荣耀电源菜单的八向圆头短线，留空中心，与电源保持同线宽，保留原视口、主题配色和消息接线；分隔符位于重启与音量、音量与旋转、旋转与截图之间，录屏与更多之间不设分隔符。
  * 执行入口：node --test tests/mirror-interaction.test.js。
- * 预期结果：宿主遵循既有背压策略，解码端可在关键帧恢复；录屏错误可见且状态清理；两个图标清晰、等大、语义明确，既有交互保持不变。
+ * 预期结果：宿主和 socket 严格按 ACK 逐包推进，解码端不跳过增量帧；录屏错误可见且状态清理；两个图标清晰、等大、语义明确，既有交互保持不变。
  * 判据：所有状态、事件、所有权、视频消息、图标结构和交互断言均通过，否则不通过。
  */
 const test = require('node:test');
@@ -22,7 +22,7 @@ const powerDeviceIcon = fs.readFileSync(path.join(__dirname, '../media/icons/pow
 // 输入：生产源码、仓库中的 SVG 资源及模拟设备依赖，需要 Node>=22。
 // 输出：真实页面、消息入口与 ADB 调用记录，供各交互断言执行。
 // 验证：node --test tests/mirror-interaction.test.js。
-function fixture() {
+function fixture(options = {}) {
   const calls = [], messages = [], errors = [], processes = [], module = { exports: {} };
   let receive, failure, packetHandler;
   const receives = [];
@@ -43,7 +43,7 @@ function fixture() {
     require: id => Object.hasOwn(dependencies, id) ? dependencies[id] : require(id),
   });
   const mirror = new module.exports.RunningDeviceView(path.join(__dirname, '..'));
-  const webview = { cspSource: 'test:', asWebviewUri: p => p, postMessage: m => messages.push(m), onDidReceiveMessage: fn => { receive = fn; receives.push(fn); } };
+  const webview = { cspSource: 'test:', asWebviewUri: p => p, postMessage: m => options.postMessage ? options.postMessage(m, messages) : (messages.push(m), Promise.resolve(true)), onDidReceiveMessage: fn => { receive = fn; receives.push(fn); } };
   mirror.resolveWebviewView({ visible: true, webview, onDidChangeVisibility() {}, onDidDispose() {} });
   return { mirror, calls, messages, errors, processes, sdk, receives, html: webview.html, receive: m => receive(m), fail: e => { failure = e; }, packet: (kind, data) => packetHandler.onPacket(kind, Buffer.from(data)) };
 }
@@ -129,24 +129,34 @@ test('stale webview events are ignored after the view is replaced', async () => 
   assert.deepEqual(events, []);
 });
 
-// 视频包未收到Webview ACK前不继续发送，待发delta只保留最新包，关键帧优先于过期delta。
-test('scrcpy video flow applies latest-frame backpressure', async () => {
+/// 功能点：嵌入式 Scrcpy 视频包的有序端到端背压。
+/// 受影响对象：RunningDeviceView 的视频消息确认、ScrcpySession 的视频包顺序和 Webview 解码确认。
+/// 复现路径：Node>=22，创建嵌入式 scrcpy 投屏，依次注入 config、key、delta 包，在每个 Webview ACK 前检查宿主处理任务。
+/// 测试范围：ACK 前任务保持未完成、ACK 后继续，以及 config/key/delta 消息不被宿主替换。
+/// 执行入口：node --test tests/mirror-interaction.test.js。
+/// 预期结果：未收到 ACK 时不会交付下一个包，收到 ACK 后严格按输入顺序交付所有包。
+/// 判据：消息顺序和每个 ACK 边界均符合预期，否则失败。
+test('scrcpy video flow preserves packet order with end-to-end backpressure', async () => {
   const f = fixture();
   f.mirror.serial = 'phone';
   f.mirror.pickMode = () => 'scrcpy';
   await f.mirror.restart();
   await new Promise(resolve => setImmediate(resolve));
   f.messages.length = 0;
-  f.packet('config', [1]);
-  f.packet('delta', [2]);
-  f.packet('delta', [3]);
-  assert.deepEqual(f.messages.map(m => [m.type, m.kind]), [['video', 'config'], ['video', 'delta'], ['video', 'delta']]);
-  await f.receive({ type: 'videoAck' });
-  assert.deepEqual(f.messages.map(m => [m.type, m.kind]), [['video', 'config'], ['video', 'delta'], ['video', 'delta']]);
-  f.packet('key', [4]);
-  f.packet('delta', [5]);
-  await f.receive({ type: 'videoAck' });
-  assert.deepEqual(f.messages.map(m => [m.type, m.kind]), [['video', 'config'], ['video', 'delta'], ['video', 'delta'], ['video', 'key'], ['video', 'delta']]);
+
+  for (const [kind, byte] of [['config', 1], ['key', 2], ['delta', 3], ['delta', 4]]) {
+    let completed = false;
+    const packet = Promise.resolve(f.packet(kind, [byte])).then(() => { completed = true; });
+    await Promise.resolve();
+    assert.equal(completed, false);
+    assert.deepEqual(f.messages.map(m => [m.type, m.kind]), [
+      ['video', 'config'],
+      ...kind === 'config' ? [] : [['video', 'key'], ['video', 'delta'], ['video', 'delta']].slice(0, byte - 1),
+    ]);
+    await f.receive({ type: 'videoAck' });
+    await packet;
+    assert.equal(completed, true);
+  }
 });
 
 // 功能：验证录屏进程错误归属，迟到退出不能清除新的录屏状态。
@@ -294,7 +304,7 @@ test('mirror navigation frame updates follow emulator, video and screenshot dime
   const html = fixture().html;
   let layouts = 0, viewports = 0, output, listener;
   const context = {
-    fw: 0, fh: 0, cv: { width: 0, height: 0 }, img: {}, msg: {}, decoder: undefined, setPresentation() {},
+    fw: 0, fh: 0, cv: { width: 0, height: 0 }, img: {}, msg: {}, decoder: undefined, videoAckPending: true, setPresentation() {},
     ctx: { putImageData() {}, drawImage() {} }, layout: () => layouts++, sendVp: () => viewports++, send() {},
     ImageData: class {}, VideoDecoder: class { constructor(options) { output = options.output; } },
     addEventListener: (event, fn) => { listener = fn; },
@@ -307,7 +317,7 @@ test('mirror navigation frame updates follow emulator, video and screenshot dime
   assert.equal(viewports, 1);
   context.rgba({ w: 4, h: 2, data: new Uint8Array(32) });
   assert.equal(layouts, 2);
-  vm.runInNewContext(html.slice(html.indexOf('function newDecoder(){'), html.indexOf('function onConfig(d){')) + ';newDecoder();', context);
+  vm.runInNewContext('let videoAckPending=true;' + html.slice(html.indexOf('function newDecoder(){'), html.indexOf('function onConfig(d){')) + ';newDecoder();', context);
   output({ displayWidth: 8, displayHeight: 4, close() {} });
   assert.equal(context.fw, 8);
   assert.equal(layouts, 3);
@@ -351,8 +361,8 @@ function loadingFixture() {
     frame: { dataset: { state: 'loading' }, style: {}, classList: { toggle() {} } }, stage: { style: {} },
     barEl: { offsetHeight: 43 }, navigation: navigationElement(), getComputedStyle: navigationStyle, wrapEl: { getBoundingClientRect: () => ({ width: 800, height: 600 }) },
     skin: { lw: 200, lh: 400, dw: 180, dh: 360, dx: 10, dy: 20, radius: 8 }, frameOn: true, skinOn: false,
-    fw: 0, fh: 0, cv: { width: 300, height: 150, style }, img: { style }, fg: {}, msg: {}, mode: 'emulator',
-    ctx: { putImageData() {}, drawImage() {} }, send() {}, sendVp() {}, place() {},
+    fw: 0, fh: 0, cv: { width: 300, height: 150, style }, img: { style }, fg: {}, msg: {}, mode: 'emulator', videoAckPending: true,
+    ctx: { putImageData() {}, drawImage() {} }, sent: [], send: m => context.sent.push(m), sendVp() {}, place() {},
     ImageData: class {}, EncodedVideoChunk: class { constructor(value) { Object.assign(this, value); } }, performance: { now: () => 1 }, decoder: undefined,
     VideoDecoder: class { constructor(options) { output = options.output; decoderInstance = this; this.state = 'unconfigured'; } configure() { this.state = 'configured'; } close() { this.state = 'closed'; } get decodeQueueSize() { return decoderState.queue; } decode(chunk) { decoderState.decoded.push(chunk); } },
     addEventListener: (event, fn) => { listener = fn; },
@@ -430,23 +440,54 @@ test('mirror loading ends on actual first frames and handles errors and reconnec
   assert.equal(f.nodes.placeholder.hidden, false);
 });
 
-// 低延时视频限制解码积压，队列超过两帧时丢弃过期delta，关键帧仍可恢复显示。
-test('scrcpy decoder drops queued deltas but accepts recovery key frames', () => {
+/// 功能点：Webview 视频 ACK 的异常收束和单次结算。
+/// 受影响对象：VideoDecoder configure/decode/output/error、Canvas 绘制、videoAck 发送和 Webview postMessage 失败。
+/// 复现路径：Node>=22，模拟 configure/decode/drawImage 同步抛错、output/error 迟到及 postMessage Promise 拒绝。
+/// 测试范围：每个输入最多一个 ACK，异常仍能释放宿主等待，消息发送失败不会让 socket 永久暂停。
+/// 执行入口：node --test --test-name-pattern="video ACK" tests/mirror-interaction.test.js。
+/// 预期结果：异常可见、ACK 恰好一次或由宿主错误收束，后续视频包仍可继续处理。
+/// 判据：ACK 数量、错误消息和 Promise 收束均符合预期，否则失败。
+test('video ACK paths settle synchronous and asynchronous failures', async () => {
+  const f = fixture({ postMessage: (message, messages) => { messages.push(message); return message.type === 'video' ? Promise.reject(new Error('webview closed')) : Promise.resolve(true); } });
+  f.mirror.serial = 'phone';
+  f.mirror.pickMode = () => 'scrcpy';
+  await f.mirror.restart();
+  await new Promise(resolve => setImmediate(resolve));
+  await assert.rejects(f.packet('config', [1]), /webview closed/);
+  assert.equal(f.messages.filter(m => m.type === 'video').length, 1);
+
+  const g = loadingFixture();
+  g.message({ type: 'mode', mode: 'scrcpy' });
+  g.message({ type: 'video', kind: 'config', data: new Uint8Array([0, 0, 0, 1, 0x67, 0x64, 0, 0]) });
+  assert.equal(g.context.sent.filter(m => m.type === 'videoAck').length, 1);
+  g.context.decoderInstance = g.decoder();
+  g.decoder().decode = () => { throw new Error('decode failed'); };
+  g.message({ type: 'video', kind: 'key', data: new Uint8Array([1]) });
+  assert.equal(g.context.sent.filter(m => m.type === 'videoAck').length, 2);
+  assert.equal(g.context.sent.filter(m => m.type === 'decodeError').length, 1);
+});
+
+/// 功能点：Webview 视频解码按编码顺序消费并在实际绘制后确认。
+/// 受影响对象：VideoDecoder 输入、Canvas 绘制和 videoAck 消息。
+/// 复现路径：Node>=22，向真实页面注入 config、key、delta 视频包，模拟解码器回调输出帧。
+/// 测试范围：连续包不因队列大小被丢弃，关键帧和增量帧均进入解码器，绘制后发送确认。
+/// 执行入口：node --test tests/mirror-interaction.test.js。
+/// 预期结果：每个输入包都进入解码器，不能因 decodeQueueSize 人为跳过增量帧。
+/// 判据：解码输入数量、类型和绘制确认全部符合预期，否则失败。
+test('scrcpy decoder preserves every ordered video packet', () => {
   const f = loadingFixture();
   f.message({ type: 'mode', mode: 'scrcpy' });
   f.message({ type: 'video', kind: 'config', data: new Uint8Array([0, 0, 0, 1, 0x67, 0x64, 0, 0]) });
   assert.equal(f.decoder().state, 'configured');
+  assert.equal(f.context.sent.filter(m => m.type === 'videoAck').length, 1);
   assert.deepEqual(f.decoderState.decoded, []);
   f.decoderState.queue = 9;
-  f.message({ type: 'video', kind: 'delta', data: new Uint8Array([2]) });
-  assert.equal(f.decoderState.decoded.length, 0);
   f.message({ type: 'video', kind: 'key', data: new Uint8Array([1]) });
-  assert.equal(f.decoderState.decoded.length, 1);
-  assert.equal(f.decoderState.decoded[0].type, 'key');
-  f.decoderState.queue = 0;
+  f.message({ type: 'video', kind: 'delta', data: new Uint8Array([2]) });
   f.message({ type: 'video', kind: 'delta', data: new Uint8Array([3]) });
-  assert.equal(f.decoderState.decoded.length, 2);
-  assert.equal(f.decoderState.decoded[1].type, 'delta');
+  assert.deepEqual(f.decoderState.decoded.map(chunk => chunk.type), ['key', 'delta', 'delta']);
+  f.output({ displayWidth: 4, displayHeight: 2, close() {} });
+  assert.equal(f.context.sent.filter(m => m.type === 'videoAck').length, 2);
 });
 
 

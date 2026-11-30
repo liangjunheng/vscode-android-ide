@@ -166,7 +166,7 @@ test('all three views expire independently without disconnecting the active view
 // 输出：真实会话、调用记录、socket、监听器集合及各阶段完成事件。
 // 验证：node --test tests/view-idle.test.js。
 function scrcpy(clock,options={}){
-  const calls=[],sockets=[],socketReady=deferred(),pushReady=deferred(),forwardReady=deferred(),forwards=new Set(),reverses=new Set(),cleanupErrors=[];let closes=0,kills=0;
+  const calls=[],sockets=[],packets=[],packetHandler=options.onPacket||((kind,data)=>{packets.push([kind,[...data]]);}),socketReady=deferred(),pushReady=deferred(),forwardReady=deferred(),forwards=new Set(),reverses=new Set(),cleanupErrors=[];let closes=0,kills=0;
   class Socket extends EventEmitter {
     // 保存真实net.Socket流控接口的暂停状态，验证首包交接后恢复读取。
     pause(){this.paused=true;this.pauses=(this.pauses||0)+1;return this;}
@@ -193,8 +193,8 @@ function scrcpy(clock,options={}){
     }};
   const deps={'./sdk':sdk,net:{connect:()=>{const socket=new Socket();sockets.push(socket);socketReady.resolve(socket);queueMicrotask(()=>{socket.emit('connect');if(sockets.length===1)socket.emit('data',Buffer.from([0]));});return socket;},createServer:handler=>{const server=new EventEmitter();server.handler=handler;server.listen=(_port,_host,callback)=>{callback();return server;};server.close=()=>{};return server;}},child_process:{spawn:()=>{calls.push(['spawn']);const proc=new EventEmitter();proc.stdout=new EventEmitter();proc.stderr=new EventEmitter();proc.exitCode=null;proc.kill=()=>{kills++;proc.exitCode=0;proc.emit('exit');};return proc;}}};
   const {ScrcpySession}=load('scrcpy.ts',deps,clock,{console:{error:(...args)=>cleanupErrors.push(args)}});
-  const session=new ScrcpySession('phone','jar',{onPacket(){},onClose(){closes++;}});
-  return {session,calls,sockets,socketReady,pushReady,forwardReady,forwards,reverses,cleanupErrors,get closes(){return closes;},get kills(){return kills;}};
+  const session=new ScrcpySession('phone','jar',{onPacket:packetHandler,onClose(){closes++;}});
+  return {session,calls,sockets,packets,socketReady,pushReady,forwardReady,forwards,reverses,cleanupErrors,get closes(){return closes;},get kills(){return kills;}};
 }
 // push取消信号到达执行层，取消后不取得端口、不建立forward或子进程。
 test('actual scrcpy push cancellation prevents every later startup resource',async()=>{
@@ -216,6 +216,36 @@ test('actual scrcpy handshake cancellation destroys sockets and clears retry tim
 test('actual scrcpy propagates fatal handshake errors without retry',async()=>{
   const clock=new Clock(),f=scrcpy(clock),error=Object.assign(new Error('denied'),{code:'EACCES'});const starting=f.session.start(),failed=assert.rejects(starting,e=>e===error);const socket=await f.socketReady.promise;socket.emit('error',error);socket.destroy();await failed;await f.session.stop();assert.equal(clock.timers.size,0);assert.equal(f.sockets.length,1);
 });
+/// 功能点：Scrcpy 视频 socket 的逐包解析和消费背压。
+/// 受影响对象：ScrcpySession.readVideo、视频 socket pause/resume、config/key/delta 包顺序。
+/// 复现路径：Node>=22，建立真实模拟 socket，注入完整元数据及两个视频包，在第一个包处理Promise完成前继续注入数据。
+/// 测试范围：首包握手、单包交付、ACK/Promise 前暂停、完成后恢复及顺序保持。
+/// 执行入口：node --test --test-name-pattern="actual scrcpy video packets" tests/view-idle.test.js。
+/// 预期结果：未完成当前包消费时不交付后续包，消费完成后按原顺序继续。
+/// 判据：packet列表、pause/resume次数和连接清理均符合预期，否则失败。
+test('actual scrcpy video packets preserve order and wait for consumption',async()=>{
+  const clock=new Clock(),firstGate=deferred(),f=scrcpy(clock,{onPacket:(kind,data)=>{f.packets.push([kind,[...data]]);return f.packets.length===1?firstGate.promise:undefined;}});
+  const starting=f.session.start(),video=await f.socketReady.promise;
+  const meta=Buffer.alloc(76), first=Buffer.alloc(12+1);first.writeUInt32BE(0x80000000,0);first.writeUInt32BE(1,8);first[12]=1;
+  video.emit('data',Buffer.concat([Buffer.from([0]),meta,first]));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(f.packets,[['config',[1]]]);
+  assert.equal(video.paused,true);
+  const second=Buffer.alloc(12+1);second.writeUInt32BE(0x40000000,0);second.writeUInt32BE(1,8);second[12]=2;
+  video.emit('data',second);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(f.packets,[['config',[1]]]);
+  firstGate.resolve();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(f.packets,[['config',[1]],['key',[2]]]);
+  video.emit('data',Buffer.from([0,0,0,0,0,0,0,0,0,0,0,1,3]));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(f.packets,[['config',[1]],['key',[2]],['delta',[3]]]);
+  video.emit('data',Buffer.from([0]));
+  await starting;
+  await f.session.stop();
+});
+
 // 正常启动后根据实际socket判断连接；关闭control立即断线，stop等待自身forward移除完成。
 test('actual scrcpy connected state follows sockets and stop awaits forward cleanup',async()=>{
   const clock=new Clock(),remove=deferred(),f=scrcpy(clock,{remove});const starting=f.session.start();const video=await f.socketReady.promise;video.emit('data',Buffer.from([0]));await starting;assert.equal(f.session.connected,true);assert.equal(f.sockets.length,2);assert.equal(video.pauses,1);assert.equal(video.resumes,1);assert.equal(video.paused,false);
