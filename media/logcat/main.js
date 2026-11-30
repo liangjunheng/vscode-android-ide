@@ -9,7 +9,7 @@
   let paused = false, pending = [], stick = true, serial = '', compiled = null, pkgMap = {};
   const sc = $('sc'), win = $('row-window'), viewport = $('row-viewport'), spacer = $('spacer'), q = $('q'), hl = $('hl');
   let H = parseFloat(getComputedStyle(sc).lineHeight);
-  let icons = {}, deviceList = [], statusText = '', statusTimer = 0;
+  let icons = {}, statusText = '', statusTimer = 0;
   let offsets = [0], offsetRows = [], rowHeights = new WeakMap(), layoutKey = '';
   let viewportAnchor = null, requestedRow = null, requestedMatch = null;
   const renderedRows = new WeakMap();
@@ -180,8 +180,9 @@
   }
 
   // ---- rendering ----
-  // 将指定日志行渲染为 HTML；前提是行索引有效，独立记录首行显示完整元数据，续行留空，不跨记录隐藏重复 Tag。
-  // 回归：tests/logcat-style.test.js 断言字段及续行，tests/logcat-browser.test.js 断言两种格式实际换行高度。
+  // 功能：将指定日志行渲染为 HTML；输入有效行索引和当前格式；输出带完整首行元数据的独立记录或仅消息的续行。
+  // Compact 首行按 tid 显示线程号，pid===tid 的主线程使用绿色底色，其余线程使用白色底色；Standard 保持 pid-tid。
+  // 验证：tests/logcat-style.test.js 断言两种格式字段、线程底色和续行；tests/logcat-browser.test.js 覆盖 Compact 实际布局。
   function rowHtml(i) {
     const { e, i: li } = rows[i];
     const first = li === 0 && !e.local;
@@ -191,7 +192,8 @@
     if (e.system) { return `<div class="row system${cur}" data-i="${i}" style="height:${st.wrap ? 'auto' : H + 'px'}"><span class="m">${msg}</span></div>`; }
     if (e.local) { return `<div class="row local${cur}" data-i="${i}" style="height:${st.wrap ? 'auto' : H + 'px'}"><span class="m">${msg}</span></div>`; }
     if (st.fmt === 'compact') {
-      const head = `<span class="ctime">${first ? hx(e.ts.slice(11)) : ''}</span>\t<span class="lvb">${first ? e.lv : ''}</span>`;
+      const threadColor = first ? (e.tid === e.pid ? ' compact-main-thread' : ' compact-worker-thread') : '';
+      const head = `<span class="ctime">${first ? hx(e.ts.slice(11)) : ''}</span>\t<span class="compact-thread${threadColor}">${first ? hx(String(e.tid)) : ''}</span>\t<span class="lvb">${first ? e.lv : ''}</span>`;
       const tg = `<span style="color:${tagColor(e.tag)}">${first ? hx(e.tag) : ''}</span>`;
       return `<div class="row lv-${e.lv}${cur}" data-i="${i}" style="height:${st.wrap ? 'auto' : H + 'px'}">${head}\t<span class="tg-inline">${tg}</span>\t<span class="m">${msg}</span></div>`;
     }
@@ -212,13 +214,14 @@
     return out + esc(s.slice(p));
   }
 
-  // 收集有效行索引对应的可见搜索字段，返回字符串数组；首行包含当前格式的元数据，续行只搜索消息，空源值不伪造。
-  // 系统行仅搜索消息；回归：tests/logcat-buffer.test.js 与 tests/logcat-browser.test.js 的 system 用例断言元数据不命中、消息命中。
+  // 功能：收集当前格式的可见字段。
+  // 输入：rows 中有效的行索引；输出：字符串数组，Compact 首行包含线程号，续行、系统行和本地行只含消息。
+  // 验证：tests/logcat-style.test.js 与 tests/logcat-buffer.test.js 覆盖线程号、独立记录和系统行。
   function rowFields(i) {
     const { e, i: li } = rows[i];
     const f = [];
     if (li === 0 && !e.local && !e.system) {
-      if (st.fmt === 'compact') { f.push(e.ts.slice(11)); } else { f.push(e.ts, e.pid + '-' + e.tid, e.pkg); }
+      if (st.fmt === 'compact') { f.push(e.ts.slice(11), String(e.tid)); } else { f.push(e.ts, e.pid + '-' + e.tid, e.pkg); }
       f.push(e.lv, e.tag);
     }
     f.push(e.lines[li]);
@@ -243,14 +246,15 @@
     $('s-up').disabled = $('s-down').disabled = !n;
   }
 
-  // 返回日志行中按视觉从左到右排列的搜索字段；输入为行索引，输出字段文本和对应 DOM class。
-  // 前置为 rows 与格式状态同步；字段顺序必须与标准/紧凑布局的实际绘制顺序一致。
+  // 功能：返回当前格式中从左到右排列的搜索字段，Compact 包含线程号。
+  // 输入：有效行索引，rows 与格式状态已同步；输出：字段文本及用于定位高亮的单一 CSS 类名。
+  // 验证：tests/logcat-browser.test.js 的 Compact thread badges 用例从线程号搜索定位到徽标。
   function searchFields(i) {
     const { e, i: li } = rows[i];
     if (e.system || e.local) { return [{ text: e.lines[li], className: 'm' }]; }
     const first = li === 0;
     const fields = st.fmt === 'compact'
-      ? [{ text: first ? e.ts.slice(11) : '', className: 'ctime' }, { text: first ? e.lv : '', className: 'lvb' }, { text: first ? e.tag : '', className: 'tg-inline' }]
+      ? [{ text: first ? e.ts.slice(11) : '', className: 'ctime' }, { text: first ? String(e.tid) : '', className: 'compact-thread' }, { text: first ? e.lv : '', className: 'lvb' }, { text: first ? e.tag : '', className: 'tg-inline' }]
       : [{ text: first ? e.ts : '', className: 'ts' }, { text: first ? e.pid + '-' + e.tid : '', className: 'pt' }, { text: first ? e.tag : '', className: 'tg' }, { text: first ? e.pkg : '', className: 'pk' }, { text: first ? e.lv : '', className: 'lvb' }];
     fields.push({ text: e.lines[li], className: 'm' });
     return fields;
@@ -962,24 +966,12 @@
   // ---- header ----
   $('fmt').value = st.fmt;
   $('fmt').onchange = () => { st.fmt = $('fmt').value; save(); scheduleSearch(false, 0); render(); };
-  // 鼠标/触摸和键盘展开均查询目录；npm test 的 device-selection-sync.test.js 执行真实绑定，断言每次展开各发一次查询。
-  $('dev').onpointerdown = e => { if (e.button === 0) vs.postMessage({ type: 'discoverDevices' }); };
-  $('dev').onkeydown = e => { if (['Enter', ' ', 'ArrowDown', 'ArrowUp', 'F4'].includes(e.key)) vs.postMessage({ type: 'discoverDevices' }); };
-  $('dev').onchange = () => { resetEditor(); entries = []; rows = []; entriesBytes = 0; vs.postMessage({ type: 'select', serial: $('dev').value }); };
 
-  // 绘制全部设备与状态快照；无输入，在线设备可选，离线/未授权项标注状态并禁用，空选择保留占位。
-  // 前提由 draw 保证可见，隐藏消息只更新模型；device-selection-sync.test.js 执行渲染并断言状态、禁用项和空选项。
-  // 回归：npm test 的 device-selection-sync.test.js 断言断开且仍有设备时显示明确空选项；logcat-browser.test.js 断言隐藏零DOM更新和显示恢复。
-  // 原生selectedcontent随选项目录一并生成，由浏览器同步选中标签；dropdown浏览器回归在刷新目录/长名称/空选择后断言标签省略且与箭头不重叠。
+  // 功能：在可见绘制中同步跟随按钮和状态提示；输入当前跟随状态与提示文本；输出对应的可访问状态和可见提示。
+  // 验证：LOGCAT_BROWSER=1 的 Logcat real browser regressions 覆盖跟随切换、隐藏期间无 DOM 更新及恢复。
   function drawHeader() {
     const end = $('b-end');
     end.classList.toggle('on', stick); end.setAttribute('aria-pressed', String(stick));
-    const sel = $('dev'), sig = JSON.stringify(deviceList) + serial;
-    if (sel.dataset.sig !== sig) {
-      sel.dataset.sig = sig;
-      sel.innerHTML = '<button type="button"><selectedcontent></selectedcontent></button>' + (deviceList.length ? '<option value="">Select Device</option>' + deviceList.map((d) => `<option value="${esc(d.serial)}"${d.state === 'device' ? '' : ' disabled'}>${esc(d.name || d.avdName || d.model || d.serial)} (${esc(d.serial)})${d.state === 'device' ? '' : ' (' + esc(d.state) + ')'}</option>`).join('') : '<option value="">No devices</option>');
-      sel.value = serial;
-    }
     const status = $('status');
     if (status.textContent !== statusText) { status.textContent = statusText; }
     status.style.display = statusText ? 'block' : 'none';
@@ -1000,7 +992,7 @@
     switch (m.type) {
       case 'visibility': syncVisibility(m.visible); break;
       case 'init': hostVisible = m.visible !== false; icons = m.icons; mine = m.mine || []; maxBytes = Number.isFinite(m.maxBytes) ? m.maxBytes : 1024 * 1024; buildToolbar(); q.value = st.filter; applyWrap(); recompile(); break;
-      case 'devices': serial = m.serial || ''; deviceList = m.list; render(); break;
+      case 'devices': serial = m.serial || ''; render(); break;
       case 'reset': resetEditor(); if (logSelection()) { getSelection().removeAllRanges(); } entries = []; rows = []; entriesBytes = 0; S.dirty = true; pending = []; pendingBytes = 0; pkgMap = {}; viewportAnchor = null; requestedMatch = null; setFollowing(true); render(); break;
       case 'batch': {
         if (paused) {
@@ -1025,5 +1017,4 @@
   });
 
   vs.postMessage({ type: 'ready' });
-  initBuildPanel(message => vs.postMessage(message));
 })();

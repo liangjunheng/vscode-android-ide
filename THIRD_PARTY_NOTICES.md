@@ -55,8 +55,9 @@ the extension MIT license does not replace upstream component terms.
 
 | Asset | Source | License |
 |---|---|---|
-| `media/icons/*` (except `lc-*`, `icon.png`) | Android Studio `artwork.jar`, Copyright (C) The Android Open Source Project | Apache-2.0 |
-| `media/icons/lc-*.svg` | IntelliJ Platform `expui` icons, Copyright JetBrains s.r.o. and contributors | Apache-2.0 |
+| `media/icons/*` (except `lc-*`, `icon.png`), `media/scrcpy/*.svg` and `media/scrcpy/*.png` | Android Studio `artwork.jar`, Copyright (C) The Android Open Source Project | Apache-2.0 |
+| `media/profiler/*_dark.svg` | [Android Studio Profiler task artwork](https://android.googlesource.com/platform/tools/adt/idea/+/mirror-goog-studio-main/artwork/resources/studio/icons/profiler/taskslarge/), Copyright The Android Open Source Project | Apache-2.0 |
+| `media/icons/lc-*.svg`, `media/profiler/profiler.svg` | [IntelliJ Platform `expui` icons](https://github.com/JetBrains/intellij-community/tree/master/platform/icons/src/expui), Copyright JetBrains s.r.o. and contributors; the Profiler tool window icon was recolored and given a background | Apache-2.0 |
 | `media/codicons/` | [@vscode/codicons](https://github.com/microsoft/vscode-codicons), Copyright Microsoft | Icons CC-BY-4.0, code MIT (see `media/codicons/LICENSE*`) |
 | `media/logcat/fonts/` | [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) | SIL OFL 1.1 (see `media/logcat/fonts/OFL.txt`) |
 | `resources/scrcpy/scrcpy-server.jar` | [scrcpy](https://github.com/Genymobile/scrcpy) 3.3.3, Copyright (C) Genymobile | Apache-2.0 (see `resources/scrcpy/scrcpy-LICENSE.txt`) |

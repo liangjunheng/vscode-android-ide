@@ -78,6 +78,8 @@ function fixture(initializeError) {
     dispose() {}
   } }, './logcat': { LogcatView: class {} }, './deviceManager': { registerDeviceManager() {} }, './extendedControls': {} };
   const module = { exports: {} };
+  // 配置测试隔离独立 Profiler；真实注册和点击由 profiler-ui.test.js 覆盖。
+  deps['./profiler/profiler'] = { registerProfiler() {} };
   vm.runInNewContext(transformSync(fs.readFileSync(path.join(__dirname, '../src/extension.ts'), 'utf8'), { loader: 'ts', format: 'cjs' }).code, { module, exports: module.exports, require: id => id === './runtimeContext' ? require('./runtime-context-loader.cjs')() : deps[id] });
   f.activate = () => module.exports.activate({ extensionPath: '', subscriptions: f.subscriptions });
   f.disposable = listener;

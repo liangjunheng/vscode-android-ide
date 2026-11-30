@@ -4,7 +4,7 @@ Copyright (c) 2026 Mehdi Brahmi — MIT License (see LICENSE).
 This product bundles third-party material. The full list, with versions and licenses,
 is in THIRD_PARTY_NOTICES.md. Main items:
 
-- Icons and illustrations in media/icons derived from Android Studio (artwork.jar),
+- Icons and illustrations in media/icons and media/scrcpy derived from Android Studio (artwork.jar),
   Copyright (C) The Android Open Source Project, Apache License 2.0. Some SVGs were modified
   (colors replaced by currentColor).
 - media/icons/lc-*.svg derived from the IntelliJ Platform, Copyright JetBrains s.r.o.

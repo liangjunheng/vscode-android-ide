@@ -8,18 +8,18 @@ const { transformSync } = require('esbuild');
 /** 功能点：设备视图互斥切换；受影响对象：真实提供方与Explorer；复现路径：切换投屏、文件和进程视图；测试范围：保存、恢复及错误；执行入口：npm test；预期结果：状态准确且视频仅替换当前startScrcpy边界；判据：消息与启动次数断言全部通过。 */
 function fixture(mode = 'mirror') {
   const messages = [], saved = [], context = [], started = [], module = { exports: {} };
-  const deps = { vscode: { commands: { executeCommand: async () => {} } }, './sdk': { listDevices: async () => [{ serial: 'phone', state: 'device' }] }, './emulatorGrpc': {}, './scrcpy': {}, './skin': { skinForAvd: () => undefined } };
-  vm.runInNewContext(transformSync(fs.readFileSync(path.join(__dirname, '../src/runningDevices.ts'), 'utf8'), { loader: 'ts', format: 'cjs' }).code, { module, exports: module.exports, process, Buffer, AbortController, setTimeout, clearTimeout, clearInterval, require: id => Object.hasOwn(deps, id) ? deps[id] : require(id) });
+  const deps = { vscode: { commands: { executeCommand: async () => {} } }, './sdk': { listDevices: async () => [{ serial: 'phone', state: 'device' }] }, './scrcpy/emulatorGrpc': {}, './scrcpy/scrcpy': {}, './scrcpy/skin': { skinForAvd: () => undefined } };
+  vm.runInNewContext(transformSync(fs.readFileSync(path.join(__dirname, '../src/runningDevices.ts'), 'utf8'), { loader: 'ts', format: 'cjs' }).code, { module, exports: module.exports, process, Buffer, AbortController, setTimeout, clearTimeout, clearInterval, require: id => id === './scrcpy/mirrorController' ? require('./mirror-controller-loader.cjs')(deps) : Object.hasOwn(deps, id) ? deps[id] : require(id) });
   const preference = { mode, visible: mode === 'mirror', save: async visible => saved.push(visible), saveMode: async value => saved.push(value) };
   const explorer = { setContext: async (serial, visible, surface = 'files') => context.push([serial, visible, surface]), handle: async m => messages.push({ handled: m.action }) };
   const view = new module.exports.RunningDeviceView('', undefined, preference, undefined, explorer);
-  view.view = { visible: true, webview: { postMessage: m => messages.push(m) } }; view.serial = 'phone'; view.pickMode = () => 'scrcpy'; view.startScrcpy = () => { started.push(view.serial); view.loop = {}; };
+  view.view = { visible: true, webview: { postMessage: m => messages.push(m) } }; view.serial = 'phone'; view.mirrorController.pickMode = () => 'scrcpy'; view.mirrorController.startScrcpy = () => { started.push(view.serial); view.mirrorController.loop = {}; };
   return { view, messages, saved, context, started, preference };
 }
 
 // 显示互斥但60秒内保留连接，切回不start；明确stop后才重连，握手仍含完整模式，精确计时见view-idle。
 test('device view mode owns mutually exclusive surfaces and preserves selected device', async () => {
-  const f = fixture(); let stopped = 0; f.view.session = { connected: true, stop: () => stopped++ }; f.view.mirrorConnection = { serial: 'phone', controller: new AbortController() };
+  const f = fixture(); let stopped = 0; f.view.mirrorController.session = { connected: true, stop: () => stopped++ }; f.view.mirrorController.mirrorConnection = { serial: 'phone', controller: new AbortController() };
   await f.view.onMessage({ type: 'setDeviceViewMode', mode: 'explorer' });
   assert.equal(stopped, 0); assert.equal(f.view.mirrorVisible, false); assert.equal(f.view.serial, 'phone');
   assert.deepEqual(f.saved, ['explorer']); assert.deepEqual(f.context.at(-1), ['phone', true, 'files']);

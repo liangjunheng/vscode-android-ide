@@ -1,7 +1,7 @@
 import * as net from 'net';
-import { scrcpyServerPath } from './runtimeContext';
+import { scrcpyServerPath } from '../runtimeContext';
 import { ChildProcess, spawn } from 'child_process';
-import { adb, adbPath, freePort, sdkRoot, runBuffer } from './sdk';
+import { adb, adbPath, freePort, sdkRoot, runBuffer } from '../sdk';
 
 // Must match the bundled resources/scrcpy/scrcpy-server.jar
 export const SCRCPY_VERSION = '3.3.3';

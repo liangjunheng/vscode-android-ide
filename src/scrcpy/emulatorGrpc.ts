@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { sdkRoot } from './sdk';
+import { sdkRoot } from '../sdk';
 
 export interface EmulatorHandlers {
   onFrame(f: { w: number; h: number; rgba: Buffer }): void;

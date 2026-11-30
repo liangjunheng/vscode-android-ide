@@ -1,0 +1,42 @@
+#bar{display:flex;flex:none;justify-content:space-between;gap:4px;flex-wrap:nowrap;width:100%;height:43px;padding:6px 0;border-bottom:1px solid var(--vscode-panel-border,#444);box-sizing:border-box;align-items:center}
+#bar .tool-group{display:flex;flex:0 1 auto;min-width:0;gap:2px}
+#bar .sep{width:1px;height:22px;flex:none;background:var(--vscode-panel-border,#555)}
+#bar button{flex:0 1 30px;min-width:0}
+#bar button svg{max-width:100%;height:auto;max-height:20px}
+#bar button .codicon{max-width:100%;overflow:hidden}
+#ref{color:var(--vscode-errorForeground,var(--vscode-testing-iconFailed))}
+button{background:transparent;color:var(--vscode-icon-foreground);border:0;width:30px;height:30px;padding:0;cursor:pointer;border-radius:5px;display:inline-flex;align-items:center;justify-content:center;font-size:16px}
+button:hover{background:var(--vscode-toolbar-hoverBackground)}
+button svg{width:20px;height:20px}
+#rec.on{background:#db3b4b33}
+#bar #rec.on{min-width:3ch}
+#rec-icon:not([hidden]){display:flex;align-items:center;justify-content:center;min-width:0}
+#rec-timer{font-size:11px;color:var(--vscode-errorForeground,#db3b4b);font-variant-numeric:tabular-nums;white-space:nowrap}
+#status{display:flex;flex:none;align-items:center;justify-content:center;max-width:100%;min-height:18px}
+#wrap{flex:1;min-height:0;display:flex;align-items:flex-start;justify-content:center;width:100%;padding:0 8px 8px;box-sizing:border-box}
+#screen,#cv{max-width:100%;max-height:100%;object-fit:contain;object-position:top center;border-radius:8px;cursor:default;user-select:none;outline:none}
+#screen{display:none}
+#stage{display:flex;flex-direction:column;flex:none;min-width:0;gap:0}
+#navigation{--nav-icon-ratio:0.064;--nav-padding:4px;--nav-icon-size:0px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:100%;height:auto;flex:none}
+#navigation button{width:100%;height:auto;min-width:0;border-radius:0;padding:var(--nav-padding) 0}
+#navigation button svg{width:var(--nav-icon-size);height:var(--nav-icon-size);max-width:100%;flex:none}
+#frame{display:block;position:relative;flex:none;background:#000}
+#placeholder{position:absolute;inset:0;z-index:2;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:12px;background:#000;color:#fff;text-align:center;padding:12px;box-sizing:border-box;overflow:hidden}
+#placeholder[hidden]{display:none}
+#placeholder .codicon{font-size:28px;flex:none}
+#placeholder-text{max-width:100%;overflow-wrap:anywhere;font-size:13px}
+#frame[data-state="error"] #placeholder .codicon{display:none}
+#frame:not([data-state="live"]) #cv,#frame:not([data-state="live"]) #screen,#frame:not([data-state="live"]) #bk,#frame:not([data-state="live"]) #fg{visibility:hidden}
+#frame #cv,#frame #screen{width:100%;height:100%}
+#bk,#fg{display:none}
+#frame.skin{display:block;position:relative;flex:none}
+#frame.skin #bk,#frame.skin #fg{display:block;position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}
+#frame.skin #cv,#frame.skin #screen{position:absolute;max-width:none;max-height:none;border-radius:0;object-fit:fill}
+#menu{display:none;position:fixed;z-index:10;min-width:160px;padding:6px 0;background:var(--vscode-menu-background,var(--vscode-editorWidget-background));color:var(--vscode-menu-foreground,var(--vscode-foreground));border:1px solid var(--vscode-menu-border,var(--vscode-widget-border,#555));border-radius:6px;box-shadow:0 8px 24px #0005,0 2px 6px #0003;font-size:12px;overflow:hidden}
+#menu div{min-height:30px;padding:7px 14px;display:flex;align-items:center;cursor:pointer;transition:background-color .12s ease,color .12s ease}#menu div:hover,#menu div:focus-visible{background:var(--vscode-menu-selectionBackground,var(--vscode-list-hoverBackground));color:var(--vscode-menu-selectionForeground,var(--vscode-foreground));outline:0}
+#msg{font-size:11px;opacity:.7;padding:2px 8px}
+#empty{display:none;flex:1;flex-direction:column;align-items:center;justify-content:center;gap:24px;padding:16px 24px;text-align:center;opacity:.9;font-size:13px;line-height:1.6;color:var(--vscode-descriptionForeground)}
+#empty img{width:225px;height:150px}
+#empty a{color:var(--vscode-textLink-foreground);cursor:pointer;text-decoration:none}#empty a:hover{text-decoration:underline}
+body.empty #bar,body.empty #wrap{display:none}
+body.empty #empty{display:flex}

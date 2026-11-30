@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { listAvds, sdkRoot } from './sdk';
+import { listAvds, sdkRoot } from '../sdk';
 
 export interface Skin {
   dir: string;

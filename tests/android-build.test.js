@@ -637,7 +637,7 @@ test('android-build real task formats and refresh selections', async t => {
   await f.action('refresh');
   assert.equal(f.last().projects.length, 1);
   assert.equal(f.last().target, ':app:assembleDebug');
-  assert.deepEqual(Array.from(f.last().targets, x => x.label), ['assembleDebugApp', 'assembleReleaseApp', 'installDebugApp', 'installReleaseApp']);
+  assert.deepEqual(Array.from(f.last().targets, x => x.label), ['assembleDebugApp', 'installDebugApp', 'assembleReleaseApp', 'installReleaseApp']);
   await f.action('target', ':app:assembleRelease');
   const calls = f.calls.length;
   await f.action('refresh');
@@ -663,8 +663,8 @@ test('android-build independent task targets preserve sign2install path for inst
   f.tasks += '\n' + signed;
   f.variantTasks = [...taskMetadata(f.parse(f.tasks), f.variants), { path: signed, modulePath: ':app', variant: 'debug', action: 'install', debuggable: true }];
   await f.controller.initialize();
-  assert.deepEqual(Array.from(f.last().targets, item => item.id), [':app:assembleDebug', ':app:assembleRelease', ':app:installDebug', ':app:installRelease', signed]);
-  assert.deepEqual(Array.from(f.last().targets, item => item.label), ['assembleDebugApp', 'assembleReleaseApp', 'installDebugApp', 'installReleaseApp', 'sign2installDebugApp']);
+  assert.deepEqual(Array.from(f.last().targets, item => item.id), [':app:assembleDebug', ':app:installDebug', signed, ':app:assembleRelease', ':app:installRelease']);
+  assert.deepEqual(Array.from(f.last().targets, item => item.label), ['assembleDebugApp', 'installDebugApp', 'sign2installDebugApp', 'assembleReleaseApp', 'installReleaseApp']);
   assert.equal(f.last().targets.filter(item => item.variant === 'debug').length, 3);
   await f.action('target', ':app:installDebug'); await f.action('build');
   assert.equal(f.calls.at(-1).args[0], ':app:assembleDebug');
@@ -721,6 +721,43 @@ test('android-build task display labels concatenate the owner after the full tas
   await f.action('target', ':app:sign2installDebug');
   assert.equal(f.last().runModes[0].label, 'sign2installDebugApp');
   assert.equal(f.selection.targets[0].target, ':app:sign2installDebug');
+  await f.controller.dispose();
+});
+
+// 功能点：按 Debug、Installable、Build 和根模块到子模块排列 Variants 选项。
+// 受影响对象：buildTargets、buildState.targets、默认目标选择和面板原生 select 的选项顺序。
+// 复现路径：为根项目及子模块提供混序的调试、安装和构建任务，初始化、选择嵌套库任务，再刷新。
+// 测试范围：重叠能力取最高级、词义与能力无关、根任务优先、父子模块路径顺序与任务 ID 顺序相反、子模块不按深度分层、模块内任务同序、默认和显式选择不变。
+// 执行入口：node --test --test-name-pattern="target ordering" tests/android-build.test.js；npm test。
+// 预期结果：先按能力，再按根项目、子模块路径和任务 ID 排列，刷新不改变已选择的任务。
+// 判据：初始化及刷新快照的原始任务 ID 顺序和当前选择逐项匹配。
+test('android-build target ordering groups capabilities and root modules before submodules', async t => {
+  const f = fixture(t);
+  f.variants = [
+    variant(':zeta', 'release', false, false, 'library'),
+    variant(':alpha', 'release', false, false, 'library'),
+    variant(':alpha:aaa', 'release', false, false, 'library'),
+    variant(':app', 'release', false), variant(':app', 'debug', true),
+    variant(':', 'buildOnly', false, false), variant(':', 'release', false), variant(':', 'inspect', true),
+  ];
+  f.tasks = [
+    ':zeta:assembleRelease', ':app:installRelease', ':assembleRelease', ':app:assembleDebug',
+    ':installInspect', ':app:assembleRelease', ':app:installDebug', ':assembleInspect',
+    ':installRelease', ':assembleBuildOnly', ':alpha:aaa:assembleRelease', ':alpha:assembleRelease',
+  ].join('\n');
+  f.variantTasks = taskMetadata(f.parse(f.tasks), f.variants);
+  const expected = [
+    ':assembleInspect', ':installInspect', ':app:assembleDebug', ':app:installDebug',
+    ':assembleRelease', ':installRelease', ':app:assembleRelease', ':app:installRelease',
+    ':assembleBuildOnly', ':alpha:assembleRelease', ':alpha:aaa:assembleRelease', ':zeta:assembleRelease',
+  ];
+  await f.controller.initialize();
+  assert.deepEqual(Array.from(f.last().targets, target => target.id), expected);
+  assert.equal(f.last().target, ':app:assembleDebug');
+  await f.action('target', ':alpha:aaa:assembleRelease');
+  await f.action('refresh');
+  assert.deepEqual(Array.from(f.last().targets, target => target.id), expected);
+  assert.equal(f.last().target, ':alpha:aaa:assembleRelease');
   await f.controller.dispose();
 });
 
@@ -1715,7 +1752,7 @@ test('android-build installation capability is independent from debuggable and v
     variant(':app', 'inspect', true, false), variant(':app', 'signed', false, true)];
   f.tasks = [':app:assembleDebug', ':app:installDebug', ':app:assembleRelease', ':app:assembleInspect', ':app:assembleSigned', ':app:installSigned'].join('\n');
   await f.action('refresh');
-  assert.deepEqual(Array.from(f.last().targets, item => item.variant), ['debug', 'inspect', 'release', 'signed', 'debug', 'signed']);
+  assert.deepEqual(Array.from(f.last().targets, item => item.variant), ['debug', 'inspect', 'debug', 'signed', 'signed', 'release']);
   for (const name of ['Release', 'Inspect']) {
     await f.action('target', ':app:assemble' + name);
     assert.equal(f.last().targetInstallable, false);

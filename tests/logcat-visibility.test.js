@@ -230,9 +230,9 @@ test('Logcat visibility initializes hidden and resumes only while host is visibl
   f.requests[0].resolve([{ serial: 'phone', state: 'device' }, { serial: 'offline', state: 'offline' }]);
   await settled();
   assert.equal(f.streams.length, 1); assert.equal(f.streams[0].args[1], 'phone');
-  const catalog = messages.findLast(m => m.type === 'devices').list;
-  assert.equal(catalog.length, 2);
-  assert.equal(catalog[1].state, 'offline');
+  const selection = messages.findLast(m => m.type === 'devices');
+  assert.equal(selection.serial, 'phone');
+  assert.equal(Object.hasOwn(selection, 'list'), false);
   assert.equal([...f.intervals.values()].filter(t => t.ms === 3000).length, 1);
   assert.equal([...f.intervals.values()].filter(t => t.ms === 60).length, 1);
   view.visible = false; view.visibilityChanged();
@@ -251,7 +251,7 @@ test('Logcat ready reads host visibility after asynchronous project discovery', 
   view.dispose();
 });
 
-// 查询已启动后隐藏，完成结果可缓存但不得变更选择、投递设备 DOM 或启动流；再次显示重新发现并正常恢复。
+// 查询已启动后隐藏，完成结果不得变更选择、投递设备状态或启动流；再次显示重新发现并正常恢复。
 test('Logcat listDevices completion while hidden cannot refresh devices or restart collection', async () => {
   const f = fixture(), { view, messages } = f.resolve();
   await view.receive({ type: 'ready' });
@@ -259,7 +259,7 @@ test('Logcat listDevices completion while hidden cannot refresh devices or resta
   const staleTick = [...f.intervals.values()].find(t => t.ms === 3000).fn;
   view.visible = false; view.visibilityChanged(); const count = messages.length;
   f.requests[0].resolve([{ serial: 'phone', state: 'device' }]); await settled();
-  assert.equal(f.provider.devices[0].serial, 'phone');
+  assert.equal(f.provider.serial, '');
   assert.equal(messages.length, count); assert.equal(f.selections.length, 0);
   assert.equal(f.streams.length, 0); assert.equal(f.intervals.size, 0);
   await staleTick(); assert.equal(f.requests.length, 1);
@@ -300,13 +300,13 @@ test('Logcat disposed ready and callbacks cannot control a replacement view', as
   f.requests[0].resolve([]); await settled(); assert.equal(f.intervals.size, 0);
 });
 
-// 旧目录查询在销毁后返回，不能污染替换宿主的缓存、选择或流；新宿主自己的查询正常生效。
+// 旧目录查询在销毁后返回，不能污染替换宿主的选择或流；新宿主自己的查询正常生效。
 test('Logcat disposed device discovery cannot update replacement view ownership', async () => {
   const f = fixture(), old = f.resolve(); await old.view.receive({ type: 'ready' }); old.view.dispose();
   const current = f.resolve(); await current.view.receive({ type: 'ready' });
   const count = current.messages.length;
   f.requests[0].resolve([{ serial: 'old', state: 'device' }]); await settled();
-  assert.equal(current.messages.length, count); assert.equal(f.provider.devices.length, 0);
+  assert.equal(current.messages.length, count); assert.equal(f.provider.serial, '');
   assert.equal(f.selections.length, 0); assert.equal(f.streams.length, 0);
   f.requests[1].resolve([{ serial: 'current', state: 'device' }]); await settled();
   assert.equal(f.streams.length, 1); assert.equal(f.streams[0].args[1], 'current');

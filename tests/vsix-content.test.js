@@ -114,6 +114,9 @@ test('repository runtime manifest matches every shipped platform-tools file', ()
 test('repository VSIX contains runtime assets and excludes source tools', async t => {
   const root = path.resolve(__dirname, '..');
   const files = new Set(await vsce.listFiles({ cwd: root, packageManager: vsce.PackageManager.None }));
+  for (const name of ['profiler.svg', 'main.css', 'main.js', 'system-trace-large_dark.svg', 'live-view-large_dark.svg', 'java-kotlin-method-trace-large_dark.svg', 'callstack-sample-large_dark.svg']) {
+    assert.ok(files.has('media/profiler/' + name), 'VSIX 文件清单缺少 Profiler 资源：' + name);
+  }
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'resources/platform-tools/runtime-manifest.json'), 'utf8'));
   for (const [host, info] of Object.entries(manifest.hosts)) {
     for (const entry of info.dependencies.platformTools.files) assert.ok(files.has('resources/platform-tools/' + host + '/' + entry.path), 'runtime omitted: ' + host + '/' + entry.path);
@@ -158,7 +161,7 @@ test('repository VSIX contains runtime assets and excludes source tools', async 
   const developmentState = await activateBundle(development, root);
   const productionState = await activateBundle(fs.readFileSync(path.join(unpacked, 'dist/extension.js'), 'utf8'), unpacked);
   assert.deepEqual(productionState, developmentState);
-  assert.deepEqual(productionState.views, ['android-ide.logcat', 'android-ide.runningDevice']);
+  assert.deepEqual(productionState.views, ['android-ide.logcat', 'android-ide.profiler', 'android-ide.runningDevice']);
   for (const command of require('../package.json').contributes.commands) assert.ok(productionState.commands.includes(command.command), 'Packaged command missing: ' + command.command);
 });
 
@@ -208,7 +211,7 @@ async function activateBundle(source, extensionPath) {
     return require(id);
   }, path.join(extensionPath, 'dist'), path.join(extensionPath, 'dist/extension.js'));
   const context = { extensionPath, subscriptions: [] };
-  module.exports.activate(context);
+  await module.exports.activate(context);
   // 只验证生产注册边界；JVM descriptor的真实JAR和JDK依赖不在无构建fixture中伪造执行。
   assert.deepEqual(state.debuggers.sort(), ['android-jvm']);
   assert.deepEqual(state.providers.sort(), ['android-debug', 'android-debug', 'android-jvm']);
@@ -224,8 +227,8 @@ async function activateBundle(source, extensionPath) {
   return state;
 }
 
-// 用户移除可选性能分析功能后，manifest/直接依赖与源/资源目录必须同步缺失；npm test发现执行，保留其余真实VSIX断言。
-test('removed profiling feature has no command dependencies or runtime directories', () => {
+// 功能：占位界面不恢复旧采集命令、依赖和目录；验证：npm test 的 vsix-content。
+test('Profiler placeholder does not restore the old capture runtime', () => {
   const root = path.resolve(__dirname, '..'), manifest = require('../package.json');
   assert.equal(manifest.contributes.commands.some(command => command.command === 'android-ide.openProfiler'), false);
   for (const name of ['csv-parse', 'protobufjs']) assert.equal(Object.hasOwn(manifest.dependencies, name), false);

@@ -1,6 +1,6 @@
 /**
  * 功能点：真实投屏 Webview 的工具栏、导航、输入、传输和状态交互回归。
- * 受影响对象：src/runningDevices.ts 的视频背压、录屏进程、重启生命周期、HTML 与脚本，以及电源和重启图标。
+ * 受影响对象：src/scrcpy/mirrorController.ts 的视频背压、录屏进程、重启生命周期，src/runningDevices.ts 的宿主接线，media/scrcpy/main.js、main.css 及投屏图标。
  * 复现路径：Node>=22，转译真实投屏类并替换 VS Code、子进程和设备依赖，模拟 ACK 堵塞、录屏启动错误及设备切换。
  * 测试范围：视频端到端有序背压、所有 H.264 包保留与绘制确认、录屏错误清理及工具栏、布局、状态和交互回归；电源保留开口环，重启采用荣耀电源菜单的八向圆头短线，留空中心，与电源保持同线宽，保留原视口、主题配色和消息接线；分隔符位于重启与音量、音量与旋转、旋转与截图之间，录屏与更多之间不设分隔符。
  * 执行入口：node --test tests/mirror-interaction.test.js。
@@ -15,8 +15,10 @@ const vm = require('node:vm');
 const { transformSync } = require('esbuild');
 const { EventEmitter } = require('node:events');
 const source = fs.readFileSync(path.join(__dirname, '../src/runningDevices.ts'), 'utf8');
-const restartDeviceIcon = fs.readFileSync(path.join(__dirname, '../media/icons/restart-device.svg'), 'utf8');
-const powerDeviceIcon = fs.readFileSync(path.join(__dirname, '../media/icons/power.svg'), 'utf8');
+const script = fs.readFileSync(path.join(__dirname, '../media/scrcpy/main.js'), 'utf8');
+const mirrorCss = fs.readFileSync(path.join(__dirname, '../media/scrcpy/main.css'), 'utf8');
+const restartDeviceIcon = fs.readFileSync(path.join(__dirname, '../media/scrcpy/restart-device.svg'), 'utf8');
+const powerDeviceIcon = fs.readFileSync(path.join(__dirname, '../media/scrcpy/power.svg'), 'utf8');
 
 // 功能：转译真实投屏类并创建 Webview 入口，保留生产图标加载，仅替换 VS Code 和设备依赖。
 // 输入：生产源码、仓库中的 SVG 资源及模拟设备依赖，需要 Node>=22。
@@ -37,20 +39,50 @@ function fixture(options = {}) {
     key(...args) { this.events.push(['key', ...args]); }
     text(...args) { this.events.push(['text', ...args]); }
   }
-  const dependencies = { vscode, './sdk': sdk, child_process: { spawn: () => { const proc = new EventEmitter(); processes.push(proc); return proc; } }, './emulatorGrpc': { grpcSupported: () => false, grpcPortFor: () => undefined }, './scrcpy': { ScrcpySession: Scrcpy, bundledJar: () => 'jar' }, './skin': { skinForAvd: () => undefined } };
+  const dependencies = { vscode, './sdk': sdk, child_process: { spawn: () => { const proc = new EventEmitter(); processes.push(proc); return proc; } }, './scrcpy/emulatorGrpc': { grpcSupported: () => false, grpcPortFor: () => undefined }, './scrcpy/scrcpy': { ScrcpySession: Scrcpy, bundledJar: () => 'jar' }, './scrcpy/skin': { skinForAvd: () => undefined } };
   vm.runInNewContext(transformSync(source, { loader: 'ts', format: 'cjs' }).code, {
     module, exports: module.exports, Buffer, process, console, AbortController,
-    require: id => Object.hasOwn(dependencies, id) ? dependencies[id] : require(id),
+    require: id => id === './scrcpy/mirrorController' ? require('./mirror-controller-loader.cjs')(dependencies) : Object.hasOwn(dependencies, id) ? dependencies[id] : require(id),
   });
   const mirror = new module.exports.RunningDeviceView(path.join(__dirname, '..'));
   const webview = { cspSource: 'test:', asWebviewUri: p => p, postMessage: m => options.postMessage ? options.postMessage(m, messages) : (messages.push(m), Promise.resolve(true)), onDidReceiveMessage: fn => { receive = fn; receives.push(fn); } };
   mirror.resolveWebviewView({ visible: true, webview, onDidChangeVisibility() {}, onDidDispose() {} });
-  return { mirror, calls, messages, errors, processes, sdk, receives, html: webview.html, receive: m => receive(m), fail: e => { failure = e; }, packet: (kind, data) => packetHandler.onPacket(kind, Buffer.from(data)) };
+  return { mirror, calls, messages, errors, processes, sdk, receives, webview, html: webview.html, receive: m => receive(m), fail: e => { failure = e; }, packet: (kind, data) => packetHandler.onPacket(kind, Buffer.from(data)) };
 }
+
+/// 功能点：投屏 Webview 外部资源接线。
+/// 受影响对象：RunningDeviceView 的 CSP、资源根、CSS 顺序、图标注入及投屏与构建栏的脚本顺序。
+/// 复现路径：Node>=22，生成实际 Webview HTML，解析其中的本地资源链接及内联图标。
+/// 测试范围：正常资源可读、授权根覆盖、旧目录资源不再引用及共享构建脚本初始化顺序。
+/// 执行入口：node --test tests/mirror-interaction.test.js。
+/// 预期结果：投屏脚本、样式和空态图像都从新目录加载，且宿主在启动脚本前注入设备图标。
+/// 判据：实际资源路径、授权根、CSP 和 HTML 中的加载次序均符合断言。
+test('mirror webview loads its relocated assets and keeps build initialization order', () => {
+  const { html, webview } = fixture();
+  const root = path.join(__dirname, '..');
+  const assets = ['main.css', 'main.js', 'devices-lineup-dark.png', 'devices-lineup-light.png'];
+  const references = [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map(match => match[1]);
+  for (const name of assets) {
+    const asset = path.join(root, 'media/scrcpy', name);
+    assert.equal(references.filter(uri => path.normalize(uri) === asset).length, 1, name);
+    assert.ok(webview.options.localResourceRoots.some(dir => {
+      const relative = path.relative(dir, asset);
+      return relative && !path.isAbsolute(relative) && !relative.startsWith('..');
+    }), name);
+    const former = path.join(root, 'media/icons', name);
+    assert.ok(!references.some(uri => path.normalize(uri) === former), name);
+    assert.equal(fs.existsSync(former), false, name);
+    assert.ok(fs.statSync(asset).size > 0, name);
+  }
+  assert.match(html, /style-src 'unsafe-inline' test:;[^\n]*script-src 'unsafe-inline' test:/);
+  const positions = ['scrcpy/main.css', 'build-panel.css', 'const deviceIcons=', 'scrcpy/main.js', 'build-panel.js', 'initBuildPanel(send);']
+    .map(fragment => html.replaceAll('\\', '/').indexOf(fragment));
+  assert.ok(positions.every((position, i) => position >= 0 && (i === 0 || position > positions[i - 1])), positions.join(', '));
+});
 
 // 读取生产 CSS 的导航参数，供真实 layout 的 getComputedStyle 使用；避免测试仍模拟旧固定栏高。
 function navigationStyle() {
-  const values = Object.fromEntries(source.match(/#navigation\{([^}]+)\}/)[1].split(';').filter(Boolean).map(d => { const i = d.indexOf(':'); return [d.slice(0, i), d.slice(i + 1)]; }));
+  const values = Object.fromEntries(mirrorCss.match(/#navigation\{([^}]+)\}/)[1].split(';').filter(Boolean).map(d => { const i = d.indexOf(':'); return [d.slice(0, i), d.slice(i + 1)]; }));
   return { getPropertyValue: name => values[name] };
 }
 
@@ -82,8 +114,8 @@ test('mirror wake routes idempotent wake independently of transport and reports 
   assert.equal(f.calls.length, 0);
   f.mirror.serial = 'selected-phone';
   for (const mode of ['emulator', 'scrcpy', 'screencap']) {
-    f.mirror.emu = mode === 'emulator' ? {} : undefined;
-    f.mirror.session = mode === 'scrcpy' ? {} : undefined;
+    f.mirror.mirrorController.emu = mode === 'emulator' ? {} : undefined;
+    f.mirror.mirrorController.session = mode === 'scrcpy' ? {} : undefined;
     await f.receive({ type: 'wake' });
     await f.receive({ type: 'wake' });
   }
@@ -99,7 +131,7 @@ test('mirror wake routes idempotent wake independently of transport and reports 
 test('embedded scrcpy input events dispatch to the active session', async () => {
   const f = fixture(), events = [];
   f.mirror.serial = 'phone';
-  f.mirror.session = {
+  f.mirror.mirrorController.session = {
     touch: (...args) => events.push(['touch', ...args]),
     scroll: (...args) => events.push(['scroll', ...args]),
     key: (...args) => events.push(['key', ...args]),
@@ -122,7 +154,7 @@ test('stale webview events are ignored after the view is replaced', async () => 
   const f = fixture(), first = f.receives[0];
   const events = [];
   f.mirror.serial = 'phone';
-  f.mirror.session = { touch: (...args) => events.push(args) };
+  f.mirror.mirrorController.session = { touch: (...args) => events.push(args) };
   const webview = { cspSource: 'test:', asWebviewUri: p => p, postMessage() {}, onDidReceiveMessage: fn => f.receives.push(fn) };
   f.mirror.resolveWebviewView({ visible: true, webview, onDidChangeVisibility() {}, onDidDispose() {} });
   await first({ type: 'touch', action: 0, x: 0.5, y: 0.5, w: 100, h: 200 });
@@ -130,7 +162,7 @@ test('stale webview events are ignored after the view is replaced', async () => 
 });
 
 /// 功能点：嵌入式 Scrcpy 视频包的有序端到端背压。
-/// 受影响对象：RunningDeviceView 的视频消息确认、ScrcpySession 的视频包顺序和 Webview 解码确认。
+/// 受影响对象：MirrorController 的视频消息确认、ScrcpySession 的视频包顺序和 Webview 解码确认。
 /// 复现路径：Node>=22，创建嵌入式 scrcpy 投屏，依次注入 config、key、delta 包，在每个 Webview ACK 前检查宿主处理任务。
 /// 测试范围：ACK 前任务保持未完成、ACK 后继续，以及 config/key/delta 消息不被宿主替换。
 /// 执行入口：node --test tests/mirror-interaction.test.js。
@@ -139,7 +171,7 @@ test('stale webview events are ignored after the view is replaced', async () => 
 test('scrcpy video flow preserves packet order with end-to-end backpressure', async () => {
   const f = fixture();
   f.mirror.serial = 'phone';
-  f.mirror.pickMode = () => 'scrcpy';
+  f.mirror.mirrorController.pickMode = () => 'scrcpy';
   await f.mirror.restart();
   await new Promise(resolve => setImmediate(resolve));
   f.messages.length = 0;
@@ -167,19 +199,18 @@ test('recording spawn error clears its state and cannot clear a later recording'
   const f = fixture();
   await f.mirror.toggleRecording('phone');
   f.processes[0].emit('error', new Error('spawn failed'));
-  assert.equal(f.mirror.rec, undefined);
+  assert.equal(f.mirror.mirrorController.rec, undefined);
   assert.equal(f.messages.at(-1).on, false);
   assert.match(f.errors[0], /spawn failed/);
   await f.mirror.toggleRecording('phone');
   f.processes[0].emit('exit');
-  assert.equal(f.mirror.rec.proc, f.processes[1]);
+  assert.equal(f.mirror.mirrorController.rec.proc, f.processes[1]);
   assert.equal(f.messages.at(-1).on, true);
 });
 
 // 执行生成页面的真实 bind/rel 函数；canvas 和 img 分别覆盖主键点击、拖动、右键和释放消息。
 test('mirror wake preserves click and drag input in every rendering mode', () => {
-  const html = fixture().html;
-  const input = html.slice(html.indexOf('const rel='), html.indexOf('bind(img);bind(cv);'));
+  const input = script.slice(script.indexOf('const rel='), script.indexOf('bind(img);bind(cv);'));
   for (const mode of ['emulator', 'scrcpy', 'screencap']) {
     for (const tag of ['canvas', 'img']) {
       const sent = [];
@@ -212,7 +243,7 @@ test('mirror wake preserves click and drag input in every rendering mode', () =>
 // 从真实页面断言响应式图标与上下 4px 留白、上方图标不变，并验证画面与导航共用边界。
 test('mirror layout keeps controls immediately above a top-centered screen', () => {
   const html = fixture().html;
-  const css = html.slice(html.indexOf('<style>') + 7, html.indexOf('</style>'));
+  const css = html.slice(html.indexOf('<style>') + 7, html.indexOf('</style>')) + mirrorCss;
   // 当前样式为平面规则，按声明读取最终属性，避免只匹配到被后续声明覆盖的值。
   const rule = selector => Object.fromEntries(css.split('}').filter(s => s.slice(0, s.indexOf('{')).trim() === selector).flatMap(s => s.slice(s.indexOf('{') + 1).split(';').filter(Boolean).map(d => { const i = d.indexOf(':'); return [d.slice(0, i), d.slice(i + 1)]; })));
   assert.equal(rule('body').gap, '0');
@@ -249,7 +280,7 @@ test('mirror layout keeps controls immediately above a top-centered screen', () 
   assert.equal(rule('#navigation button').width, '100%');
   assert.ok(html.indexOf('id="wrap"') < html.indexOf('id="bar"'));
   assert.ok(html.indexOf('id="bar"') < html.indexOf('id="frame"'));
-  const layout = html.slice(html.indexOf('function layout(){'), html.indexOf('let vpT;'));
+  const layout = script.slice(script.indexOf('function layout(){'), script.indexOf('let vpT;'));
   for (const [width, height] of [[320, 600], [1200, 900], [600, 240]]) {
     const style = { removeProperty() {}, setProperty() {} };
     const context = { wrapEl: { getBoundingClientRect: () => ({ width, height }) }, skin: null, frameOn: true, skinOn: false, fw: 100, fh: 200, stage: { style: {} }, barEl: { offsetHeight: 43 }, navigation: navigationElement(), getComputedStyle: navigationStyle, frame: { dataset: { state: 'live' }, style: {}, classList: { toggle() {} } }, cv: { width: 100, height: 200, style }, img: { style }, fg: {}, mode: 'emulator', devicePixelRatio: 1, place() {} };
@@ -282,26 +313,25 @@ test('mirror navigation sits below the frame and retains key commands', async ()
   }
   assert.match(html, /id="fg"[^>]*><\/div><div id="navigation"/);
   const sent = [];
-  const binding = html.split('\n').find(line => line.startsWith("document.querySelectorAll('[data-k]')"));
+  const binding = script.split('\n').find(line => line.startsWith("document.querySelectorAll('[data-k]')"));
   vm.runInNewContext(binding, { document: { querySelectorAll: () => buttons }, send: m => sent.push(m) });
   buttons.forEach(b => b.onclick());
   assert.deepEqual(sent.map(m => [m.type, m.code]), [['key', '4'], ['key', '3'], ['key', '187']]);
   f.mirror.serial = 'phone';
   for (const message of sent) await f.receive(message);
   assert.deepEqual(f.calls, ['4', '3', '187'].map(code => ['phone', 'shell', 'input', 'keyevent', code]));
-  f.mirror.emu = {};
+  f.mirror.mirrorController.emu = {};
   for (const message of sent) await f.receive(message);
   assert.equal(f.calls.length, 6);
-  f.mirror.emu = undefined;
+  f.mirror.mirrorController.emu = undefined;
   const keys = [];
-  f.mirror.session = { key: code => keys.push(code) };
+  f.mirror.mirrorController.session = { key: code => keys.push(code) };
   for (const message of sent) await f.receive(message);
   assert.deepEqual(keys, [4, 3, 187]);
 });
 
 // 执行三个真实帧入口，验证画面尺寸改变及方向切换都会同步布局，而非等窗口缩放后才更新导航。
 test('mirror navigation frame updates follow emulator, video and screenshot dimensions', () => {
-  const html = fixture().html;
   let layouts = 0, viewports = 0, output, listener;
   const context = {
     fw: 0, fh: 0, cv: { width: 0, height: 0 }, img: {}, msg: {}, decoder: undefined, videoAckPending: true, setPresentation() {},
@@ -309,7 +339,7 @@ test('mirror navigation frame updates follow emulator, video and screenshot dime
     ImageData: class {}, VideoDecoder: class { constructor(options) { output = options.output; } },
     addEventListener: (event, fn) => { listener = fn; },
   };
-  vm.runInNewContext(html.slice(html.indexOf('function onRgba(m){'), html.indexOf("addEventListener('message',")) + ';this.rgba=onRgba;', context);
+  vm.runInNewContext(script.slice(script.indexOf('function onRgba(m){'), script.indexOf("addEventListener('message',")) + ';this.rgba=onRgba;', context);
   context.rgba({ w: 2, h: 4, data: new Uint8Array(32) });
   assert.equal(layouts, 1);
   context.rgba({ w: 4, h: 2, data: new Uint8Array(32) });
@@ -317,11 +347,11 @@ test('mirror navigation frame updates follow emulator, video and screenshot dime
   assert.equal(viewports, 1);
   context.rgba({ w: 4, h: 2, data: new Uint8Array(32) });
   assert.equal(layouts, 2);
-  vm.runInNewContext('let videoAckPending=true;' + html.slice(html.indexOf('function newDecoder(){'), html.indexOf('function onConfig(d){')) + ';newDecoder();', context);
+  vm.runInNewContext('let videoAckPending=true;' + script.slice(script.indexOf('function newDecoder(){'), script.indexOf('function onConfig(d){')) + ';newDecoder();', context);
   output({ displayWidth: 8, displayHeight: 4, close() {} });
   assert.equal(context.fw, 8);
   assert.equal(layouts, 3);
-  vm.runInNewContext(html.slice(html.indexOf("addEventListener('message',"), html.indexOf("send({type:'ready'});")), context);
+  vm.runInNewContext(script.slice(script.indexOf("addEventListener('message',"), script.indexOf("send({type:'ready'});")), context);
   listener({ data: { type: 'frame', w: 3, h: 6, data: 'png' } });
   assert.equal(context.fw, 3);
   assert.equal(context.fh, 6);
@@ -332,8 +362,7 @@ test('mirror navigation frame updates follow emulator, video and screenshot dime
 
 // 真实布局在每种模式和横竖屏下保留导航高度，极小容器不产生负尺寸，皮肤关闭后恢复帧比例。
 test('mirror navigation shares exact screen width across rotations and small viewports', () => {
-  const html = fixture().html;
-  const layout = html.slice(html.indexOf('function layout(){'), html.indexOf('let vpT;'));
+  const layout = script.slice(script.indexOf('function layout(){'), script.indexOf('let vpT;'));
   for (const mode of ['emulator', 'scrcpy', 'screencap']) {
     for (const [width, height, fw, fh, skin] of [[320, 600, 1080, 2400, null], [600, 240, 2400, 1080, null], [100, 120, 1080, 2400, { lw: 200, lh: 400, dx: 10, dy: 20, dw: 180, dh: 360, radius: 8 }], [8, 20, 2400, 1080, null]]) {
       const style = { removeProperty() {}, setProperty() {} };
@@ -368,11 +397,11 @@ function loadingFixture() {
     addEventListener: (event, fn) => { listener = fn; },
   };
   vm.createContext(context);
-  vm.runInContext(html.slice(html.indexOf('function layout(){'), html.indexOf('let vpT;')), context);
-  vm.runInContext(html.slice(html.indexOf('function setMode(m){'), html.indexOf("addEventListener('message',")), context);
-  vm.runInContext(html.slice(html.indexOf('function newDecoder(){'), html.indexOf('function onConfig(d){')), context);
-  vm.runInContext(html.slice(html.indexOf('function onConfig(d){'), html.indexOf('// ---- input')), context);
-  vm.runInContext(html.slice(html.indexOf("addEventListener('message',"), html.indexOf("send({type:'ready'});")), context);
+  vm.runInContext(script.slice(script.indexOf('function layout(){'), script.indexOf('let vpT;')), context);
+  vm.runInContext(script.slice(script.indexOf('function setMode(m){'), script.indexOf("addEventListener('message',")), context);
+  vm.runInContext(script.slice(script.indexOf('function newDecoder(){'), script.indexOf('function onConfig(d){')), context);
+  vm.runInContext(script.slice(script.indexOf('function onConfig(d){'), script.indexOf('// ---- 设备输入')), context);
+  vm.runInContext(script.slice(script.indexOf("addEventListener('message',"), script.indexOf("send({type:'ready'});")), context);
   return { html, context, nodes, output: f => output(f), message: m => listener({ data: m }), decoder: () => decoderInstance, decoderState };
 }
 
@@ -382,9 +411,9 @@ test('mirror loading placeholder is black, centered and fits 1080x1920', () => {
   assert.match(f.html, /id="frame" data-state="loading"/);
   assert.match(f.html, /codicon-loading codicon-modifier-spin/);
   assert.match(f.html, /id="placeholder-text">正在加载\.\.\./);
-  assert.match(f.html, /#placeholder\{[^}]*background:#000/);
-  assert.match(f.html, /#placeholder\{[^}]*align-items:center;justify-content:center/);
-  assert.match(f.html, /#placeholder\[hidden\]\{display:none\}/);
+  assert.match(mirrorCss, /#placeholder\{[^}]*background:#000/);
+  assert.match(mirrorCss, /#placeholder\{[^}]*align-items:center;justify-content:center/);
+  assert.match(mirrorCss, /#placeholder\[hidden\]\{display:none\}/);
   for (const mode of ['emulator', 'scrcpy', 'screencap']) {
     c.fw = 1080; c.fh = 2400;
     c.setMode(mode);
@@ -431,7 +460,7 @@ test('mirror loading ends on actual first frames and handles errors and reconnec
   f.message({ type: 'error', text: 'connection failed' });
   assert.equal(c.frame.dataset.state, 'error');
   assert.equal(f.nodes['placeholder-text'].textContent, 'connection failed');
-  assert.match(f.html, /#frame\[data-state="error"\] #placeholder \.codicon\{display:none\}/);
+  assert.match(mirrorCss, /#frame\[data-state="error"\] #placeholder \.codicon\{display:none\}/);
   c.setMode('emulator');
   assert.equal(c.frame.dataset.state, 'loading');
   assert.equal(f.nodes['placeholder-text'].textContent, '正在加载...');
@@ -450,7 +479,7 @@ test('mirror loading ends on actual first frames and handles errors and reconnec
 test('video ACK paths settle synchronous and asynchronous failures', async () => {
   const f = fixture({ postMessage: (message, messages) => { messages.push(message); return message.type === 'video' ? Promise.reject(new Error('webview closed')) : Promise.resolve(true); } });
   f.mirror.serial = 'phone';
-  f.mirror.pickMode = () => 'scrcpy';
+  f.mirror.mirrorController.pickMode = () => 'scrcpy';
   await f.mirror.restart();
   await new Promise(resolve => setImmediate(resolve));
   await assert.rejects(f.packet('config', [1]), /webview closed/);
@@ -512,7 +541,7 @@ test('mirror navigation icons shrink by one fifth and vertical padding by one th
 });
 
 
-// 核对真实 HTML 中的工具组、分隔符位置、图标及各按钮接线；录屏计时仍在工具栏外。
+// 核对真实 HTML 中的工具组、分隔符、按钮接线及录屏计时节点归属。
 test('mirror toolbar shares frame width with edge buttons and keeps all tool commands', () => {
   const html = fixture().html;
   assert.match(html, /<div id="wrap"><div id="stage"><div id="bar">/);
@@ -543,19 +572,20 @@ test('mirror toolbar shares frame width with edge buttons and keeps all tool com
   assert.match(restartDeviceIcon, /<path d="M8 2\.5v2\.2m0 6\.6v2\.2M2\.5 8h2\.2m6\.6 0h2\.2M4\.11 4\.11l1\.56 1\.56m4\.66 4\.66 1\.56 1\.56m0-7\.78-1\.56 1\.56m-4\.66 4\.66-1\.56 1\.56"\/>/);
   assert.doesNotMatch(restartDeviceIcon, /<circle\b|<g\b|fill-rule=/);
   assert.doesNotMatch(powerDeviceIcon, /<circle\b|<g\b/);
-  assert.match(html, /#ref\{color:var\(--vscode-errorForeground,var\(--vscode-testing-iconFailed\)\)\}/);
+  assert.match(mirrorCss, /#ref\{color:var\(--vscode-errorForeground,var\(--vscode-testing-iconFailed\)\)\}/);
   assert.equal(bar.includes('codicon-debug-restart'), false);
-  assert.ok(!bar.includes('id="timer"'));
-  assert.match(html, /id="status"><div id="msg">No device<\/div><span id="timer"><\/span>/);
+  assert.match(bar, /<button id="rec"[^>]*><span id="rec-icon">[\s\S]*?<\/span><span id="rec-timer" hidden>0:00<\/span><\/button>/);
+  assert.match(html, /id="status"><div id="msg">No device<\/div><\/div>/);
+  assert.equal((html.match(/id="rec-timer"/g) || []).length, 1);
   const sent = [], keys = ['26', '24', '25'].map(k => ({ dataset: { k } }));
   const c = { document: { querySelectorAll: () => keys }, send: m => sent.push(JSON.parse(JSON.stringify(m))), rec: {}, rotl: {}, rotr: {}, shot: {}, ref: {}, menu: { style: {} }, more: { getBoundingClientRect: () => ({ right: 300, bottom: 43 }) } };
   vm.createContext(c);
-  vm.runInContext(html.split(String.fromCharCode(10)).find(line => line.startsWith("document.querySelectorAll('[data-k]')")), c);
+  vm.runInContext(script.split(String.fromCharCode(10)).find(line => line.startsWith("document.querySelectorAll('[data-k]')")), c);
   keys.forEach(k => k.onclick());
-  vm.runInContext(html.split(String.fromCharCode(10)).find(line => line.startsWith('rec.onclick=')), c);
+  vm.runInContext(script.split(String.fromCharCode(10)).find(line => line.startsWith('rec.onclick=')), c);
   c.rec.onclick();c.rotl.onclick();c.rotr.onclick();c.shot.onclick();c.ref.onclick();
   assert.deepEqual(sent, [{ type: 'key', code: '26' }, { type: 'key', code: '24' }, { type: 'key', code: '25' }, { type: 'record' }, { type: 'rotate', dir: -1 }, { type: 'rotate', dir: 1 }, { type: 'screenshot' }, { type: 'reboot' }]);
-  vm.runInContext(html.split(String.fromCharCode(10)).find(line => line.startsWith('more.onclick=')), c);
+  vm.runInContext(script.split(String.fromCharCode(10)).find(line => line.startsWith('more.onclick=')), c);
   let stopped = false;
   c.more.onclick({ stopPropagation() { stopped = true; } });
   assert.equal(stopped, true);
@@ -564,23 +594,37 @@ test('mirror toolbar shares frame width with edge buttons and keeps all tool com
   assert.equal(c.menu.style.top, '43px');
 });
 
-// 录屏计时移至独立状态行后，实际消息入口仍更新计时且不改变顶部栏/画面宽度。
-test('mirror toolbar recording timer remains functional outside the button row', () => {
+/// 功能点：投屏工具栏的按钮内录屏计时。
+/// 受影响对象：投屏模板的录屏按钮、setRecording 和按钮状态样式。
+/// 复现路径：生成真实页面并执行录屏消息处理，使用测试时钟推进到下一分钟、重建视图、停止录制。
+/// 测试范围：即时计时、恢复、退出后图标与可访问名称、布局不变。
+/// 执行入口：node --test tests/mirror-interaction.test.js。
+/// 预期结果：计时显示在原录屏按钮中；重建后按原开始时间计算，停止后还原。
+/// 判据：计时值、可见性、间隔清理、名称和宽度匹配断言。
+test('mirror recording timer replaces the icon inside the button', () => {
   const { context: c, message } = loadingFixture();
   c.layout();
   const width = c.stage.style.width;
   let tick, now = 0, cleared;
-  c.timer = { textContent: '' };c.rec = { classList: { toggle() {} } };c.tm = undefined;
+  c.tm = undefined; c.recTimer = {}; c.recIcon = {};
+  c.rec = { classList: { toggle() {} }, setAttribute(name, value) { this[name] = value; } };
   c.Date = class { static now() { return now; } };
   c.setInterval = fn => { tick = fn; return 7; };
   c.clearInterval = id => { cleared = id; };
-  message({ type: 'recording', on: true });
-  assert.equal(c.rec.title, 'Stop recording');
-  now = 61000;tick();
-  assert.equal(c.timer.textContent, '1:01');
+  message({ type: 'recording', on: true, startedAt: 0 });
+  assert.equal(c.rec['aria-label'], 'Stop recording');
+  assert.equal(c.recTimer.textContent, '0:00');
+  assert.equal(c.recIcon.hidden, true);
+  assert.equal(c.recTimer.hidden, false);
+  now = 61000; tick();
+  assert.equal(c.recTimer.textContent, '1:01');
+  now = 179000;
+  message({ type: 'recording', on: true, startedAt: 0 });
+  assert.equal(c.recTimer.textContent, '2:59');
   assert.equal(c.stage.style.width, width);
   message({ type: 'recording', on: false });
-  assert.equal(c.rec.title, 'Record screen');
-  assert.equal(c.timer.textContent, '');
+  assert.equal(c.rec['aria-label'], 'Record screen');
+  assert.equal(c.recIcon.hidden, false);
+  assert.equal(c.recTimer.hidden, true);
   assert.equal(cleared, 7);
 });

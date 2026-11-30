@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
 import { ChildProcess, spawn } from 'child_process';
-import { Device, adb, adbPath, listDevices, sdkRoot } from './sdk';
+import { adb, adbPath, listDevices, sdkRoot } from './sdk';
 import { DeviceExplorerProcesses, ExplorerProcess } from './deviceExplorerProcesses';
 import { BinaryLogcatParser } from './logcatParser';
 
@@ -33,17 +33,13 @@ export class LogcatView implements vscode.WebviewViewProvider {
   private missing = new Set<number>();
   private lastPs = 0;
   private psBusy = false;
-  private devices: Device[] = [];
   private projectPackages = new Set<string>();
   private processWatch?: { owner: DeviceExplorerProcesses; stop?: () => Promise<void> };
   private processRows = new Map<number, { pkg: string; started: boolean }>();
 
-  // 保存设备同步和共享构建动作入口；node --test tests/build-panel-ui.test.js 验证所选串号与错误传播，tests/device-selection-sync.test.js 验证晚打开。
-  constructor(private extPath: string, private selectionChanged?: (serial?: string) => Promise<void> | void,
-    private buildAction?: (message: any, serial?: string) => Promise<void>) {}
-
-  // 将唯一控制器的快照送入当前视图；脚本初始化后用sync补发，node --test tests/build-panel-ui.test.js 断言广播和重建回显。
-  publishBuildState(message: unknown) { this.post(message); }
+  // 功能：初始化独立日志提供方；输入扩展资源根路径与可选设备同步回调；输出可接收 Device Tools 选择的提供方。
+  // 验证：node --test tests/device-selection-sync.test.js 覆盖晚打开、切换及清空。
+  constructor(private extPath: string, private selectionChanged?: (serial?: string) => Promise<void> | void) {}
 
   /**
    * 读取 android-ide.logcat.maxBytes 并校验 Logcat 内存上限；输入为 VS Code 配置，输出为 64 KiB 至 64 MiB 的整数。
@@ -64,12 +60,9 @@ export class LogcatView implements vscode.WebviewViewProvider {
     return out;
   }
 
-  // 初始化 Logcat Webview 的结构、资源和生命周期；输入为 VS Code 视图，输出为可交互的日志面板。
-  // 设备与Format用原生selectedcontent承载可省略标签，箭头为独立布局项；npm test Logcat device selector及LOGCAT_BROWSER=1 dropdown验证文字边界不侵入箭头槽、主题及键盘选择。
-  // 设备选择保留原生 select；右侧 log-content 容纳搜索与日志，左侧工具栏不随搜索栏移动。
-  // 前提为宿主提供真实 visible；生命周期事件输出 visibility.visible，隐藏释放采集，旧视图事件不得操作新视图。
-  // 回归：npm test 中 logcat-visibility.test.js 模拟隐藏/销毁/替换；既有样式和选择同步测试分别断言结构与错误。
-  // 搜索与计数同组，28px等高且相邻6px；LOGCAT_BROWSER=1 的 format and build controls 断言深浅主题/窄屏。设备后仅挂载共享运行模式与启停；node --test tests/build-panel-ui.test.js 验证精简结构及桥接，LOGCAT_BROWSER=1 的 format and build controls 断言标签完整、顺序和窄屏可达。
+  // 功能：初始化 Logcat Webview 的结构、资源和生命周期，头部从 Format 开始，搜索栏留在日志内容区。
+  // 输入：VS Code 提供的视图和真实可见性；输出：独立日志面板，隐藏释放采集，旧视图事件不操作新视图。
+  // 验证：npm test 的 logcat-style 和 logcat-visibility，以及 LOGCAT_BROWSER=1 的 Logcat format toolbar 与 dropdown 用例。
   resolveWebviewView(view: vscode.WebviewView) {
     this.view = view;
     this.displayedSerial = undefined;
@@ -82,15 +75,12 @@ export class LogcatView implements vscode.WebviewViewProvider {
     w.html = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}">
 <link rel="stylesheet" href="${w.asWebviewUri(vscode.Uri.joinPath(codicons, 'codicon.css'))}">
 <link rel="stylesheet" href="${u('logcat', 'main.css')}"><link rel="stylesheet" href="${u('dropdowns.css')}"></head><body>
-<div id="header"><div class="device-select"><select id="dev" title="Device" aria-label="Device"><button type="button"><selectedcontent></selectedcontent></button></select></div>
-<div id="logcat-build" role="group" aria-label="Android run configuration">
-<select id="build-run-mode" title="Run or debug mode" aria-label="Run or debug mode"><button type="button"><selectedcontent></selectedcontent></button><option value="run">Application</option></select><button class="ib" id="build-run" title="Build, install and run" aria-label="Run app"><i id="build-run-icon" class="codicon codicon-play"></i></button>
-</div>
+<div id="header">
 <select id="fmt" title="Format"><button type="button"><selectedcontent></selectedcontent></button><option value="standard">Standard</option><option value="compact">Compact</option></select>
 <div id="filter-controls"><div id="filterbox"><button class="ib" id="hist-btn" title="Filter history"></button><div id="editor"><div id="hl"></div><input id="q" spellcheck="false" placeholder="Filter, e.g. tag:foo level:warn -message:bar"></div><button class="ib" id="fav" title="Favorite"></button></div>
 <span id="count"></span></div></div>
 <div id="main"><div id="side"></div><div id="log-content"><div id="sc" tabindex="0" aria-label="Log messages"><div id="win"><div id="row-viewport" contenteditable="plaintext-only" role="textbox" aria-label="Log messages editor" aria-multiline="true" spellcheck="false"><div id="row-window"></div></div></div><div id="spacer"></div><div id="empty"></div><div id="status"></div></div></div></div>
-<script src="${u('build-panel.js')}"></script><script src="${u('logcat', 'filter.js')}"></script><script src="${u('logcat', 'buffer.js')}"></script><script src="${u('logcat', 'main.js')}"></script></body></html>`;
+<script src="${u('logcat', 'filter.js')}"></script><script src="${u('logcat', 'buffer.js')}"></script><script src="${u('logcat', 'main.js')}"></script></body></html>`;
     w.onDidReceiveMessage((m) => {
       if (this.view !== view) { return; }
       return this.onMessage(m).catch((error) => vscode.window.showErrorMessage(String(error)));
@@ -107,34 +97,33 @@ export class LogcatView implements vscode.WebviewViewProvider {
     });
   }
 
-  // 打开日志面板；可不传设备，传入时同步两侧选择，不对同一日志流重复启动。
-  // 回归：npm test，tests/device-selection-sync.test.js 断言无设备聚焦、选择保留和重复打开。
+  // 功能：打开日志面板；输入可选设备，传入时同步两侧选择；输出面板聚焦和当前选中设备状态，不重复启动日志流。
+  // 验证：node --test tests/device-selection-sync.test.js 覆盖无设备聚焦、选择保留和重复打开。
   async show(d?: { serial: string }) {
     if (d?.serial) { await this.select(d.serial); }
     await vscode.commands.executeCommand('android-ide.logcat.focus');
     if (this.serial && !this.proc) { this.start(); }
-    this.post({ type: 'devices', list: this.devices, serial: this.serial });
+    this.post({ type: 'devices', serial: this.serial });
   }
 
-  // 输入串号或空值，停止旧日志、更新下拉并通知 Device Tools；相同选择不回传或重启。
-  // 回归：npm test，tests/device-selection-sync.test.js 覆盖双向同步、隐藏、断开和异常传播。
+  // 功能：切换当前日志设备；输入串号或空值；输出日志流和选中设备状态，并通知 Device Tools；相同选择不回传或重启。
+  // 验证：node --test tests/device-selection-sync.test.js 覆盖双向同步、隐藏、断开和异常传播。
   async select(serial?: string): Promise<void> {
     serial = serial || undefined;
     if (this.serial === serial) { return; }
     this.serial = serial;
     this.start(true);
-    this.post({ type: 'devices', list: this.devices, serial });
+    this.post({ type: 'devices', serial });
     await this.selectionChanged?.(serial);
   }
 
   private post(m: any) { this.view?.webview.postMessage(m); }
 
-  // 分派输入消息，选择交给同步入口并将错误交还宿主；ready 保存项目包并补发存活项目 PID 的 STARTED，再输出当前 init.visible。
-  // 构建动作携当前设备交唯一控制器；node --test tests/build-panel-ui.test.js 断言选择、运行、停止及异常传播。前提为消息属于当前视图；扫描期间销毁不初始化新视图。
-  // 展开消息查询最新设备，不改变轮询调度；npm test 的 device-selection-sync.test.js 覆盖展开/选择/错误，logcat-visibility.test.js 覆盖隐藏/销毁。
+  // 功能：分派当前视图的日志操作；输入 Webview 消息；输出初始化、日志、截图录屏或剪贴板操作。
+  // ready 保存项目包、补发存活项目 PID 的 STARTED 并启动轮询；扫描期间销毁不初始化新视图。
+  // 验证：npm test 的 logcat-visibility 覆盖隐藏与销毁，build-panel-ui 覆盖不再接收构建动作。
   private async onMessage(m: any) {
     switch (m.type) {
-      case 'buildPanel': return this.buildAction?.(m, this.serial || undefined);
       case 'ready': {
         const view = this.view;
         const mine = await this.mine();
@@ -150,8 +139,6 @@ export class LogcatView implements vscode.WebviewViewProvider {
         this.startPolling();
         break;
       }
-      case 'discoverDevices': await this.refreshDevices(); break;
-      case 'select': await this.select(m.serial); break;
       case 'clear': if (this.serial) { await adb(this.serial, 'logcat', '-c').catch(() => {}); } break;
       case 'restart': this.start(true); break;
       case 'screenshot': if (this.serial) { vscode.commands.executeCommand('android-ide.screenshot', { serial: this.serial }); } break;
@@ -160,7 +147,7 @@ export class LogcatView implements vscode.WebviewViewProvider {
     }
   }
 
-  // 仅为当前可见宿主轮询设备；无输入/返回值，发现结果更新目录后，仅存活可见视图可同步选择、投递 DOM 或启动流。
+  // 仅为当前可见宿主轮询设备；无输入/返回值，仅存活可见视图可同步选择、投递设备状态或启动流。
   // listDevices 与 select 均可能跨越隐藏/销毁，续体必须重新核对真实视图所有权与 visible，不改变既有轮询频率。
   // 回归：npm test 的 logcat-visibility.test.js 控制两个异步边界，断言隐藏零投递/零新流与显示恢复；选择同步测试覆盖断开和显式报错。
   private startPolling() {
@@ -176,15 +163,14 @@ export class LogcatView implements vscode.WebviewViewProvider {
     this.poll = setInterval(tick, 3000);
   }
 
-  // 轮询与展开共用目录查询；无输入，输出全部设备状态和选择快照，失败交调用入口报告。
+  // 功能：查询可见日志面板的设备连接；无输入；输出当前选中串号并启动或恢复日志流，查询失败交给调用方。
   // 首次选择第一台在线设备，断开清空且不回退；异步边界核对视图所有权和可见性。
-  // 回归：npm test 的 device-selection-sync.test.js / logcat-visibility.test.js 断言查询、默认、断开、错误及隐藏零新流。
+  // 验证：npm test 的 device-selection-sync 与 logcat-visibility 覆盖默认选择、断开、错误及隐藏时不建流。
   private async refreshDevices() {
     const view = this.view;
     if (!view?.visible) { return; }
     const devices = await listDevices();
     if (this.view !== view) { return; }
-    this.devices = devices;
     if (!view.visible) { return; }
     if (this.serial && !devices.some((d) => d.serial === this.serial && d.state === 'device')) {
       await this.select(undefined);
@@ -193,7 +179,7 @@ export class LogcatView implements vscode.WebviewViewProvider {
       if (first) { await this.select(first.serial); }
     }
     if (this.view !== view || !view.visible) { return; }
-    this.post({ type: 'devices', list: this.devices, serial: this.serial });
+    this.post({ type: 'devices', serial: this.serial });
     if (this.serial && !this.proc) { this.start(); }
   }
   private stopPolling() { if (this.poll) { clearInterval(this.poll); this.poll = undefined; } }

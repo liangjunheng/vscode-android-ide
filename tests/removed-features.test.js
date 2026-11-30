@@ -10,12 +10,12 @@ function read(relative) {
   return fs.readFileSync(path.join(root, relative), 'utf8');
 }
 
-// 用户移除Profiler后不得再次声明命令或专用直接依赖；npm test发现执行，结构缺失不能当作空列表通过。
-test('removed Profiler has no manifest command or dedicated direct dependencies', () => {
+// 功能：防止旧性能采集命令和直接依赖随占位 UI 恢复；验证：npm test 的 removed-features。
+test('Profiler UI does not restore the old capture command or dependencies', () => {
   const manifest = JSON.parse(read('package.json'));
   assert.ok(Array.isArray(manifest.contributes.commands));
   assert.ok(manifest.contributes.commands.length > 0);
-  assert.equal(manifest.contributes.commands.some(command => /profiler/i.test(command.command)), false);
+  assert.deepEqual(manifest.contributes.commands.filter(command => /profiler/i.test(command.command)).map(command => command.command), ['android-ide.showProfiler']);
   assert.ok(manifest.dependencies && typeof manifest.dependencies === 'object');
   for (const name of ['csv-parse', 'protobufjs']) {
     assert.equal(Object.hasOwn(manifest.dependencies, name), false, name + ' remains a direct dependency');
@@ -33,31 +33,30 @@ test('removed Profiler has no extension or Device Tools entry wiring', () => {
   assert.match(read('package.json'), /android-ide\.showLogcat/);
 });
 
-// 专用源/资源/测试/旧文档必须缺失；不检查或删除用户采集和历史.test-artifacts数据，文件系统错误直接失败。
-test('removed Profiler source resources and dedicated tests stay absent', () => {
+// 功能：保护旧性能采集实现移除边界；不检查或删除历史产物；验证：npm test 的 removed-features。
+test('old Profiler capture runtime and validation document stay absent', () => {
   for (const relative of ['src/android-profiler', 'media/android-profiler', 'docs/PROFILER-VALIDATION.md']) {
     assert.throws(() => fs.lstatSync(path.join(root, relative)), error => error.code === 'ENOENT', relative + ' must be absent');
   }
-  const dedicated = fs.readdirSync(path.join(root, 'tests')).filter(name => /^profiler(?:[.-]).*\.test\.js$|^profiler\.test\.js$/i.test(name));
-  assert.deepEqual(dedicated, []);
 });
 
 // 功能点：Device Tools 标题栏动作与构建选择卡片布局。
 // 受影响对象：package.json 标题栏命令、RunningDeviceView 构建模板、Project/Variant 两个原生选择器及项目清理入口。
 // 复现路径：读取当前清单和生产模板，核对标题栏顺序及构建卡片边界。
-// 测试范围：Wi-Fi/Logcat/Refresh/More、页面内不重复标题栏动作、Project 位于 Variant 上方、Clean Project 位于 Project 行右侧且同属 build-surface。
+// 测试范围：Wi-Fi/Profiler/Logcat/Refresh/More、页面内不重复标题栏动作、Project 位于 Variant 上方、Clean Project 位于 Project 行右侧且同属 build-surface。
 // 执行入口：node --test tests/removed-features.test.js。
 // 预期结果：页面不再保留 Build/Install/Refresh/Logcat/Output，两个选择器顺序和父容器唯一，Project 行只新增 Clean Project，运行按钮不重复。
 // 判据：命令顺序、按钮集合和模板边界全部精确相等。
-test('Device Tools title menu places Logcat between Wi-Fi and refresh', () => {
+test('Device Tools title menu places Profiler and Logcat between Wi-Fi and refresh', () => {
   const manifest = JSON.parse(read('package.json'));
   const menus = manifest.contributes.menus['view/title'];
   assert.deepEqual(menus.filter(menu => menu.command || menu.submenu).map(menu => [menu.command || menu.submenu, menu.group]), [
     ['android-ide.createAvd', 'navigation@1'],
     ['android-ide.pairDevice', 'navigation@2'],
-    ['android-ide.showLogcat', 'navigation@3'],
-    ['android-ide.refresh', 'navigation@4'],
-    ['android-ide.more', 'navigation@5'],
+    ['android-ide.showProfiler', 'navigation@3'],
+    ['android-ide.showLogcat', 'navigation@4'],
+    ['android-ide.refresh', 'navigation@5'],
+    ['android-ide.more', 'navigation@6'],
   ]);
   const source = read('src/runningDevices.ts');
   const deviceStart = source.indexOf('<div class="build-device-row">');

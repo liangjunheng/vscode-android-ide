@@ -138,6 +138,24 @@ function buildTargets(project?: Project): Target[] {
   }).sort((a, b) => a.id.localeCompare(b.id));
 }
 
+// 功能：按最高能力归类 Variants 选项，依次为可调试、可安装、仅可构建。
+// 输入：已校验的目标；目标至少可构建或可安装。
+// 输出：用于展示排序的能力优先级，不改变目标能力。
+// 验证：node --test --test-name-pattern="target ordering" tests/android-build.test.js。
+function variantCapabilityRank(target: Target): number {
+  return target.debuggable ? 0 : target.installable ? 1 : 2;
+}
+
+// 功能：先按能力排列 Variants 选项，同组根项目在前，子模块按 Gradle 路径字典序排列。
+// 输入：由 buildTargets 生成的选项；空模块表示根项目，已有任务 ID 顺序用作同模块的次序。
+// 输出：排序后的副本；默认目标和执行路径仍使用原始目标列表。
+// 验证：node --test --test-name-pattern="target ordering" tests/android-build.test.js。
+function orderVariantOptions(targets: Target[]): Target[] {
+  return [...targets].sort((a, b) => variantCapabilityRank(a) - variantCapabilityRank(b)
+    || Number(a.module !== '') - Number(b.module !== '')
+    || a.module.localeCompare(b.module));
+}
+
 /// 功能：为项目查询失败补充项目与 Wrapper 上下文，保留可编辑配置的 JDK 错误类型。
 /// 输入：项目根、Wrapper 及真实查询异常。
 /// 输出：带原始原因的诊断，不把普通查询失败标记为 JDK 错误。
@@ -371,12 +389,12 @@ export class AndroidBuildController implements vscode.Disposable {
 
   // 功能：发布并保存两侧共用的项目、变体及操作能力快照。
   // 输入：已校验模型和操作状态；仅 JDK 失败允许修改配置。
-  // 输出：快照保留原始诊断和可操作标记；不通过错误文字推断按钮显示。
+  // 输出：快照保留原始诊断和可操作标记，并按弹窗规则输出目标；不改变当前目标或用错误文字推断按钮显示。
   // 验证：node --test tests/android-build.test.js tests/build-panel-ui.test.js。
   private state(status: string, error?: string, canEditGradleJavaHome = false): void {
     const projects = this.cachedProjects ?? this.projects;
     const project = projects.find(p => p.id === this.projectId);
-    const targets = buildTargets(project);
+    const targets = orderVariantOptions(buildTargets(project));
     const target = targets.find(item => item.id === this.targetId);
     const applicationLabel = target?.label || project?.label || 'Application';
     const runModes = getAndroidDebugConfigurations().map((config, index) => ({ id: 'debug-' + index, label: config.name, action: 'debug' as const }));

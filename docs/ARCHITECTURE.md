@@ -7,13 +7,16 @@ src/
                       emulator gRPC port and token lookup (avd/running/*.ini)
   deviceManager.ts    AVD commands (create/start/stop/edit/wipe/delete, add device, pairing)
   deviceManagerView.ts  Device Manager webview provider (polls adb every 3 s)
-  runningDevices.ts   Running Devices view: device selection, native scrcpy lifecycle, embedded frame pipeline, input, toolbar, skin, screenshot, recording
-  emulatorGrpc.ts     Emulator gRPC client (screen stream, touch, keys, native Extended Controls)
-  scrcpy.ts           Native scrcpy process and embedded scrcpy server session
-  skin.ts             Parses emulator skin "layout" files (device frame)
+  runningDevices.ts   共享设备视图：设备选择、面板切换和投屏接线
+  scrcpy/             投屏后端
+    mirrorController.ts  管理会话生命周期、帧传输、输入、截图和录屏
+    emulatorGrpc.ts   模拟器 gRPC 客户端（画面、触摸、按键、原生扩展控件）
+    scrcpy.ts         原生 scrcpy 进程和嵌入式服务会话
+    skin.ts           解析模拟器设备边框
   extendedControls.ts Native Extended Controls with a webview fallback
   logcat.ts           Logcat panel provider (adb logcat stream, package/pid mapping)
 media/
+  scrcpy/             投屏 Webview 脚本、样式与专属图像
   logcat/             Logcat UI (main.js) and filter language (filter.js, unit-tested)
   devicemanager/      Device Manager UI
   extended/           Extended Controls fallback UI

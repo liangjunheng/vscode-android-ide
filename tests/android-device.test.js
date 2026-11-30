@@ -1,7 +1,7 @@
 // 功能点：DebugDevice 的设备操作与自有 JDWP 资源生命周期。
 // 受影响对象：devices、clients、launch、stop、clearDebugApp、forward、resume、processAbi；真实 FrameReader。
 // 复现路径：加载当前 TypeScript 源码，仅替换 execFile、AdbSmartSocket 方法、SDK 路径和 net.Socket 外部边界。
-// 测试范围：正常枚举、含空格线程名与精确进程匹配、旧快照、安装及 Launcher、安全输入、握手与回复、取消、EOF、清理聚合及目标进程 ELF 架构识别。
+// 测试范围：正常枚举、含空格线程名与精确进程匹配、旧快照、安装、单入口与多入口 Launcher、安全输入、握手与回复、取消、EOF、清理聚合及目标进程 ELF 架构识别。
 // 执行入口：node --test tests/android-device.test.js；完整回归使用npm test。
 // 预期结果：断言命令、事件顺序、错误对象、协议字节及资源释放，整个过程不连接真实设备或网络。
 // 判据：所有用例通过且无悬挂读取、错误被吞或目标架构被默认 ABI 替换；任一断言失败即失败。
@@ -249,7 +249,7 @@ test('共享应用启动命令仅为调试添加 -D，启动阶段不订阅 JDWP
 test('启动安装与Launcher使用真实函数，旧快照不误认远程进程或其他包', async () => {
   let f, scans = 0;
   f = fixture({ track: t => t.onPids([40, 41]), shell: command => {
-    if (command.startsWith('cmd package')) { return 'priority=0\ncom.example.app/.MainActivity\n'; }
+    if (command.startsWith('cmd package query-activities')) { return '1 activity found:\ncom.example.app/.MainActivity\n'; }
     if (command.startsWith('am start')) { assert.equal(f.trackers.length, 0); return 'Starting: Intent\n'; }
     if (command === 'ps -A -o PID,NAME') {
       if (++scans === 1) f.trackers[0].onPids([40, 41, 42]);
@@ -266,12 +266,46 @@ test('启动安装与Launcher使用真实函数，旧快照不误认远程进程
   assert.equal(install.signal, controller.signal);
   assert.deepEqual(f.calls.map(c => c.kind === 'exec' ? 'install' : c.kind === 'shell' ? c.command : c.kind), [
     'am force-stop com.example.app', 'install',
-    'cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.app',
+    'cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.example.app',
     'am start -D -n com.example.app/com.example.app.MainActivity', 'track', 'ps -A -o PID,NAME', 'ps -A -o PID,NAME',
   ]);
   const old = fixture({ track: t => t.onPids([50]), shell: command => command.startsWith('ps ') ? 'PID NAME\n50 com.example.app\n' : '' });
   assert.equal(await old.device.launch(pkg, '.MainActivity', undefined, new AbortController().signal), 50);
   assert.equal(old.closed(), 1);
+});
+
+// 功能点：未指定 Activity 时选择目标包的 Launcher 入口。
+// 受影响对象：DebugDevice.startApplication、launcherComponent、component，以及共享它们的 Run 和 Debug Launch。
+// 复现路径：安装的包同时声明业务入口和第二个 Launcher；旧查询返回系统 ResolverActivity，新查询返回两个目标包组件。
+// 测试范围：Android 15 多入口输出格式、Run 与 Debug Launch、包名精确匹配、无入口与非法首项。
+// 执行入口：node --test tests/android-device.test.js；完整回归使用 npm test。
+// 预期结果：仅查询一次并按系统顺序启动第一个同包组件；无入口或首项非法时不启动。
+// 判据：断言完整命令顺序、-D 参数、错误与未调用启动回调。
+test('自动 Launcher 按包管理器顺序选择首个同包 Activity', async () => {
+  const intent = 'cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p ' + pkg;
+  const priority = '    priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false';
+  const output = ['2 activities found:', '  Activity #0:', priority,
+    '    com.example.app/com.example.note.dashboard.MainActivity', '  Activity #1:', priority,
+    '    com.example.app/leakcanary.internal.activity.LeakLauncherActivity', ''].join('\r\n');
+  const signal = new AbortController().signal;
+  for (const isDebug of [false, true]) {
+    const f = fixture({ shell: command => command === intent ? output : '' });
+    await f.device.startApplication(pkg, undefined, undefined, isDebug, signal);
+    assert.deepEqual(f.calls.map(call => call.command), ['am force-stop ' + pkg, intent,
+      'am start' + (isDebug ? ' -D' : '') + ' -n ' + pkg + '/com.example.note.dashboard.MainActivity']);
+    assert.equal(f.trackers.length, 0);
+  }
+  for (const [text, expected] of [
+    ['No activities found\n', /找不到 Launcher Activity/],
+    ['android/com.android.internal.app.ResolverActivity\ncom.example.application/.Main\n', /找不到 Launcher Activity/],
+    ['com.example.app/.Main;id\ncom.example.app/.Second\n', /非法Activity/],
+    ['com.example.app/.Main/Other\n', /非法Activity组件/],
+  ]) {
+    const f = fixture({ shell: command => command === intent ? text : '' });
+    await assert.rejects(f.device.startApplication(pkg, undefined, undefined, false, signal,
+      () => assert.fail('无效入口不应触发启动回调')), expected);
+    assert.deepEqual(f.calls.map(call => call.command), ['am force-stop ' + pkg, intent]);
+  }
 });
 
 // 功能：验证启动异常、安全输入及取消；输入非法参数与边界失败；输出失败且订阅关闭；验证：此测试入口。
@@ -292,9 +326,6 @@ test('启动拒绝注入、文本错误、安装失败与多主进程，取消�
   const installAbort = new AbortController(), installReason = new Error('安装取消');
   const installing = fixture({ exec: () => { installAbort.abort(installReason); throw new Error('AbortError'); } });
   await assert.rejects(installing.device.launch(pkg, '.Main', 'app.apk', installAbort.signal), error => error === installReason);
-  for (const output of ['', 'other.pkg/.Main\n', 'com.example.app/.A\ncom.example.app/.B\n']) {
-    await assert.rejects(fixture({ shell: command => command.startsWith('cmd package') ? output : '' }).device.launch(pkg, undefined, undefined, signal));
-  }
   const startError = fixture({ track: t => t.onPids([]), shell: command => command.startsWith('am start') ? 'Error: no activity' : '' });
   await assert.rejects(startError.device.launch(pkg, '.Main', undefined, signal), /no activity/);
   assert.equal(startError.trackers.length, 0);

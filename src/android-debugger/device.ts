@@ -39,6 +39,16 @@ function component(packageName: string, activity: string): string {
   return packageName + '/' + (name.startsWith('.') ? packageName + name : name.includes('.') ? name : packageName + '.' + name);
 }
 
+/// 功能：按 Android 包管理器返回的顺序选取首个 Launcher 组件，不将系统选择器当作应用入口。
+/// 输入：已校验包名及该包的 query-activities --brief 输出。
+/// 输出：经同包及类名校验的组件；没有候选或首项组件非法时直接失败。
+/// 验证：node --test tests/android-device.test.js，覆盖单入口、多入口、无入口和非法组件。
+function launcherComponent(packageName: string, output: string): string {
+  const first = output.split(/\r?\n/).map(line => line.trim()).find(line => line.startsWith(packageName + '/'));
+  if (first === undefined) { throw new Error('找不到 Launcher Activity：' + packageName); }
+  return component(packageName, first);
+}
+
 // 功能：以参数数组调用ADB并保留退出错误；输入参数与可选信号；输出标准输出；验证：模拟设备命令用例。
 /** 功能：使用指定项目根解析 ADB 客户端并执行参数数组。
  * 输入：ADB 参数、取消信号和可选项目根；输出标准输出，非零退出直接传播。
@@ -154,8 +164,10 @@ export class DebugDevice {
     });
   }
 
-  // 功能：统一启动 Android 应用；输入包、可选 Activity/APK、调试开关及取消信号；输出启动命令完成，不订阅 JDWP。
-  // 验证：node --test tests/android-device.test.js tests/android-build.test.js。
+  /// 功能：统一启动 Android 应用；未显式指定 Activity 时，从目标包的 Launcher 候选中按系统顺序选择。
+  /// 输入：包名、可选 Activity/APK、调试开关、取消信号和可选启动回调。
+  /// 输出：指定组件的启动命令完成；仅调试启动添加 -D，此阶段不订阅 JDWP。
+  /// 验证：node --test tests/android-device.test.js tests/android-build.test.js。
   async startApplication(packageName: string, activity: string | undefined, apkPath: string | undefined, isDebug: boolean, signal: AbortSignal, onStarting?: () => void): Promise<void> {
     checkPackage(packageName);
     let target = activity === undefined ? undefined : component(packageName, activity);
@@ -167,10 +179,9 @@ export class DebugDevice {
       if (!/^Success\s*$/m.test(output) || /\b(?:Failure|Error|Exception)\b/i.test(output)) { throw new Error('安装失败: ' + output.trim()); }
     }
     if (target === undefined) {
-      const output = await this.shell('cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER ' + packageName, signal);
-      const candidates = output.split(/\r?\n/).map(line => line.trim()).filter(line => line.includes('/'));
-      if (candidates.length !== 1) { throw new Error('无法解析唯一Launcher Activity'); }
-      target = component(packageName, candidates[0]);
+      const intent = ' -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p ' + packageName;
+      const output = await this.shell('cmd package query-activities --brief' + intent, signal);
+      target = launcherComponent(packageName, output);
     }
     signal.throwIfAborted();
     onStarting?.();

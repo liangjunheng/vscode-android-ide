@@ -99,6 +99,11 @@
       ],
       "panel": [
         {
+          "id": "androidProfiler",
+          "title": "Profiler",
+          "icon": "media/profiler/profiler.svg"
+        },
+        {
           "id": "androidLogcat",
           "title": "Logcat",
           "icon": "media/icons/logcat.svg"
@@ -111,6 +116,13 @@
           "type": "webview",
           "id": "android-ide.runningDevice",
           "name": "Device Tools"
+        }
+      ],
+      "androidProfiler": [
+        {
+          "type": "webview",
+          "id": "android-ide.profiler",
+          "name": "Profiler"
         }
       ],
       "androidLogcat": [
@@ -174,6 +186,11 @@
         }
       },
       {
+        "command": "android-ide.showProfiler",
+        "title": "Device Tools: Show Profiler",
+        "icon": "media/profiler/profiler.svg"
+      },
+      {
         "command": "android-ide.showLogcat",
         "title": "Device Tools: Show Logcat",
         "icon": {
@@ -212,19 +229,24 @@
           "group": "navigation@2"
         },
         {
-          "command": "android-ide.showLogcat",
+          "command": "android-ide.showProfiler",
           "when": "view == android-ide.runningDevice",
           "group": "navigation@3"
         },
         {
-          "command": "android-ide.refresh",
+          "command": "android-ide.showLogcat",
           "when": "view == android-ide.runningDevice",
           "group": "navigation@4"
         },
         {
-          "submenu": "android-ide.more",
+          "command": "android-ide.refresh",
           "when": "view == android-ide.runningDevice",
           "group": "navigation@5"
+        },
+        {
+          "submenu": "android-ide.more",
+          "when": "view == android-ide.runningDevice",
+          "group": "navigation@6"
         }
       ],
       "android-ide.more": [

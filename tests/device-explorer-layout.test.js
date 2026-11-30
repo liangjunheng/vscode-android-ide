@@ -13,7 +13,7 @@ function fixture() {
   const vscode = { Uri: { file: value => value, joinPath: (...parts) => parts.join('/') } };
   vm.runInNewContext(transformSync(fs.readFileSync(path.join(root, 'src/runningDevices.ts'), 'utf8'), { loader: 'ts', format: 'cjs' }).code, {
     module, exports: module.exports, Buffer, process,
-    require: id => id === 'vscode' ? vscode : id.startsWith('./') ? {} : require(id)
+    require: id => id === './scrcpy/mirrorController' ? require('./mirror-controller-loader.cjs')({ vscode }) : id === 'vscode' ? vscode : id.startsWith('./') ? {} : require(id)
   });
   const view = new module.exports.RunningDeviceView(root, undefined, { visible: false, mode: 'processes', save: async () => {} });
   const webview = { cspSource: 'test:', asWebviewUri: value => value, postMessage() {}, onDidReceiveMessage() {} };
@@ -21,7 +21,7 @@ function fixture() {
   const html = webview.html.replace(/<meta http-equiv="Content-Security-Policy"[^>]*>/g, '').replace(/<link[^>]*>/g, '').replace(/<script[\s\S]*?<\/script>/g, '');
   const font = fs.readFileSync(path.join(root, 'media/codicons/codicon.ttf')).toString('base64');
   const css = fs.readFileSync(path.join(root, 'media/codicons/codicon.css'), 'utf8').replace(/url\([^)]*\)/g, 'url(data:font/ttf;base64,' + font + ')')
-    + fs.readFileSync(path.join(root, 'media/build-panel.css'), 'utf8') + fs.readFileSync(path.join(root, 'media/device-explorer/main.css'), 'utf8') + fs.readFileSync(path.join(root, 'media/device-processes/processes.css'), 'utf8');
+    + fs.readFileSync(path.join(root, 'media/scrcpy/main.css'), 'utf8') + fs.readFileSync(path.join(root, 'media/build-panel.css'), 'utf8') + fs.readFileSync(path.join(root, 'media/device-explorer/main.css'), 'utf8') + fs.readFileSync(path.join(root, 'media/device-processes/processes.css'), 'utf8');
   return html.replace('</head>', '<style>' + css + fs.readFileSync(path.join(root, 'media/dropdowns.css'), 'utf8') + '</style></head>');
 }
 

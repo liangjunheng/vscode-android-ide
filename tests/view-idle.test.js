@@ -22,7 +22,7 @@ function deferred(){let resolve,reject;const promise=new Promise((yes,no)=>{reso
 // 执行真实TS模块，时钟及设备传输仅在宿主依赖边界替换。
 function load(file,deps,clock,extra={}){
   const module={exports:{}};
-  vm.runInNewContext(transformSync(fs.readFileSync(path.join(__dirname,'../src',file),'utf8'),{loader:'ts',format:'cjs'}).code,{module,exports:module.exports,require:id=>id==='./runtimeContext'?require('./runtime-context-loader.cjs')(deps,extra.process||process):id==='./autoConfig'?require('./auto-config-loader.cjs')():Object.hasOwn(deps,id)?deps[id]:require(id),Buffer,process,console,AbortController,Uint8Array,setTimeout:(fn,ms)=>clock.set(fn,ms),clearTimeout:handle=>clock.clear(handle),setInterval:(fn,ms)=>clock.set(fn,ms,true),clearInterval:handle=>clock.clear(handle),...extra});
+  vm.runInNewContext(transformSync(fs.readFileSync(path.join(__dirname,'../src',file),'utf8'),{loader:'ts',format:'cjs'}).code,{module,exports:module.exports,require:id => id === './scrcpy/mirrorController' ? require('./mirror-controller-loader.cjs')({ ...deps, ...extra, Buffer, process, console, AbortController, Uint8Array, setTimeout: (fn, ms) => clock.set(fn, ms), clearTimeout: handle => clock.clear(handle), setInterval: (fn, ms) => clock.set(fn, ms, true), clearInterval: handle => clock.clear(handle) }) : id.endsWith('/runtimeContext')?require('./runtime-context-loader.cjs')(deps,extra.process||process):id==='./autoConfig'?require('./auto-config-loader.cjs')():Object.hasOwn(deps,id)?deps[id]:require(id),Buffer,process,console,AbortController,Uint8Array,setTimeout:(fn,ms)=>clock.set(fn,ms),clearTimeout:handle=>clock.clear(handle),setInterval:(fn,ms)=>clock.set(fn,ms,true),clearInterval:handle=>clock.clear(handle),...extra});
   return module.exports;
 }
 // 真正运行DeviceExplorerController/ProcessesController及调试器配置模块，宿主边界只替换设备/时钟；Node>=22运行node --test tests/view-idle.test.js验证连接归属、60秒期限和取消回收，不以空调试器stub绕过依赖。
@@ -76,10 +76,10 @@ function mirror(clock,options={}){
   const sdk={listDevices:options.listDevices|| (async()=>catalog),adb:options.adb|| (async()=>''),grpcSupported:()=>false,grpcPortFor:()=>1,grpcTokenFor:()=>undefined,adbPath:()=> 'adb',runBuffer:async(cmd,args,signal)=>{reads++;return options.read?options.read(signal):Buffer.alloc(0);}};
   const vscode={workspace:{getConfiguration:()=>({get:(key,fallback)=>fallback})},commands:{executeCommand:async()=>{}},window:{showErrorMessage:error=>errors.push(error)}};
   const explorer=options.explorer||{setContext:async(...args)=>contexts.push(args),handle:async()=>{}};
-  const deps={vscode,'./sdk':sdk,'./scrcpy':{ScrcpySession:Session,bundledJar:()=> 'jar'},'./emulatorGrpc':{EmulatorSession:Session,grpcSupported:()=>false},'./skin':{skinForAvd:()=>undefined}};
+  const deps={vscode,'./sdk':sdk,'./scrcpy/scrcpy':{ScrcpySession:Session,bundledJar:()=> 'jar'},'./scrcpy/emulatorGrpc':{EmulatorSession:Session,grpcSupported:()=>false},'./scrcpy/skin':{skinForAvd:()=>undefined}};
   const {RunningDeviceView}=load('runningDevices.ts',deps,clock);
   const view=new RunningDeviceView('',undefined,undefined,undefined,explorer);
-  view.view={visible:true,webview:{postMessage:message=>messages.push(message)}};view.serial='phone';view.pickMode=()=>options.mode||'scrcpy';
+  view.view={visible:true,webview:{postMessage:message=>messages.push(message)}};view.serial='phone';view.mirrorController.pickMode=()=>options.mode||'scrcpy';
   return {view,records,messages,errors,contexts,created,catalog,get reads(){return reads;}};
 }
 
@@ -88,13 +88,13 @@ test('mirror grace period reuses each live transport and expires at sixty second
   for(const mode of ['scrcpy','emulator']){
     const clock=new Clock(),f=mirror(clock,{mode});
     try{
-      await f.view.restart();const owner=f.view.mirrorConnection,initial=f.records.length,intervals=clock.intervals;
+      await f.view.restart();const owner=f.view.mirrorController.mirrorConnection,initial=f.records.length,intervals=clock.intervals;
       if(mode==='scrcpy') assert.equal(f.records[0].args.at(-1),1280);
       await f.view.applyDeviceViewMode('explorer');assert.equal(f.view.mirroredSerial(),undefined);clock.advance(59999);assert.equal(owner.controller.signal.aborted,false);
-      await f.view.applyDeviceViewMode('mirror');assert.equal(f.view.mirrorConnection,owner,mode);assert.equal(f.records.length,initial);assert.equal(clock.intervals,intervals);
+      await f.view.applyDeviceViewMode('mirror');assert.equal(f.view.mirrorController.mirrorConnection,owner,mode);assert.equal(f.records.length,initial);assert.equal(clock.intervals,intervals);
       clock.advance(1);assert.equal(owner.controller.signal.aborted,false);
-      await f.view.applyDeviceViewMode('explorer');clock.advance(60000);assert.equal(owner.controller.signal.aborted,true);assert.equal(f.view.mirrorConnection,undefined);assert.equal(f.messages[f.messages.length-1].type,'loading');
-      await f.view.applyDeviceViewMode('mirror');assert.notEqual(f.view.mirrorConnection,owner);assert.equal(f.records.length,initial+1);assert.equal(clock.intervals,intervals);
+      await f.view.applyDeviceViewMode('explorer');clock.advance(60000);assert.equal(owner.controller.signal.aborted,true);assert.equal(f.view.mirrorController.mirrorConnection,undefined);assert.equal(f.messages[f.messages.length-1].type,'loading');
+      await f.view.applyDeviceViewMode('mirror');assert.notEqual(f.view.mirrorController.mirrorConnection,owner);assert.equal(f.records.length,initial+1);assert.equal(clock.intervals,intervals);
     }finally{await f.view.dispose();assert.equal(clock.timers.size,0);}
   }
 });
@@ -107,7 +107,7 @@ test('mirror connection creation is shared across rapid reentry',async()=>{
 // 超时发生在创建中也要取消真正所有者，迟到完成不能把旧资源重新连上。
 test('idle expiry cancels a pending mirror start without a late connection',async()=>{
   const clock=new Clock(),gate=deferred(),f=mirror(clock,{startGate:gate});
-  try{const first=f.view.restart();await f.created.promise;const owner=f.view.mirrorConnection;await f.view.applyDeviceViewMode('explorer');clock.advance(60000);assert.equal(owner.controller.signal.aborted,true);gate.resolve();await first;assert.equal(f.records[0].connected,false);await f.view.applyDeviceViewMode('mirror');assert.equal(f.records.length,2);assert.equal(f.records[1].connected,true);}
+  try{const first=f.view.restart();await f.created.promise;const owner=f.view.mirrorController.mirrorConnection;await f.view.applyDeviceViewMode('explorer');clock.advance(60000);assert.equal(owner.controller.signal.aborted,true);gate.resolve();await first;assert.equal(f.records[0].connected,false);await f.view.applyDeviceViewMode('mirror');assert.equal(f.records.length,2);assert.equal(f.records[1].connected,true);}
   finally{gate.resolve();await f.view.dispose();}
 });
 // 已被远端关闭的对象不能复用，后台不自动重连，真正切回才创建下一会话。
@@ -123,8 +123,8 @@ test('mirror dispose cancels idle timers and awaits transport cleanup',async()=>
 test('inactive screenshot view stops reading and expiry aborts an owned capture',async()=>{
   const clock=new Clock(),started=deferred();let signal;
   const f=mirror(clock,{read:input=>new Promise((resolve,reject)=>{signal=input;input.addEventListener('abort',()=>reject(input.reason),{once:true});started.resolve();})});
-  f.view.mirrorConnection={serial:'phone',controller:new AbortController()};
-  try{f.view.startScreencap();await started.promise;await f.view.applyDeviceViewMode('explorer');clock.advance(59999);await f.view.capture();assert.equal(f.reads,1);assert.equal(signal.aborted,false);clock.advance(1);assert.equal(signal.aborted,true);assert.equal(f.view.loop,undefined);assert.equal(f.view.continuousCapture,false);}
+  f.view.mirrorController.mirrorConnection={serial:'phone',controller:new AbortController()};
+  try{f.view.mirrorController.startScreencap();await started.promise;await f.view.applyDeviceViewMode('explorer');clock.advance(59999);await f.view.mirrorController.capture();assert.equal(f.reads,1);assert.equal(signal.aborted,false);clock.advance(1);assert.equal(signal.aborted,true);assert.equal(f.view.mirrorController.loop,undefined);assert.equal(f.view.mirrorController.continuousCapture,false);}
   finally{await f.view.dispose();}
 });
 // 文件上下文与进程追踪独立倒计时，回文件不list，回进程不watch，过期后才重新建立。
@@ -155,7 +155,7 @@ test('retained process scope reconnects after a tracker failure',async()=>{
 // 三视图各自计时，切换第三个视图不能延长第一个视图的闲置期限。
 test('all three views expire independently without disconnecting the active view',async()=>{
   const clock=new Clock(),f=backend(clock),m=mirror(clock,{explorer:f.controller});try{
-    await m.view.restart();const first=m.view.mirrorConnection;await m.view.applyDeviceViewMode('explorer');await f.drain();const files=f.controller.scope;
+    await m.view.restart();const first=m.view.mirrorController.mirrorConnection;await m.view.applyDeviceViewMode('explorer');await f.drain();const files=f.controller.scope;
     clock.advance(30000);await m.view.applyDeviceViewMode('processes');await f.drain();clock.advance(30000);await f.controller.transition;assert.equal(first.controller.signal.aborted,true);assert.equal(files.connection.signal.aborted,false);
     await m.view.applyDeviceViewMode('explorer');assert.equal(f.controller.scope,files);clock.advance(30000);await f.controller.transition;assert.equal(files.connection.signal.aborted,false);
     await m.view.applyDeviceViewMode('mirror');assert.equal(m.records.length,2);clock.advance(30000);await f.controller.transition;assert.equal(f.watchers[0].closed,true);assert.equal(m.records[1].connected,true);
@@ -191,8 +191,8 @@ function scrcpy(clock,options={}){
       if(args[0]==='forward')forwards.add(args[1]);
       else if(args[0]==='reverse')reverses.add(args[1]);
     }};
-  const deps={'./sdk':sdk,net:{connect:()=>{const socket=new Socket();sockets.push(socket);socketReady.resolve(socket);queueMicrotask(()=>{socket.emit('connect');if(sockets.length===1)socket.emit('data',Buffer.from([0]));});return socket;},createServer:handler=>{const server=new EventEmitter();server.handler=handler;server.listen=(_port,_host,callback)=>{callback();return server;};server.close=()=>{};return server;}},child_process:{spawn:()=>{calls.push(['spawn']);const proc=new EventEmitter();proc.stdout=new EventEmitter();proc.stderr=new EventEmitter();proc.exitCode=null;proc.kill=()=>{kills++;proc.exitCode=0;proc.emit('exit');};return proc;}}};
-  const {ScrcpySession}=load('scrcpy.ts',deps,clock,{console:{error:(...args)=>cleanupErrors.push(args)}});
+  const deps={'../sdk':sdk,net:{connect:()=>{const socket=new Socket();sockets.push(socket);socketReady.resolve(socket);queueMicrotask(()=>{socket.emit('connect');if(sockets.length===1)socket.emit('data',Buffer.from([0]));});return socket;},createServer:handler=>{const server=new EventEmitter();server.handler=handler;server.listen=(_port,_host,callback)=>{callback();return server;};server.close=()=>{};return server;}},child_process:{spawn:()=>{calls.push(['spawn']);const proc=new EventEmitter();proc.stdout=new EventEmitter();proc.stderr=new EventEmitter();proc.exitCode=null;proc.kill=()=>{kills++;proc.exitCode=0;proc.emit('exit');};return proc;}}};
+  const {ScrcpySession}=load('scrcpy/scrcpy.ts',deps,clock,{console:{error:(...args)=>cleanupErrors.push(args)}});
   const session=new ScrcpySession('phone','jar',{onPacket:packetHandler,onClose(){closes++;}});
   return {session,calls,sockets,packets,socketReady,pushReady,forwardReady,forwards,reverses,cleanupErrors,get closes(){return closes;},get kills(){return kills;}};
 }
@@ -271,8 +271,8 @@ function emulator(clock){
     // 每次客户端释放都必须可观察。
     close(){this.closed++;}
   }
-  const deps={'./sdk':{sdkRoot:()=> 'sdk'},'@grpc/grpc-js':{credentials:{createInsecure:()=>({})},loadPackageDefinition:()=>({android:{emulation:{control:{EmulatorController:Client}}}})},'@grpc/proto-loader':{loadSync:()=>({})}};
-  const {EmulatorSession}=load('emulatorGrpc.ts',deps,clock);const session=new EmulatorSession(8554,{onFrame(){},onClose(){closes++;}},{w:400,h:800});
+  const deps={'../sdk':{sdkRoot:()=> 'sdk'},'@grpc/grpc-js':{credentials:{createInsecure:()=>({})},loadPackageDefinition:()=>({android:{emulation:{control:{EmulatorController:Client}}}})},'@grpc/proto-loader':{loadSync:()=>({})}};
+  const {EmulatorSession}=load('scrcpy/emulatorGrpc.ts',deps,clock);const session=new EmulatorSession(8554,{onFrame(){},onClose(){closes++;}},{w:400,h:800});
   return {session,ready,status,streams,get client(){return client;},get closes(){return closes;}};
 }
 // readiness/status期间停止后，旧回调成功也不得打开截图流；正常流关闭后不能再复用。
@@ -311,20 +311,20 @@ test('old reboot never stops or restarts a newly selected device',async()=>{
       listDevices:async()=>{if(polling){lists++;if(phase==='list'||(phase==='restart'&&lists===2)){entered.resolve();await gate.promise;}}return [{serial:'phone',state:'device'},{serial:'two',state:'device'}];}
     });
     try{
-      await f.view.restart();polling=true;const operation=f.view.reboot('phone');
+      await f.view.restart();polling=true;const operation=f.view.mirrorController.reboot('phone');
       if(phase==='reboot')await entered.promise;
       else{await new Promise(resolve=>setImmediate(resolve));if(phase==='timer')assert.equal(clock.timers.size,1);else{clock.advance(2000);await entered.promise;}}
-      polling=false;await f.view.select({serial:'two'});const current=f.view.mirrorConnection,session=f.records.at(-1),count=f.records.length;
+      polling=false;await f.view.select({serial:'two'});const current=f.view.mirrorController.mirrorConnection,session=f.records.at(-1),count=f.records.length;
       if(phase==='timer')clock.advance(2000);else gate.resolve();
       await operation;
-      assert.equal(f.view.mirrorConnection,current,phase);assert.equal(session.connected,true,phase);assert.equal(f.records.length,count,phase);
+      assert.equal(f.view.mirrorController.mirrorConnection,current,phase);assert.equal(session.connected,true,phase);assert.equal(f.records.length,count,phase);
       if(phase==='list')assert.equal(calls.some(c=>c[1]==='shell'),false);
     }finally{gate.resolve();await f.view.dispose();}
   }
 });
 
 /// 功能点：旧重启请求迟到失败隔离。
-/// 受影响对象：RunningDeviceView 的重启和设备目录刷新。
+/// 受影响对象：MirrorController 的重启与 RunningDeviceView 的设备目录刷新。
 /// 复现路径：Node>=22，挂起重启命令或恢复时的目录查询，切设备后让旧请求失败。
 /// 测试范围：重启命令拒绝、恢复查询拒绝及其界面消息。
 /// 执行入口：node --test tests/view-idle.test.js。
@@ -339,12 +339,12 @@ test('late reboot failures cannot report into another device',async()=>{
       listDevices:async()=>{if(++lists===3&&phase==='restore'){entered.resolve();await gate.promise;}return catalog;}
     });
     try{
-      await f.view.restart();const operation=f.view.reboot('phone');
+      await f.view.restart();const operation=f.view.mirrorController.reboot('phone');
       if(phase==='restore'){await new Promise(resolve=>setImmediate(resolve));clock.advance(2000);}
       await entered.promise;await f.view.select({serial:'two'});
-      const current=f.view.mirrorConnection,count=f.messages.length;
+      const current=f.view.mirrorController.mirrorConnection,count=f.messages.length;
       gate.reject(new Error('旧请求失败'));await operation;
-      assert.equal(f.view.mirrorConnection,current);assert.equal(f.messages.length,count);
+      assert.equal(f.view.mirrorController.mirrorConnection,current);assert.equal(f.messages.length,count);
     }finally{gate.resolve();await f.view.dispose();}
   }
 });
@@ -361,7 +361,7 @@ test('reboot recovery clears the synced selection when the device disconnects ag
   const f=mirror(clock,{adb:async()=> '1',listDevices:async()=>++lists===3?[]:[{serial:'phone',state:'device'}]});
   f.view.selectionChanged=serial=>selections.push(serial);
   try{
-    await f.view.restart();const operation=f.view.reboot('phone');
+    await f.view.restart();const operation=f.view.mirrorController.reboot('phone');
     await new Promise(resolve=>setImmediate(resolve));clock.advance(2000);await operation;
     assert.equal(f.view.serial,undefined);assert.deepEqual(selections,[undefined]);
     assert.equal(f.records.length,1);assert.equal(f.messages.findLast(m=>m.type==='deviceLoading').loading,false);
@@ -374,13 +374,13 @@ test('reboot recovery clears the synced selection when the device disconnects ag
 // 验证：node --test tests/view-idle.test.js。
 test('reboot reconnects its original device after boot completes',async()=>{
   const clock=new Clock(),f=mirror(clock,{adb:async()=> '1'});
-  try{await f.view.restart();const operation=f.view.reboot('phone');await new Promise(resolve=>setImmediate(resolve));clock.advance(2000);await operation;assert.equal(f.records.length,2);assert.equal(f.records[0].connected,false);assert.equal(f.records[1].connected,true);assert.equal(f.records[1].serial,'phone');}
+  try{await f.view.restart();const operation=f.view.mirrorController.reboot('phone');await new Promise(resolve=>setImmediate(resolve));clock.advance(2000);await operation;assert.equal(f.records.length,2);assert.equal(f.records[0].connected,false);assert.equal(f.records[1].connected,true);assert.equal(f.records[1].serial,'phone');}
   finally{await f.view.dispose();}
 });
 
 // 设备从目录消失立即取消旧连接，而不是等闲置计时结束。
 test('device catalog invalidation immediately stops retained mirror resources',async()=>{
-  const clock=new Clock(),f=mirror(clock);try{await f.view.restart();await f.view.applyDeviceViewMode('explorer');f.catalog.length=0;await f.view.refreshDevices();assert.equal(f.records[0].connected,false);assert.equal(f.view.mirrorConnection,undefined);assert.equal(clock.timers.size,0);assert.ok(f.contexts.some(c=>c[0]===undefined&&c[1]===false));}finally{await f.view.dispose();}
+  const clock=new Clock(),f=mirror(clock);try{await f.view.restart();await f.view.applyDeviceViewMode('explorer');f.catalog.length=0;await f.view.refreshDevices();assert.equal(f.records[0].connected,false);assert.equal(f.view.mirrorController.mirrorConnection,undefined);assert.equal(clock.timers.size,0);assert.ok(f.contexts.some(c=>c[0]===undefined&&c[1]===false));}finally{await f.view.dispose();}
 });
 // 共享二进制执行器保持原字节结果和错误，同时将真实连接signal原样交给execFile。
 test('SDK runBuffer preserves bytes errors and child-process cancellation signal',async()=>{
@@ -402,6 +402,6 @@ test('scrcpy startup failure does not fall back to screenshot mode',async()=>{
     await f.view.restart();
     assert.equal(f.messages.some(m=>m.type==='mode'&&m.mode==='screencap'),false);
     assert.equal(f.messages.some(m=>m.type==='error'&&m.text.includes('handshake closed')),true);
-    assert.equal(f.reads,0);assert.equal(f.records.length,1);assert.equal(f.records[0].stops,1);assert.equal(f.view.mirrorConnection,undefined);
+    assert.equal(f.reads,0);assert.equal(f.records.length,1);assert.equal(f.records[0].stops,1);assert.equal(f.view.mirrorController.mirrorConnection,undefined);
   }finally{await f.view.dispose();assert.equal(clock.timers.size,0);}
 });

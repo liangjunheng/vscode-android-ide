@@ -4,6 +4,7 @@ import { registerDeviceManager } from './deviceManager';
 import { RunningDeviceView, DeviceViewMode } from './runningDevices';
 import { DeviceExplorerController } from './deviceExplorer';
 import { LogcatView } from './logcat';
+import { registerProfiler } from './profiler/profiler';
 import { openExtendedControls } from './extendedControls';
 import { AndroidBuildController, Cancelled } from './android-compiler/androidBuild';
 import { registerAndroidDebugging } from './android-debugger/debugging';
@@ -15,8 +16,9 @@ import { ensureAdbServer, stopAdbServer } from './adb-server/adb-server';
 
 let closeDebuggers: (() => Promise<void>) | undefined;
 
-// 注册共享设备区域及配置监听，以延迟只读闭包将 Build 当前选择提供给 Explorer；输入扩展上下文，订阅交其释放，无返回值。
-// 构建状态广播两侧，动作共用一个控制器；node --test tests/build-panel-ui.test.js 断言双向选择/启停接线，tests/device-selection-sync.test.js 断言设备同步；mirror-configuration.test.js覆盖配置接线。
+// 功能：注册共享设备区域、配置监听及独立 Profiler 入口。
+// 输入：扩展上下文；输出：由上下文持有订阅，构建仅接入 Device Tools，Logcat 保持设备同步。
+// 验证：npm test 的 build-panel-ui、device-selection-sync、mirror-configuration 和 profiler-ui。
 export async function activate(ctx: vscode.ExtensionContext) {
   // 初始化唯一运行时上下文，集中管理当前平台和扩展内置依赖。
   initializeRuntimeContext(ctx.extensionPath);
@@ -50,7 +52,7 @@ export async function activate(ctx: vscode.ExtensionContext) {
   const nativeMirror = vscode.workspace.getConfiguration('android-ide').get<boolean>('nativeMirror', false);
   /**
    * 功能：分派面板动作，不把正常取消或已显示的 JDK 错误作为错误回包。
-   * 输入：Device Tools 或 Logcat 的动作、设备和可选刷新来源。
+   * 输入：Device Tools 的动作、设备和可选刷新来源。
    * 输出：保留构建快照，真实业务或清理错误继续交给原视图。
    * 验证：node --test tests/build-panel-ui.test.js tests/android-build.test.js。
    */
@@ -58,8 +60,9 @@ export async function activate(ctx: vscode.ExtensionContext) {
     if (!(error instanceof GradleJdkError) && !(error instanceof Cancelled)) throw error;
   });
   const running = new RunningDeviceView(ctx.extensionPath, handlePanelBuild, preference, serial => logcat.select(serial), explorer, nativeMirror);
-  const build = new AndroidBuildController(message => { running.publishBuildState(message); logcat.publishBuildState(message); }, ctx.extensionPath, ctx.workspaceState);
-  const logcat = new LogcatView(ctx.extensionPath, serial => running.select(serial ? { serial } : undefined), handlePanelBuild);
+  const build = new AndroidBuildController(message => running.publishBuildState(message), ctx.extensionPath, ctx.workspaceState);
+  const logcat = new LogcatView(ctx.extensionPath, serial => running.select(serial ? { serial } : undefined));
+  registerProfiler(ctx);
   /**
    * 功能：将设置相关失败送到 Device Tools 状态栏，其他激活和命令错误保持原提示。
    * 输入：异常；Gradle 模型自身的 JDK 诊断已写入构建快照。

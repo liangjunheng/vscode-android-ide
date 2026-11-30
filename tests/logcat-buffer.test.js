@@ -196,11 +196,11 @@ test('identical headers stay independent through ingestion rendering and search'
     vm.runInContext('st.fmt=' + JSON.stringify(fmt), ctx);
     for (const [i,msg] of ['first','second','third','multi'].entries()) {
       const text = vm.runInContext('rowHtml(' + i + ')',ctx).replace(/<[^>]*>/g,'');
-      assert.equal(text, (fmt === 'standard' ? [header.ts,'123-456',header.tag,header.pkg,'I',msg] : [header.ts.slice(11),'I',header.tag,msg]).join('\t'));
+      assert.equal(text, (fmt === 'standard' ? [header.ts,'123-456',header.tag,header.pkg,'I',msg] : [header.ts.slice(11),'456','I',header.tag,msg]).join('\t'));
       assert.ok(vm.runInContext('rowFields(' + i + ')',ctx).includes(header.tag));
     }
     const continuation = vm.runInContext('rowHtml(4)',ctx).replace(/<[^>]*>/g,'');
-    assert.equal(continuation, (fmt === 'standard' ? ['','','','','','continued'] : ['','','','continued']).join('\t'));
+    assert.equal(continuation, (fmt === 'standard' ? ['','','','','','continued'] : ['','','','','continued']).join('\t'));
     assert.equal(vm.runInContext('rowFields(4).join()',ctx),'continued');
   }
 });

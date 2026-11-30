@@ -15,6 +15,7 @@ const vm = require('node:vm');
 const { transformSync } = require('esbuild');
 const pkg = require('../package.json');
 const runningSource = fs.readFileSync(path.join(__dirname, '../src/runningDevices.ts'), 'utf8');
+const mirrorScript = fs.readFileSync(path.join(__dirname, '../media/scrcpy/main.js'), 'utf8');
 
 // 在现有 Node 运行器中转译实际 TS 模块；只替换宿主/设备依赖，不新增生产导出。
 function load(name, dependencies) {
@@ -22,7 +23,7 @@ function load(name, dependencies) {
   const module = { exports: {} };
   vm.runInNewContext(transformSync(src, { loader: 'ts', format: 'cjs' }).code, {
     module, exports: module.exports, Buffer, console, process, AbortController, setTimeout, clearTimeout, setInterval, clearInterval,
-    require: (id) => id === './autoConfig' || id === '../autoConfig' ? require('./auto-config-loader.cjs')() : id.endsWith('/runtimeContext') ? require('./runtime-context-loader.cjs')(dependencies) : Object.hasOwn(dependencies, id) ? dependencies[id] : require(id),
+    require: id => id === './scrcpy/mirrorController' ? require('./mirror-controller-loader.cjs')(dependencies) : id === './autoConfig' || id === '../autoConfig' ? require('./auto-config-loader.cjs')() : id.endsWith('/runtimeContext') ? require('./runtime-context-loader.cjs')(dependencies) : id === './profiler/profiler' ? load('profiler/profiler', dependencies) : Object.hasOwn(dependencies, id) ? dependencies[id] : require(id),
   });
   return module.exports;
 }
@@ -31,14 +32,14 @@ function load(name, dependencies) {
 // npm test：执行真实 select/restart/refreshDevices，替换流启动依赖；断言旧流停止、所选串号、空选择、掉线和错误传播。
 test('mirror selection clears previous frames and never falls back to another phone', async () => {
   let devices = [{ serial: 'phone', state: 'device' }, { serial: 'other', state: 'device' }], failure;
-  const { RunningDeviceView } = load('runningDevices', { vscode: { commands: { executeCommand: async (...args) => commands.push(args) }, workspace: { getConfiguration: () => ({ get: () => 150 }) } }, './sdk': { listDevices: async () => { if (failure) throw failure; return devices; } }, './emulatorGrpc': {}, './scrcpy': {}, './skin': { skinForAvd: () => undefined } });
+  const { RunningDeviceView } = load('runningDevices', { vscode: { commands: { executeCommand: async (...args) => commands.push(args) }, workspace: { getConfiguration: () => ({ get: () => 150 }) } }, './sdk': { listDevices: async () => { if (failure) throw failure; return devices; } }, './scrcpy/emulatorGrpc': {}, './scrcpy/scrcpy': {}, './scrcpy/skin': { skinForAvd: () => undefined } });
   const mirror = new RunningDeviceView('');
   const messages = [], started = [], commands = [];
   let stopped = 0;
   mirror.view = { visible: true, webview: { postMessage: (m) => messages.push(m) } };
-  mirror.pickMode = () => 'screencap';
-  mirror.startScrcpy = () => { started.push(mirror.serial); mirror.loop = {}; };
-  mirror.session = { stop: () => stopped++ };
+  mirror.mirrorController.pickMode = () => 'screencap';
+  mirror.mirrorController.startScrcpy = () => { started.push(mirror.serial); mirror.mirrorController.loop = {}; };
+  mirror.mirrorController.session = { stop: () => stopped++ };
   await mirror.select({ serial: 'phone' });
   assert.equal(stopped, 1);
   assert.equal(messages.find((m) => m.type === 'devices').devices.length, 0);
@@ -88,14 +89,15 @@ test('title selector replaces device list and registers only the mirror view', a
     assert.ok(svg.includes(themeColors[theme]));
     assert.doesNotMatch(svg, /currentColor|transform=|scale\(/);
   }
-  const panelIcon = fs.readFileSync(path.join(__dirname, '..', pkg.contributes.viewsContainers.panel[0].icon), 'utf8');
+  const panelIcon = fs.readFileSync(path.join(__dirname, '..', pkg.contributes.viewsContainers.panel.find(item => item.id === 'androidLogcat').icon), 'utf8');
   assert.match(panelIcon, /<svg width="22" height="22" viewBox="0 0 22 22"/);
   assert.match(panelIcon, /currentColor/);
   assert.doesNotMatch(panelIcon, /transform=|scale\(/);
-  assert.equal(menus.find(m => m.command === 'android-ide.showLogcat').group, 'navigation@3');
-  assert.equal(menus.find(m => m.command === 'android-ide.refresh').group, 'navigation@4');
+  assert.equal(menus.find(m => m.command === 'android-ide.showProfiler').group, 'navigation@3');
+  assert.equal(menus.find(m => m.command === 'android-ide.showLogcat').group, 'navigation@4');
+  assert.equal(menus.find(m => m.command === 'android-ide.refresh').group, 'navigation@5');
   assert.match(runningSource, /id=\"open-dm\"/);
-  assert.match(runningSource, /send\(\{type:'openDM'\}\)/);
+  assert.match(mirrorScript, /send\(\{type:'openDM'\}\)/);
   const panelCss = fs.readFileSync(path.join(__dirname, '../media/build-panel.css'), 'utf8');
   assert.match(panelCss, /#tab\{[^}]*height:29px[^}]*border:1px solid var\(--vscode-dropdown-border[^}]*border-radius:4px/);
   assert.match(panelCss, /#dev::picker\(select\)\{position-anchor:--device-row;width:anchor-size\(width\)/);
@@ -111,8 +113,8 @@ test('title selector replaces device list and registers only the mirror view', a
   const context = { extensionPath: '', subscriptions: [] };
   // UI只观察注册边界；公开配置和引擎连接交调试模块独立覆盖，不加载原生适配器。
   const debugging = { registerAndroidDebugging: (ctx, selectedPackage) => { debuggingRegistrations.push([ctx, selectedPackage]); return { async dispose() {} }; } };
-  load('extension', { './deviceExplorer': { DeviceExplorerController: class { async setContext() {} async handle() {} async dispose() {} } }, './androidBuild': { AndroidBuildController: class { constructor() { this.refreshes = 0; } async initialize() {} async handle(message) { buildActions.push(message.action); if (message.action === 'refresh') this.refreshes++; } dispose() {} currentNativeDebugMetadata() {} currentProjectRoot() { return undefined; } } }, vscode, './android-debugger/debugging': debugging, './android-debugger/jvm-debugger/adapter': { registerJvmDebugger: ctx => { jvmRegistrations.push(ctx); } }, './deviceManager': { registerDeviceManager() {} }, './runningDevices': { RunningDeviceView: Running }, './logcat': { LogcatView: class {} }, './extendedControls': {}, './androidSdkSetting': { async selectAndroidSdkRoot() {} }, './gradleJavaHome': { async ensureGradleJavaHome() {}, async selectGradleJavaHome() {}, GradleJdkError: class extends Error {} } }).activate(context);
-  assert.deepEqual(views, ['android-ide.runningDevice', 'android-ide.logcat']);
+  await load('extension', { './deviceExplorer': { DeviceExplorerController: class { async setContext() {} async handle() {} async dispose() {} } }, './android-compiler/androidBuild': { AndroidBuildController: class { constructor() { this.refreshes = 0; } async initialize() {} async handle(message) { buildActions.push(message.action); if (message.action === 'refresh') this.refreshes++; } dispose() {} currentNativeDebugMetadata() {} currentProjectRoot() { return undefined; } } }, vscode, './android-debugger/debugging': debugging, './android-debugger/jvm-debugger/adapter': { registerJvmDebugger: ctx => { jvmRegistrations.push(ctx); } }, './deviceManager': { registerDeviceManager() {} }, './runningDevices': { RunningDeviceView: Running }, './logcat': { LogcatView: class {} }, './extendedControls': {}, './androidSdkSetting': { async selectAndroidSdkRoot() {} }, './android-compiler/gradleJavaHome': { async ensureGradleJavaHome() {}, async selectGradleJavaHome() {}, GradleJdkError: class extends Error {} }, './adb-server/adb-server': { async ensureAdbServer() {} } }).activate(context);
+  assert.deepEqual(views, ['android-ide.profiler', 'android-ide.runningDevice', 'android-ide.logcat']);
   assert.deepEqual(pkg.contributes.debuggers.map(debuggerContribution => debuggerContribution.type), ['android-jvm', 'android-debug']);
   for (const command of pkg.contributes.commands) assert.ok(!command.command.startsWith('android-tools.'), command.command);
   assert.ok(Object.keys(handlers).every(command => !command.startsWith('android-tools.')));
@@ -197,11 +199,10 @@ test('SDK discovers PATH adb and preserves device states and errors', async () =
 
 // npm test：在 VM 中执行实际 renderDevices，断言当前名称、全部设备、不可用状态和空态，并验证选择消息绑定。
 test('device dropdown renders all devices and selection bridge', () => {
-  const start = runningSource.indexOf('function renderDevices(m){');
-  const end = runningSource.indexOf("addEventListener('message'", start);
+  const start = mirrorScript.indexOf('function renderDevices(m){');
+  const end = mirrorScript.indexOf("addEventListener('message'", start);
   assert.ok(start >= 0 && end > start);
-  let fn = runningSource.slice(start, end);
-  fn = fn.replace(/\$\{JSON.stringify\(icons\['([^']+)'\]\)\}/g, (_, key) => JSON.stringify(key));
+  const fn = mirrorScript.slice(start, end);
   const options = [], sent = [];
   let empty, clears = 0;
   const labelButton = { tagName: 'BUTTON' };
@@ -214,7 +215,7 @@ test('device dropdown renders all devices and selection bridge', () => {
       createElement: () => ({ value: '', textContent: '', disabled: false, title: '' }),
     },
     ctx: { clearRect() { clears++; } }, send: m => sent.push(m), img: nodes.screen, msg: nodes.msg, dev, tdot: nodes.tdot,
-    JSON, icons: {}, cv: { width: 100, height: 200 },
+    deviceIcons: { 'physical-dark': 'physical-dark', 'physical-light': 'physical-light', 'virtual-dark': 'virtual-dark', 'virtual-light': 'virtual-light' }, cv: { width: 100, height: 200 },
   };
   const vmCtx = { ...ctx, input: { serial: 'phone', devices: [
     { serial: 'phone', label: 'Phone', state: 'device', physical: true },
@@ -228,7 +229,7 @@ test('device dropdown renders all devices and selection bridge', () => {
   assert.equal(dev.title, 'Phone (phone)');
   assert.equal(empty, false);
   assert.equal(nodes['tic-d'].innerHTML, 'physical-dark');
-  const change = runningSource.match(/dev\.onchange=[^;]+;/)[0];
+  const change = mirrorScript.match(/dev\.onchange=[^;]+;/)[0];
   vm.runInNewContext(change, vmCtx);
   dev.value = 'emu';
   dev.onchange();
@@ -237,28 +238,28 @@ test('device dropdown renders all devices and selection bridge', () => {
   vm.runInNewContext(fn + '\nrenderDevices({...input, serial: \"emu\"});', vmCtx);
   assert.equal(dev.title, 'Pixel (emu)');
   assert.equal(nodes['tic-d'].innerHTML, 'virtual-dark');
-  assert.match(runningSource, /dev\.onchange=\(\)=>send\(\{type:'select',serial:dev\.value\}\)/);
+  assert.match(mirrorScript, /dev\.onchange=\(\)=>send\(\{type:'select',serial:dev\.value\}\)/);
   vm.runInNewContext(fn + '\nrenderDevices({ devices: [], serial: undefined });', vmCtx);
   assert.equal(options[0].textContent, 'No devices');
   assert.equal(dev.value, '');
   assert.equal(empty, true);
   assert.equal(clears, 1);
-  const link = runningSource.match(/document\.getElementById\('open-dm'\)\.onclick=[^;]+;/)[0];
+  const link = mirrorScript.match(/document\.getElementById\('open-dm'\)\.onclick=[^;]+;/)[0];
   nodes['open-dm'] = {};
   vm.runInNewContext(link, vmCtx);
   nodes['open-dm'].onclick();
   assert.equal(sent.at(-1).type, 'openDM');
-  assert.match(runningSource, /send\(\{type:'openDM'\}\)/);
+  assert.match(mirrorScript, /send\(\{type:'openDM'\}\)/);
 });
 
 // npm test：实际执行后台选择消息，断言切换到指定设备及清空选择后不启动其他设备。
 test('dropdown selection messages switch the actual mirrored serial', async () => {
-  const { RunningDeviceView } = load('runningDevices', { vscode: {}, './sdk': { listDevices: async () => [{ serial: 'one', state: 'device' }, { serial: 'two', state: 'device' }] }, './emulatorGrpc': {}, './scrcpy': {}, './skin': { skinForAvd: () => undefined } });
+  const { RunningDeviceView } = load('runningDevices', { vscode: {}, './sdk': { listDevices: async () => [{ serial: 'one', state: 'device' }, { serial: 'two', state: 'device' }] }, './scrcpy/emulatorGrpc': {}, './scrcpy/scrcpy': {}, './scrcpy/skin': { skinForAvd: () => undefined } });
   const mirror = new RunningDeviceView('');
   const started = [], messages = [];
   mirror.view = { visible: true, webview: { postMessage: m => messages.push(m) } };
-  mirror.pickMode = () => 'screencap';
-  mirror.startScrcpy = () => { started.push(mirror.serial); mirror.loop = {}; };
+  mirror.mirrorController.pickMode = () => 'screencap';
+  mirror.mirrorController.startScrcpy = () => { started.push(mirror.serial); mirror.mirrorController.loop = {}; };
   await mirror.onMessage({ type: 'select', serial: 'one' });
   await mirror.onMessage({ type: 'select', serial: 'two' });
   assert.deepEqual(started, ['one', 'two']);

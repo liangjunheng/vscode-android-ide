@@ -98,7 +98,7 @@ test('machine specific paths are absent from VSCode settings', () => {
 });
 
 // 执行真实 activate 和设备命令注册；无 VS Code/设备依赖，断言清单引用一致且不存在旧前缀别名。
-test('runtime registers only android-ide commands and views', () => {
+test('runtime registers only android-ide commands and views', async () => {
   const commands = new Set(), views = new Set(), contexts = [];
   const vscode = {
     workspace: {
@@ -121,7 +121,7 @@ test('runtime registers only android-ide commands and views', () => {
   function load(file, deps) {
     const module = { exports: {} };
     vm.runInNewContext(transformSync(fs.readFileSync(path.join(__dirname, '../src', file), 'utf8'), { loader: 'ts', format: 'cjs' }).code,
-      { module, exports: module.exports, require: id => id === './runtimeContext' ? require('./runtime-context-loader.cjs')() : Object.hasOwn(deps, id) ? deps[id] : require(id) });
+      { module, exports: module.exports, require: id => id === './runtimeContext' ? require('./runtime-context-loader.cjs')() : id === './profiler/profiler' ? load('profiler/profiler.ts', { vscode }) : Object.hasOwn(deps, id) ? deps[id] : require(id) });
     return module.exports;
   }
   class Provider { async initialize() {} currentProjectRoot() { return undefined; } }
@@ -129,10 +129,11 @@ test('runtime registers only android-ide commands and views', () => {
   const extension = load('extension.ts', {
     vscode, './android-debugger/debugging': { registerAndroidDebugging: () => ({ async dispose() {} }) }, './deviceManager': deviceManager,
     './runningDevices': { RunningDeviceView: Provider }, './deviceExplorer': { DeviceExplorerController: Provider },
-    './androidBuild': { AndroidBuildController: Provider }, './logcat': { LogcatView: Provider },
-    './extendedControls': {}, './androidSdkSetting': { async selectAndroidSdkRoot() {} }, './gradleJavaHome': { async ensureGradleJavaHome() {} }, './android-debugger/jvm-debugger/adapter': { registerJvmDebugger() {} },
+    './android-compiler/androidBuild': { AndroidBuildController: Provider }, './logcat': { LogcatView: Provider },
+    './extendedControls': {}, './androidSdkSetting': { async selectAndroidSdkRoot() {} }, './android-compiler/gradleJavaHome': { async ensureGradleJavaHome() {} }, './android-debugger/jvm-debugger/adapter': { registerJvmDebugger() {} },
+    './adb-server/adb-server': { async ensureAdbServer() {} },
   });
-  extension.activate({ extensionPath: '', subscriptions: [] });
+  await extension.activate({ extensionPath: '', subscriptions: [] });
   assert.deepEqual(contexts, []);
   const p = require('../package.json');
   for (const id of commands) assert.ok(id.startsWith('android-ide.'), id);
@@ -141,9 +142,10 @@ test('runtime registers only android-ide commands and views', () => {
   assert.deepEqual([...views].sort(), declared);
   for (const id of views) assert.ok(id.startsWith('android-ide.'), id);
   const more = p.contributes.menus['view/title'].find(menu => menu.submenu === 'android-ide.more');
-  assert.equal(more.group, 'navigation@5');
-  assert.equal(p.contributes.menus['view/title'].find(menu => menu.command === 'android-ide.showLogcat').group, 'navigation@3');
-  assert.equal(p.contributes.menus['view/title'].find(menu => menu.command === 'android-ide.refresh').group, 'navigation@4');
+  assert.equal(more.group, 'navigation@6');
+  assert.equal(p.contributes.menus['view/title'].find(menu => menu.command === 'android-ide.showProfiler').group, 'navigation@3');
+  assert.equal(p.contributes.menus['view/title'].find(menu => menu.command === 'android-ide.showLogcat').group, 'navigation@4');
+  assert.equal(p.contributes.menus['view/title'].find(menu => menu.command === 'android-ide.refresh').group, 'navigation@5');
   assert.equal(p.contributes.submenus.find(menu => menu.id === more.submenu).icon, '$(ellipsis)');
   assert.deepEqual(p.contributes.menus[more.submenu].map(menu => menu.command), ['android-ide.gradleSetting', 'android-ide.androidSdkSetting']);
   assert.deepEqual(p.contributes.menus[more.submenu].map(menu => menu.group), ['settings@1', 'settings@2']);
@@ -180,7 +182,7 @@ test('emulator launch arguments read android-ide configuration', async () => {
 
 // 无设备执行截图定时器入口，输入新配置的间隔；断言立即首帧、定时周期及句柄归属，不运行真实计时器。
 test('screenshot fallback reads android-ide capture interval', () => {
-  const source = fs.readFileSync(path.join(__dirname, '../src/runningDevices.ts'), 'utf8');
+  const source = fs.readFileSync(path.join(__dirname, '../src/scrcpy/mirrorController.ts'), 'utf8');
   const start = source.indexOf('  private startScreencap() {');
   const end = source.indexOf(String.fromCharCode(10) + '  }', start);
   assert.ok(start >= 0 && end > start);

@@ -54,7 +54,8 @@ async function connect(url, signal) {
   };
 }
 
-// 读取真实 w.html 静态模板并剔除 CSP/动态资源链接；原样读取生产脚本、CSS 与实际图标。
+// 功能：读取 Logcat 生产模板、脚本、CSS 和图标，替换宿主资源链接供 Edge 运行。
+// 验证：本文件 Logcat format toolbar、dropdown 与真实浏览器回归；夹具不加载 Device Tools 构建脚本。
 async function fixture() {
   const source = await fs.readFile(path.join(root, 'src/logcat.ts'), 'utf8');
   const start = source.indexOf('w.html = `'), end = source.indexOf('`;', start);
@@ -69,7 +70,7 @@ async function fixture() {
   }
   const css = await fs.readFile(path.join(root, 'media/logcat/main.css'), 'utf8') + await fs.readFile(path.join(root, 'media/dropdowns.css'), 'utf8')
     + (await fs.readFile(path.join(root, 'media/codicons/codicon.css'), 'utf8')).replace(/url\([^)]*\)/g, 'url(data:font/ttf;base64,' + (await fs.readFile(path.join(root, 'media/codicons/codicon.ttf'))).toString('base64') + ')');
-  const scripts = [await fs.readFile(path.join(root, 'media/build-panel.js'), 'utf8'), ...await Promise.all(['filter.js', 'buffer.js', 'main.js'].map(name => fs.readFile(path.join(root, 'media/logcat', name), 'utf8')))];
+  const scripts = await Promise.all(['filter.js', 'buffer.js', 'main.js'].map(name => fs.readFile(path.join(root, 'media/logcat', name), 'utf8')));
   return { html, icons, css, scripts };
 }
 
@@ -78,8 +79,10 @@ async function fixture() {
 async function deviceToolsFixture() {
   const source = await fs.readFile(path.join(root, 'src/runningDevices.ts'), 'utf8');
   const icons = {};
-  for (const name of await fs.readdir(path.join(root, 'media/icons'))) {
-    if (name.endsWith('.svg')) icons[name.slice(0, -4)] = await fs.readFile(path.join(root, 'media/icons', name), 'utf8');
+  for (const dir of ['media/icons', 'media/scrcpy']) {
+    for (const name of await fs.readdir(path.join(root, dir))) {
+      if (name.endsWith('.svg')) icons[name.slice(0, -4)] = await fs.readFile(path.join(root, dir, name), 'utf8');
+    }
   }
   const start = source.indexOf('<div id="tabs"'), end = source.indexOf('<script>', start);
   assert.ok(start >= 0 && end > start, '找到生产 Device Tools 完整静态模板');
@@ -88,7 +91,7 @@ async function deviceToolsFixture() {
   assert.ok(!markup.includes('${'), '生产模板图标全部解析');
   const iconsCSS = (await fs.readFile(path.join(root, 'media/codicons/codicon.css'), 'utf8')).replace(/url\([^)]*\)/g,
     'url(data:font/ttf;base64,' + (await fs.readFile(path.join(root, 'media/codicons/codicon.ttf'))).toString('base64') + ')');
-  const css = iconsCSS + source.slice(source.indexOf('<style>') + 7, source.indexOf('</style>'))
+  const css = iconsCSS + source.slice(source.indexOf('<style>') + 7, source.indexOf('</style>')) + await fs.readFile(path.join(root, 'media/scrcpy/main.css'), 'utf8')
     + await fs.readFile(path.join(root, 'media/build-panel.css'), 'utf8') + await fs.readFile(path.join(root, 'media/dropdowns.css'), 'utf8');
   const panel = await fs.readFile(path.join(root, 'media/build-panel.js'), 'utf8');
   return {
@@ -290,7 +293,7 @@ async function browser(t, data, signal) {
   const page = await browserBase(t, data, signal);
   assert.equal(await page.evaluate('window.__hostMessages[0].type'), 'ready');
   await page.post({type:'init',icons:data.icons,mine:['com.browser.fixture'],maxBytes:1048576});
-  await page.post({type:'devices',list:[{serial:'browser-fixture',model:'Browser fixture',state:'device'}],serial:'browser-fixture'});
+  await page.post({type:'devices',serial:'browser-fixture'});
   await page.post({type:'reset'});
   return page;
 }
@@ -392,12 +395,13 @@ test('Device Tools browser clips long device labels', {skip:!enabled,timeout:600
   const data=await fixture(),page=await browser(t,data,c.signal),source=await fs.readFile(path.join(root,'src/runningDevices.ts'),'utf8');
   const markup=source.slice(source.indexOf('<div id="tabs"'),source.indexOf('<section id="device-explorer"')).replace(/\$\{icons\['([^']+)'\]\}/g,(_,k)=>data.icons[k]);
   const css=source.slice(source.indexOf('<style>')+7,source.indexOf('</style>'))+await fs.readFile(path.join(root,'media/build-panel.css'),'utf8')+await fs.readFile(path.join(root,'media/dropdowns.css'),'utf8');
-  const start=source.indexOf('function renderDevices(m){'),render=source.slice(start,source.indexOf("addEventListener('message'",start)).replace(/\$\{JSON.stringify\(icons\['([^']+)'\]\)\}/g,(_,k)=>JSON.stringify(data.icons[k]));
+  const script=await fs.readFile(path.join(root,'media/scrcpy/main.js'),'utf8');
+  const start=script.indexOf('function renderDevices(m){'),render=script.slice(start,script.indexOf("addEventListener('message'",start));
   await page.evaluate('document.body.innerHTML='+JSON.stringify(markup+'<span id="msg"></span><img id="screen"><canvas id="cv"></canvas>')+';document.head.appendChild(Object.assign(document.createElement("style"),{textContent:'+JSON.stringify(css)+'}))');
   for(const theme of ['dark','light'])for(const width of [240,283,480]){
     await page.viewport(width);await page.evaluate('document.body.className='+JSON.stringify('vscode-'+theme)+';document.body.style.setProperty("--vscode-focusBorder","#007acc");document.body.style.setProperty("--vscode-dropdown-border","#555")');
     for(const devices of [[{serial:'fixture-device-with-long-serial',label:'Android development device with a long readable name',state:'device',physical:true}],[],[{serial:'emulator-5554',label:'Android development device with a long readable name',state:'device',physical:false}]]){
-      await page.evaluate('(()=>{const dev=document.getElementById("dev"),tdot=document.getElementById("tdot"),msg=document.getElementById("msg"),img=document.getElementById("screen"),cv=document.getElementById("cv"),ctx=cv.getContext("2d");'+render+';renderDevices('+JSON.stringify({devices,serial:devices[0]?.serial})+')})()');await page.frames();
+      await page.evaluate('(()=>{const dev=document.getElementById("dev"),tdot=document.getElementById("tdot"),msg=document.getElementById("msg"),img=document.getElementById("screen"),cv=document.getElementById("cv"),ctx=cv.getContext("2d"),deviceIcons='+JSON.stringify(data.icons)+';'+render+';renderDevices('+JSON.stringify({devices,serial:devices[0]?.serial})+')})()');await page.frames();
       await page.evaluate('document.activeElement?.blur()');await page.mouse('mouseMoved',width-1,700);await page.frames();
       const b=await page.evaluate('(()=>{const s=document.getElementById("dev"),l=s.querySelector("selectedcontent"),r=s.getBoundingClientRect(),t=l.getBoundingClientRect(),a=getComputedStyle(s,"::picker-icon"),c=getComputedStyle(s);return{count:s.querySelectorAll("selectedcontent").length,text:l.textContent,selected:s.selectedOptions[0].textContent,width:t.width,right:t.right,selectRight:r.right,tabRight:document.getElementById("tab").getBoundingClientRect().right,arrowLeft:r.right-parseFloat(c.paddingRight)-parseFloat(a.width),clip:getComputedStyle(l).overflow,ellipsis:getComputedStyle(l).textOverflow,scroll:l.scrollWidth,client:l.clientWidth}})()');
       assert.equal(b.count,1);assert.equal(b.text,b.selected);assert.ok(b.width>0,JSON.stringify(b));assert.ok(b.selectRight<=b.tabRight,JSON.stringify(b));assert.ok(b.right+7<=b.arrowLeft,JSON.stringify(b));assert.equal(b.clip,'hidden');assert.equal(b.ellipsis,'ellipsis');
@@ -1158,82 +1162,98 @@ test('variant capabilities', { skip: !enabled, timeout: 60000 }, async t => {
 });
 
 /**
- * 功能点：Logcat 格式和运行组在窄屏换行后仍完整可读并共享宿主能力。
- * 受影响对象：生产 Logcat 模板、main.css、dropdowns.css、格式标签、设备选择、运行组、过滤框及计数。
- * 复现路径：启用 Edge 浏览器夹具，投递显式能力，切换 Standard/Compact、深浅主题及 240/283/800/1440px 宽度。
- * 测试范围：格式文字完整、26px Run、同排分隔或异排无重叠、过滤计数对齐、选择单次消息、忙碌与失败恢复。
- * 执行入口：LOGCAT_BROWSER=1 node --test --test-name-pattern="format and build controls" tests/logcat-browser.test.js。
- * 预期结果：各控件完整进入视口，换行不缩小点击区域，不减少格式或运行模式语义。
- * 判据：几何、文本、能力、动作与页面无异常断言全部通过；截图供人工核对。
+ * 功能点：Logcat 工具栏从 Format 开始，无设备、变体、Run 或组尾留白。
+ * 受影响对象：生产 Logcat 模板、样式、Format、过滤区、计数和设备空态。
+ * 复现路径：用 Edge 加载生产资源，切换两种格式和主题、240/283/800/1440px 宽度，模拟设备断开。
+ * 测试范围：头部子项、正常内边距、窄屏换行、标签完整、计数对齐、设备空态和宿主消息。
+ * 执行入口：LOGCAT_BROWSER=1 node --test --test-name-pattern="Logcat format toolbar" tests/logcat-browser.test.js。
+ * 预期结果：Format 紧贴头部原有内边距，过滤区和计数保留，设备状态可更新且不触发构建同步。
+ * 判据：结构、几何、空态和零异常断言通过，800px 输出深浅截图。
  */
-test('Logcat format and build controls stay readable and share host state', { skip: !enabled, timeout: 60000 }, async t => {
-  const controller = new AbortController(), deadline = setTimeout(() => controller.abort(new Error('Build controls browser deadline')), 45000);
-  t.after(() => clearTimeout(deadline));
-  const page = await browser(t, await fixture(), controller.signal);
-  const state = { type: 'buildState', projects: [{ id: 'root', label: 'Gradle root' }], project: 'root', targets: [{ id: ':app:Debug', label: 'app | Debug', kind: 'application', buildable: true, debuggable: true, installable: true }, { id: ':app:Release', label: 'app | Release', kind: 'application', buildable: true, debuggable: false, installable: true }], target: ':app:Debug', targetBuildable: true, targetDebuggable: true, targetInstallable: true, runMode: 'run', runModes: [{ id: 'run', label: 'app | Debug', action: 'run' }, { id: 'debug-0', label: 'Android: Native debug', action: 'debug' }], busy: false, running: false, status: 'Ready' };
-  await page.post(state);
-  await page.post({ type: 'devices', list: [{ serial: 'phone', model: 'T951K API 35 long device name', state: 'device' }], serial: 'phone' });
-  assert.equal(await page.evaluate('window.__hostMessages.filter(m=>m.type==="buildPanel"&&m.action==="sync").length'), 1);
+test('Logcat format toolbar starts at the left without removed controls', { skip: !enabled, timeout: 60000 }, async t => {
+  const page = await browser(t, await fixture(), AbortSignal.timeout(45000));
+  assert.deepEqual(await page.evaluate('Array.from(document.querySelector("#header").children, e => e.id)'), ['fmt', 'filter-controls']);
+  assert.equal(await page.evaluate('document.querySelector("#empty").textContent'), 'Waiting for logs...');
   for (const theme of ['dark', 'light']) for (const width of [240, 283, 800, 1440]) {
     await page.viewport(width);
     await page.evaluate('document.body.className=' + JSON.stringify('vscode-' + theme));
-    for (const format of ['standard', 'compact']) {
-      await page.evaluate('(()=>{const fmt=document.getElementById("fmt");fmt.value=' + JSON.stringify(format) + ';fmt.dispatchEvent(new Event("change"))})()');
-      await page.frames();
-      const label = await page.evaluate('(()=>{const s=document.getElementById("fmt"),l=s.querySelector("selectedcontent"),r=s.getBoundingClientRect(),b=l.getBoundingClientRect();return {text:l.textContent,scroll:l.scrollWidth,client:l.clientWidth,left:r.left,right:r.right,top:r.top,bottom:r.bottom,label:b.width}})()');
-      assert.equal(label.text, format === 'standard' ? 'Standard' : 'Compact');
-      assert.ok(label.label > 0 && label.scroll <= label.client + 1, JSON.stringify(label));
-      assert.ok(label.left >= 0 && label.right <= width && label.bottom <= 720, JSON.stringify(label));
+    for (const value of ['standard', 'compact']) {
+      await page.format(value);
+      const layout = await page.evaluate(`(() => {
+        const box = id => document.getElementById(id).getBoundingClientRect().toJSON();
+        const header = document.getElementById('header');
+        const label = document.querySelector('#fmt selectedcontent');
+        return { header: box('header'), inset: parseFloat(getComputedStyle(header).paddingLeft), label: label.textContent,
+          fits: label.clientWidth > 0 && label.scrollWidth <= label.clientWidth + 1,
+          format: box('fmt'), filter: box('filterbox'), count: box('count') };
+      })()`);
+      const { header, inset, label, fits, format, filter, count } = layout;
+      assert.equal(label, value === 'standard' ? 'Standard' : 'Compact');
+      assert.ok(fits && Math.abs(format.left - header.left - inset) < 1, JSON.stringify(layout));
+      assert.equal(format.height, 28);
+      assert.equal(filter.height, 28);
+      for (const bounds of [format, filter, count]) assert.ok(bounds.width > 0 && bounds.left >= 0 && bounds.right <= width + 1);
+      if (format.top === filter.top) assert.ok(Math.abs(filter.left - format.right - 6) < 1, JSON.stringify(layout));
+      else assert.ok(filter.top >= format.bottom, JSON.stringify(layout));
+      assert.ok(Math.abs(count.left - filter.right - 6) < 1 && count.top >= filter.top && count.bottom <= filter.bottom, JSON.stringify(layout));
     }
-    const layout = await page.evaluate('(()=>{const ids=["dev","logcat-build","build-run-mode","build-run","fmt","filterbox"],rects=ids.map(id=>{const r=document.getElementById(id).getBoundingClientRect();return {id,left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width}});return {rects,overflow:document.documentElement.scrollWidth>innerWidth}})()');
-    assert.equal(layout.overflow, false, JSON.stringify(layout));
-    for (const r of layout.rects) assert.ok(r.width > 0 && r.left >= 0 && r.right <= width + 1 && r.bottom <= 720, JSON.stringify(r));
-    const [device, group, mode, run, format, filter] = layout.rects;
-    assert.equal(format.bottom - format.top, 28);
-    assert.equal(filter.bottom - filter.top, 28);
-    const count = await page.evaluate('(()=>{const r=document.getElementById("count").getBoundingClientRect();return {left:r.left,top:r.top,bottom:r.bottom,align:getComputedStyle(document.getElementById("count")).textAlign}})()');
-    assert.ok(Math.abs(count.left - filter.right - 6) < 1, JSON.stringify({filter,count}));
-    assert.ok(count.top >= filter.top && count.bottom <= filter.bottom, JSON.stringify({filter,count}));
-    assert.equal(count.align, 'start');
-    assert.equal(run.width, 26);
-    if (width >= 800) {
-      assert.ok(Math.abs(device.width / 220 - 2 / 3) < .005, JSON.stringify(layout));
-      assert.ok(Math.abs(mode.width / 218 - 2 / 3) < .005, JSON.stringify(layout));
-    }
-    assert.ok(group.top >= device.bottom || group.left >= device.right, JSON.stringify(layout));
-    assert.ok(mode.left >= group.left && mode.right <= run.left && run.right <= group.right, JSON.stringify(layout));
-    assert.ok(group.right - run.right >= 12, JSON.stringify(layout));
-    if (Math.abs(format.top - run.top) < 4) assert.ok(format.left - run.right >= 18, JSON.stringify(layout));
-    else assert.ok(format.top >= group.bottom || format.bottom <= group.top, '格式换行后不得与运行组重叠：' + JSON.stringify(layout));
-    for (let index = 0; index < layout.rects.length; index++) for (const other of layout.rects.slice(index + 1)) {
-      const current = layout.rects[index];
-      if (current.id === 'logcat-build' || other.id === 'logcat-build') continue;
-      assert.ok(current.right <= other.left || other.right <= current.left || current.bottom <= other.top || other.bottom <= current.top, JSON.stringify({current,other}));
-    }
-    for (const id of ['build-run-mode']) {
-      await page.evaluate('document.getElementById(' + JSON.stringify(id) + ').focus()');
-      await page.key('ArrowDown'); await page.key('ArrowDown'); await page.key('Enter');
-      assert.equal(await page.evaluate('window.__hostMessages.at(-1).action'), 'runMode');
-      await page.post(state);
-    }
-    if (width === 800) await page.screenshot('logcat-build-' + theme);
+    if (width === 800) await page.screenshot('logcat-format-toolbar-' + theme);
   }
-  await page.post({ ...state, runMode: 'debug-0', targetDebuggable: true });
-  assert.equal(await page.evaluate('document.getElementById("build-run-icon").className'), 'codicon codicon-debug-alt');
-  await page.click('build-run'); assert.equal(await page.evaluate('window.__hostMessages.at(-1).action'), 'run');
-  for (const phase of [{ busy: true }, { running: true }]) {
-    await page.post({ ...state, runMode: 'debug-0', targetDebuggable: true, ...phase });
-    assert.equal(await page.evaluate('document.getElementById("build-run-mode").disabled'), true);
-    await page.click('build-run'); assert.equal(await page.evaluate('window.__hostMessages.at(-1).action'), 'stop');
+  await page.post({ type: 'devices', serial: '' });
+  assert.equal(await page.evaluate('document.querySelector("#empty").textContent'), 'No device connected');
+  assert.deepEqual(await page.evaluate('window.__hostMessages'), [{ type: 'ready' }]);
+  assert.deepEqual(await page.evaluate('window.__pageErrors'), []);
+});
+
+/**
+ * 功能点：Compact 首行的线程号列及主线程、工作线程徽标。
+ * 受影响对象：日志渲染、搜索定位和线程列样式，Standard 与续行作回归对照。
+ * 复现路径：用 Edge 加载生产 Webview，投递主线程、七位线程号的工作线程和多行日志，切换主题、换行及格式并搜索线程号。
+ * 测试范围：可见列顺序、线程号完整性、徽标颜色和行高、续行无底色、窄屏换行、线程搜索及 Standard。
+ * 执行入口：LOGCAT_BROWSER=1 node --test --test-name-pattern="Compact thread badges" tests/logcat-browser.test.js。
+ * 预期结果：主线程是绿色，其他线程是白色，续行无徽标，搜索高亮线程号，Standard 仍为进程号-线程号。
+ * 判据：真实 DOM、计算样式、几何及搜索断言全部通过，输出深浅主题截图。
+ */
+test('Compact thread badges distinguish main and worker threads', { skip: !enabled, timeout: 60000 }, async t => {
+  const page = await browser(t, await fixture(), AbortSignal.timeout(45000));
+  await page.post({ type: 'batch', items: [
+    { ...item('main thread\ncontinued'), pid: 100, tid: 100, tag: 'Main' },
+    { ...item('worker thread'), pid: 100, tid: 4123456, tag: 'Worker' },
+  ] });
+  await page.format('compact');
+  for (const theme of ['dark', 'light']) {
+    await page.viewport(800);
+    await page.evaluate(`document.body.classList.toggle('vscode-light', ${theme === 'light'}); document.body.classList.toggle('vscode-dark', ${theme === 'dark'}); document.body.style.setProperty('--vscode-editor-background', '${theme === 'light' ? '#fff' : '#1e1e1e'}')`);
+    const threads = await page.evaluate(`Array.from(document.querySelectorAll('#win .row'), row => {
+      const thread = row.querySelector('.compact-thread'), level = row.querySelector('.lvb');
+      const box = thread.getBoundingClientRect(), levelBox = level.getBoundingClientRect();
+      return { text: thread.textContent, background: getComputedStyle(thread).backgroundColor,
+        fits: thread.scrollWidth <= thread.clientWidth, aligns: box.right <= levelBox.left && box.height === levelBox.height,
+        columns: [...row.children].map(node => node.classList[0]) };
+    })`);
+    assert.deepEqual(threads.map(({text, background}) => [text, background]), [
+      ['100', 'rgb(89, 168, 105)'], ['', 'rgba(0, 0, 0, 0)'], ['4123456', 'rgb(255, 255, 255)'],
+    ]);
+    for (const thread of [threads[0], threads[2]]) {
+      assert.ok(thread.fits && thread.aligns, JSON.stringify(thread));
+      assert.deepEqual(thread.columns, ['ctime', 'compact-thread', 'lvb', 'tg-inline', 'm']);
+    }
+    await page.frames();
+    await page.screenshot('compact-thread-badges-' + theme);
   }
-  await page.post({ ...state, error: 'Gradle failed', status: 'Failed' });
-  for (const id of ['build-project', 'build-target', 'build-build', 'build-install', 'build-refresh', 'build-output', 'build-status']) assert.equal(await page.evaluate('document.getElementById('+JSON.stringify(id)+')===null'), true, id);
-  await page.post({ ...state, status: 'Stopped' });
-  assert.equal(await page.evaluate('document.getElementById("build-run-icon").className'), 'codicon codicon-play');
-  await page.post({ type: 'devices', list: [], serial: '' });
-  assert.equal(await page.evaluate('document.getElementById("build-run").disabled'), true);
-  await page.post({ type: 'buildState', projects: [], targets: [], busy: false });
-  assert.equal(await page.evaluate('document.getElementById("build-run").disabled'), true);
+  await page.viewport(240);
+  await page.click('b-wrap');
+  assert.equal(await page.evaluate(`(() => {
+    const badge = document.querySelector('.compact-worker-thread'), row = badge.closest('.row');
+    return badge.scrollWidth <= badge.clientWidth && badge.getBoundingClientRect().right <= row.getBoundingClientRect().right;
+  })()`), true);
+  await page.search('4123456');
+  assert.equal(await page.evaluate("document.querySelector('#scount').textContent"), '1/1');
+  assert.equal(await page.evaluate("document.querySelector('.row.cur .compact-thread mark')?.textContent"), '4123456');
+  await page.key('Escape');
+  await page.format('standard');
+  assert.deepEqual(await page.evaluate("[...document.querySelectorAll('#win .row .pt')].map(node => node.textContent)"), ['100-100', '', '100-4123456']);
+  assert.equal(await page.evaluate("document.querySelectorAll('.compact-thread').length"), 0);
   assert.deepEqual(await page.evaluate('window.__pageErrors'), []);
 });
 
@@ -1279,9 +1299,9 @@ test('Logcat real browser regressions',{skip:enabled?false:'Set LOGCAT_BROWSER=1
     for(const mode of ['host','document']){
       await page.post({type:'reset'});await page.post({type:'batch',items:[item('visible-before-hide')]});
       await page.key('f',2);await page.frames();
-      await page.evaluate("(()=>{window.__hiddenMutations=0;window.__hiddenObserver=new MutationObserver(records=>window.__hiddenMutations+=records.length);for(const id of ['win','count','dev','status','scount','side'])window.__hiddenObserver.observe(document.getElementById(id),{subtree:true,childList:true,characterData:true,attributes:true});const input=document.getElementById('sq');input.value='hidden-final';input.dispatchEvent(new Event('input',{bubbles:true}));window.dispatchEvent(new MessageEvent('message',{data:{type:'batch',items:["+JSON.stringify(item('queued-before-hide'))+"]}}));"+(mode==='host'?"window.dispatchEvent(new MessageEvent('message',{data:{type:'visibility',visible:false}}));":"Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange')); ")+"})()");
+      await page.evaluate("(()=>{window.__hiddenMutations=0;window.__hiddenObserver=new MutationObserver(records=>window.__hiddenMutations+=records.length);for(const id of ['win','count','empty','status','scount','side'])window.__hiddenObserver.observe(document.getElementById(id),{subtree:true,childList:true,characterData:true,attributes:true});const input=document.getElementById('sq');input.value='hidden-final';input.dispatchEvent(new Event('input',{bubbles:true}));window.dispatchEvent(new MessageEvent('message',{data:{type:'batch',items:["+JSON.stringify(item('queued-before-hide'))+"]}}));"+(mode==='host'?"window.dispatchEvent(new MessageEvent('message',{data:{type:'visibility',visible:false}}));":"Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange')); ")+"})()");
       await page.post({type:'reset'});
-      await page.post({type:'devices',list:[{serial:'hidden-device',model:'Hidden latest',state:'device'}],serial:'hidden-device'});
+      await page.post({type:'devices',serial:'hidden-device'});
       await page.post({type:'status',text:'hidden status latest'});
       await page.post({type:'batch',items:[...Array.from({length:15},(_,i)=>({...item('hidden-'+i),pid:777,pkg:''})),item('hidden-final')]});
       await page.post({type:'pkgs',map:{777:'com.hidden.latest'}});
@@ -1292,10 +1312,11 @@ test('Logcat real browser regressions',{skip:enabled?false:'Set LOGCAT_BROWSER=1
       await page.evaluate("new Promise(resolve=>{const observer=new MutationObserver(()=>{observer.disconnect();resolve()});observer.observe(document.getElementById('scount'),{childList:true,characterData:true,subtree:true});"+(mode==='host'?"window.postMessage({type:'visibility',visible:true},'*');":"delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));")+"})");
       await page.frames();
       assert.equal(await page.evaluate("document.querySelector('#win .row:last-child .m').textContent"),'hidden-final');
-      assert.equal(await page.evaluate("document.getElementById('dev').selectedOptions[0].textContent"),'Hidden latest (hidden-device)');
       assert.equal(await page.evaluate("document.getElementById('status').textContent"),'hidden status latest');
       assert.equal(await page.evaluate("document.getElementById('scount').textContent"),'1/1');
       await page.key('Escape');
+      await page.post({type:'reset'});
+      assert.equal(await page.evaluate("document.getElementById('empty').textContent"),'Waiting for logs...');
     }
   });
 
@@ -1410,7 +1431,7 @@ test('Logcat real browser regressions',{skip:enabled?false:'Set LOGCAT_BROWSER=1
       await page.viewport(width,1,487);await page.post({type:'reset'});
       await page.evaluate("(()=>{const q=document.getElementById('q');q.value='tag:Keep';q.dispatchEvent(new Event('input',{bubbles:true}))})()");await page.frames();
       await page.post({type:'batch',items:Array.from({length:100},(_,i)=>({...item('constant visible '+i),tag:'Keep'}))});
-      const positions="['header','dev','fmt','filterbox','side','sc'].map(id=>{const r=document.getElementById(id).getBoundingClientRect();return[id,r.x,r.y,r.width,r.height]})";
+      const positions="['header','fmt','filterbox','side','sc'].map(id=>{const r=document.getElementById(id).getBoundingClientRect();return[id,r.x,r.y,r.width,r.height]})";
       const initial=await page.evaluate(positions);let total=100;
       for(const next of [999,1000,9999,10000]){
         await page.post({type:'batch',items:Array.from({length:next-total},()=>({...item('noise'),tag:'Other'}))});total=next;
@@ -1760,7 +1781,7 @@ test('Logcat real browser regressions',{skip:enabled?false:'Set LOGCAT_BROWSER=1
       await page.format(fmt);
       const rows=await page.evaluate("[...document.querySelectorAll('#win .row')].map(row=>[...row.children].map(span=>span.textContent))");
       assert.equal(rows.length,4);
-      const head=fmt==='standard'?['2026-11-16 18:00:00.001','123-456','SharedTag','com.browser.fixture','I']:['18:00:00.001','I','SharedTag'];
+      const head=fmt==='standard'?['2026-11-16 18:00:00.001','123-456','SharedTag','com.browser.fixture','I']:['18:00:00.001','456','I','SharedTag'];
       for(let i=0;i<3;i++)assert.deepEqual(rows[i],[...head,['same-first','same-second','same-third'][i]]);
       assert.deepEqual(rows[3],[...head.map(()=>''),'real-continuation']);
     }
@@ -1795,9 +1816,9 @@ test('Logcat real browser regressions',{skip:enabled?false:'Set LOGCAT_BROWSER=1
     for(const fmt of ['standard','compact']){
       await page.format(fmt);
       const data=await page.evaluate("[...document.querySelectorAll('#win .row')].map(r=>[...r.children].map(n=>n.textContent))");
-      assert.equal(data.length,6);assert.equal(data[0].at(-1),lines[0]);assert.equal(data[0][fmt==='standard'?4:1],'I');
+      assert.equal(data.length,6);assert.equal(data[0].at(-1),lines[0]);assert.equal(data[0][fmt==='standard'?4:2],'I');
       for(let i=1;i<5;i++){assert.equal(data[i].at(-1),lines[i]);assert.ok(data[i].slice(0,-1).every(s=>s===''),JSON.stringify({fmt,i,row:data[i]}));}
-      assert.equal(data[5].at(-1),'independent same header');assert.equal(data[5][fmt==='standard'?4:1],'I');assert.ok(data[5].some(s=>s==='FIXTURE_NATIVE_JNI'));
+      assert.equal(data[5].at(-1),'independent same header');assert.equal(data[5][fmt==='standard'?4:2],'I');assert.ok(data[5].some(s=>s==='FIXTURE_NATIVE_JNI'));
       await page.evaluate("document.querySelectorAll('#win .row .m')[2].dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:80,clientY:140}))");
       await page.evaluate("[...document.querySelectorAll('.menu div')].find(n=>n.textContent==='Copy message').click()");
       assert.deepEqual(await page.evaluate("window.__hostMessages.filter(m=>m.type==='copy').at(-1)"),{type:'copy',text:record.msg});
@@ -1918,72 +1939,38 @@ test('dropdown browser themes native choices and bounded menus', {skip:!enabled,
   t.after(()=>clearTimeout(deadline));
   const page=await browser(t,await fixture(),controller.signal);
   assert.equal(await page.evaluate('CSS.supports("appearance","base-select")'),true);
-  // 生产页面的设备列表走真实消息协议；第一项较长、第二项离线，其余项覆盖滚动。
-  await page.post({type:'devices',list:Array.from({length:24},(_,i)=>({serial:'dropdown-'+i,model:i===0?'Android development device with a long readable name':i===1?'Offline device':'Device '+i,state:i===1?'offline':'device'})),serial:'dropdown-0'});
+  // 使用生产 Format 选择器验证共享弹窗样式；设备长标签由 Device Tools 专属浏览器用例覆盖。
   for(const theme of ['dark','light','high-contrast','high-contrast-light']) for(const width of [240,283,800]) {
     const light=theme==='light'||theme==='high-contrast-light';
     const bg=light?'rgb(255, 255, 255)':'rgb(37, 37, 38)', fg=light?'rgb(32, 32, 32)':'rgb(204, 204, 204)';
     await page.viewport(width);
-    assert.equal(await page.evaluate("document.getElementById('dev').querySelectorAll('selectedcontent').length"),1);
+    assert.equal(await page.evaluate("document.getElementById('fmt').querySelectorAll('selectedcontent').length"),1);
     await page.evaluate(`(()=>{
       document.body.className='vscode-'+${JSON.stringify(theme)};
       for(const [key,value] of Object.entries({'menu-background':${JSON.stringify(bg)},'menu-foreground':${JSON.stringify(fg)},'dropdown-background':${JSON.stringify(bg)},'dropdown-foreground':${JSON.stringify(fg)},'descriptionForeground':${JSON.stringify(fg)},'focusBorder':'#007acc','menu-border':${JSON.stringify(light?'#b8b8b8':'#454545')},'list-hoverBackground':${JSON.stringify(light?'#e8e8e8':'#37373d')}}))document.body.style.setProperty('--vscode-'+key,value);
       document.body.style.backgroundColor=${JSON.stringify(bg)};document.body.style.color=${JSON.stringify(fg)};
       document.body.style.setProperty('--vscode-editor-background',${JSON.stringify(bg)});
       document.body.appendChild(Object.assign(document.createElement('style'),{textContent:'*:focus{outline:1px solid rgb(255,165,0)}'}));
-      document.getElementById('dev').blur();
-      document.getElementById('dev').value='dropdown-0';
-      const dev=document.getElementById('dev');dev.focus();
-
     })()`);
-    const rect=await page.evaluate("(()=>{const r=document.getElementById('dev').getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2,height:r.height}})()");
+    await page.format('standard');
+    const rect=await page.evaluate(`(()=>{const r=document.getElementById('fmt').getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2,height:r.height}})()`);
     assert.equal(rect.height,28);
     await page.mouse('mousePressed',rect.x,rect.y);await page.mouse('mouseReleased',rect.x,rect.y);await page.frames();
-    const pointerFocus=await page.evaluate("(()=>{const dev=document.getElementById('dev');const s=getComputedStyle(dev);return {open:dev.matches(':open'),outline:s.outlineStyle,width:s.outlineWidth,shadow:s.boxShadow}})()");
-    assert.equal(pointerFocus.open,true);assert.equal(pointerFocus.outline,'none');assert.doesNotMatch(pointerFocus.shadow,/255, 165, 0/);
-    await page.key('Escape');await page.key('Tab');await page.key('Tab',8);
-    const keyboardFocus=await page.evaluate("(()=>{const dev=document.getElementById('dev'),s=getComputedStyle(dev);return {focused:dev.matches(':focus'),visible:dev.matches(':focus-visible'),outline:s.outlineStyle,width:s.outlineWidth,shadow:s.boxShadow}})()");
-    assert.equal(keyboardFocus.focused,true);assert.equal(keyboardFocus.visible,true);assert.equal(keyboardFocus.outline,'none');assert.match(keyboardFocus.shadow,/0, 122, 204/);assert.doesNotMatch(keyboardFocus.shadow,/255, 165, 0/);
-    assert.equal(await page.evaluate("document.getElementById('dev').querySelectorAll('selectedcontent').length"),1);
-    // 箭头对齐回归：真实长设备名下，与Format逐属性和中心位置比较，不以CSS声明存在代替视觉几何。
-    const arrowStyles=await page.evaluate("(()=>['dev','fmt'].map(id=>{const el=document.getElementById(id),s=getComputedStyle(el,'::picker-icon'),r=el.getBoundingClientRect();return {style:Object.fromEntries(['content','fontFamily','fontSize','color','width','height','position','insetInlineEnd','top','translate','pointerEvents'].map(k=>[k,s[k]])),padding:getComputedStyle(el).paddingInlineEnd,center:r.y+r.height/2,width:r.width,overlay:document.querySelectorAll('.device-select-arrow').length}}))()");
-    assert.deepEqual(arrowStyles[0].style,arrowStyles[1].style);
-    assert.equal(arrowStyles[0].style.position,'static');
-    assert.equal(arrowStyles[0].style.width,'16px');
-    assert.equal(arrowStyles[0].style.fontSize,'16px');
-    assert.ok(parseFloat(arrowStyles[0].style.height)>0&&parseFloat(arrowStyles[0].style.height)<rect.height);
-    assert.equal(arrowStyles[0].style.fontFamily,'codicon');
-    assert.equal(arrowStyles[0].padding,arrowStyles[1].padding);
-    assert.equal(arrowStyles[0].padding,'8px');
-    for (const id of ['dev', 'fmt']) assert.equal(await page.evaluate('(()=>{const s=document.getElementById('+JSON.stringify(id)+'),b=s.querySelector("button").getBoundingClientRect(),r=s.getBoundingClientRect();return Math.abs(b.y+b.height/2-r.y-r.height/2)<1})()'), true);
-    assert.equal(arrowStyles[0].overlay,0);
-    const labelBounds=await page.evaluate("(()=>['dev','fmt'].map(id=>{const s=document.getElementById(id),label=s.querySelector('selectedcontent'),r=s.getBoundingClientRect(),a=getComputedStyle(s,'::picker-icon'),c=getComputedStyle(s),l=label.getBoundingClientRect();return {id,left:l.left,right:l.right,width:l.width,arrowLeft:r.right-parseFloat(c.borderRightWidth)-parseFloat(c.paddingRight)-parseFloat(a.width),clip:getComputedStyle(label).overflow,textOverflow:getComputedStyle(label).textOverflow,text:label.textContent,selected:s.selectedOptions[0].textContent,scroll:label.scrollWidth,client:label.clientWidth}}))()");
-    for(const label of labelBounds){assert.ok(label.width>0,JSON.stringify(label));assert.ok(label.right+7<=label.arrowLeft,JSON.stringify(label));assert.equal(label.clip,'hidden');assert.equal(label.textOverflow,'ellipsis');assert.equal(label.text,label.selected);}
-    assert.ok(labelBounds[0].scroll>labelBounds[0].client,JSON.stringify(labelBounds[0]));
-
-    if(width===800&&(theme==='dark'||theme==='light'))await page.screenshot('arrow-aligned-'+theme);
-
-    await page.mouse('mousePressed',rect.x,rect.y); await page.mouse('mouseReleased',rect.x,rect.y); await page.frames();
-    assert.equal(await page.evaluate("document.getElementById('dev').matches(':open')"),true);
-    const actual=await page.evaluate(`(()=>{const dev=document.getElementById('dev'),popup=getComputedStyle(dev,'::picker(select)'),first=dev.selectedOptions[0],r=first.getBoundingClientRect();return {appearance:getComputedStyle(dev).appearance,bg:popup.backgroundColor,fg:popup.color,radius:popup.borderRadius,maxHeight:parseFloat(popup.maxHeight),scroll:popup.overflowY,icon:getComputedStyle(first,'::before').fontFamily,check:getComputedStyle(first,'::checkmark').fontFamily,x:r.x,right:r.right,height:r.height,disabled:dev.querySelector('[value=dropdown-1]').disabled}})()`);
-    assert.equal(actual.appearance,'base-select');assert.equal(actual.bg,bg);assert.equal(actual.fg,fg);assert.equal(actual.radius,'6px');assert.ok(actual.maxHeight<=320);assert.equal(actual.scroll,'auto');assert.equal(actual.icon,'codicon');assert.equal(actual.check,'codicon');assert.ok(actual.x>=0&&actual.right<=width,JSON.stringify(actual));assert.ok(actual.height>=32);assert.equal(actual.disabled,true);
+    const pointer=await page.evaluate(`(()=>{const fmt=document.getElementById('fmt'),s=getComputedStyle(fmt),p=getComputedStyle(fmt,'::picker(select)'),r=fmt.options[0].getBoundingClientRect();return{open:fmt.matches(':open'),outline:s.outlineStyle,shadow:s.boxShadow,appearance:s.appearance,bg:p.backgroundColor,fg:p.color,radius:p.borderRadius,maxHeight:parseFloat(p.maxHeight),scroll:p.overflowY,x:r.x,right:r.right,height:r.height}})()`);
+    assert.equal(pointer.open,true);assert.equal(pointer.outline,'none');assert.doesNotMatch(pointer.shadow,/255, 165, 0/);
+    assert.equal(pointer.appearance,'base-select');assert.equal(pointer.bg,bg);assert.equal(pointer.fg,fg);assert.equal(pointer.radius,'6px');assert.ok(pointer.maxHeight<=320);assert.equal(pointer.scroll,'auto');assert.ok(pointer.x>=0&&pointer.right<=width&&pointer.height>=32,JSON.stringify(pointer));
     if(width===800&&(theme==='dark'||theme==='light'))await page.screenshot('dropdown-'+theme);
-    await page.key('Escape');assert.equal(await page.evaluate("document.getElementById('dev').matches(':open')"),false);
-    await page.key('ArrowDown');
-    assert.equal(await page.evaluate("document.getElementById('dev').matches(':open')"),true);
+    await page.key('Escape');assert.equal(await page.evaluate("document.getElementById('fmt').matches(':open')"),false);
+    await page.key('Tab');await page.key('Tab',8);
+    const keyboard=await page.evaluate(`(()=>{const fmt=document.getElementById('fmt'),s=getComputedStyle(fmt),a=getComputedStyle(fmt,'::picker-icon'),r=fmt.getBoundingClientRect(),b=fmt.querySelector('button').getBoundingClientRect(),l=fmt.querySelector('selectedcontent').getBoundingClientRect();return{focused:fmt.matches(':focus-visible'),outline:s.outlineStyle,shadow:s.boxShadow,position:a.position,width:a.width,font:a.fontFamily,padding:s.paddingInlineEnd,inset:r.right-parseFloat(s.borderRightWidth)-parseFloat(s.paddingRight)-parseFloat(a.width)-l.right,center:Math.abs(b.y+b.height/2-r.y-r.height/2)}})()`);
+    assert.equal(keyboard.focused,true);assert.equal(keyboard.outline,'none');assert.match(keyboard.shadow,/0, 122, 204/);
+    assert.equal(keyboard.position,'static');assert.equal(keyboard.width,'16px');assert.equal(keyboard.font,'codicon');assert.equal(keyboard.padding,'8px');assert.ok(keyboard.inset>=7&&keyboard.center<1,JSON.stringify(keyboard));
+    await page.key('ArrowDown');assert.equal(await page.evaluate("document.getElementById('fmt').matches(':open')"),true);
     await page.key('ArrowDown');await page.key('Enter');
-    assert.equal(await page.evaluate("document.getElementById('dev').value"),'dropdown-2');
-    assert.deepEqual(await page.evaluate("window.__hostMessages.filter(m=>m.type==='select').at(-1)"),{type:'select',serial:'dropdown-2'});
+    assert.equal(await page.evaluate("document.querySelector('#fmt selectedcontent').textContent"),'Compact');
     // 用真实共享CSS覆盖所有弹窗选择器，比较背景、圆角和滚动约束；不替代原生select的交互断言。
     const menus=await page.evaluate(`(()=>{const results=[];for(const selector of ['.menu','#menu','.explorer-menu','#sugg']){const menu=document.createElement('div');if(selector[0]==='#')menu.id=selector.slice(1);else menu.className=selector.slice(1);menu.style.cssText='display:block;position:fixed;left:4px;top:80px;width:180px';const row=document.createElement(selector==='.explorer-menu'?'button':'div');if(selector==='#sugg')row.className='si';row.textContent='Available action';menu.append(row);document.body.append(menu);const s=getComputedStyle(menu),r=getComputedStyle(row);results.push({selector,bg:s.backgroundColor,fg:s.color,radius:s.borderRadius,padding:s.padding,maxHeight:parseFloat(s.maxHeight),overflow:s.overflowY,rowHeight:parseFloat(r.minHeight)});menu.remove()}return results})()`);
     for(const menu of menus){assert.equal(menu.bg,bg,menu.selector);assert.equal(menu.fg,fg,menu.selector);assert.equal(menu.radius,'6px');assert.equal(menu.padding,'4px');assert.ok(menu.maxHeight<=320);assert.equal(menu.overflow,'auto');assert.equal(menu.rowHeight,30);}
-  }
-  // 目录刷新、断开空态和重连均保留唯一 selectedcontent；用自有长标签 fixture 比较实际文本与箭头边界。
-  for(const list of [[{serial:'short',model:'Pixel',state:'device'}],[],[{serial:'fixture-device-with-long-serial',model:'Fixture Device API 35',state:'device'}]]){
-    await page.viewport(283);
-    await page.post({type:'devices',list,serial:list[0]?.serial||''});
-    const fresh=await page.evaluate("(()=>{const s=document.getElementById('dev'),label=s.querySelector('selectedcontent'),r=s.getBoundingClientRect(),a=getComputedStyle(s,'::picker-icon'),c=getComputedStyle(s),l=label.getBoundingClientRect();return {count:s.querySelectorAll('selectedcontent').length,width:l.width,right:l.right,arrowLeft:r.right-parseFloat(c.borderRightWidth)-parseFloat(c.paddingRight)-parseFloat(a.width),text:label.textContent,expected:s.selectedOptions[0].textContent}})()");
-    assert.equal(fresh.count,1);assert.ok(fresh.width>0);assert.ok(fresh.right+7<=fresh.arrowLeft,JSON.stringify(fresh));assert.equal(fresh.text,fresh.expected);
   }
   // 其余视图使用各自真实样式与同一份共享CSS，覆盖项目/变体、进程排序及动态扩展设置选择器的级联和原生键盘。
   for(const [file,id,className] of [['build-panel.css','build-project',''],['build-panel.css','build-target',''],['device-processes/processes.css','sort-test','process-sort'],['extended/main.css','setting-test','']]) {

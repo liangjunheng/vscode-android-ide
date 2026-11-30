@@ -44,7 +44,7 @@ body #build-project option,body #build-target option{background:var(--popup-bg);
   select.process-sort{--dropdown-icon:"\eb16"}
   body .device-select #dev{height:28px;display:inline-flex}
   /* 标签是可收缩的原生selectedcontent，加载图标和箭头各自独占布局项；dropdown浏览器回归断言文本边界与箭头槽无重叠。 */
-  body #header #dev,body #header #fmt{display:flex;align-items:center;gap:8px;padding-inline-end:8px}
+  body #header #fmt{display:flex;align-items:center;gap:8px;padding-inline-end:8px}
   #header select>button,body #tabs select>button{display:flex;align-items:center;flex:1;min-width:0;width:0;padding:0;border:0;background:transparent;color:inherit;font:inherit;text-align:start;overflow:hidden;box-shadow:none;gap:6px}
   body #tabs select>button:hover,body #tabs select>button:active{background:transparent}
   /* 格式标签参与固有尺寸计算；LOGCAT_BROWSER=1 format 回归断言两种文字均完整显示。 */

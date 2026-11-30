@@ -13,26 +13,27 @@ function rule(selector) {
   return match[2];
 }
 
-// npm test回归：设备与Format共用原生select箭头且无覆盖层；LOGCAT_BROWSER=1 dropdown断言长名称下箭头几何、深浅主题及键盘选择。
-test('Logcat device selector matches the Format arrow', () => {
+/**
+ * 功能点：Logcat 顶部从原生 Format 选择器开始，不保留设备或运行控件的占位。
+ * 受影响对象：Logcat 模板、main.css、dropdowns.css 和 main.js。
+ * 复现路径：Node >=22，从生产文件读取工具栏模板、样式与脚本，无需设备。
+ * 测试范围：首项、紧邻的过滤区、已移除的样式及事件；浏览器用例覆盖实际几何与键盘。
+ * 执行入口：npm test（Logcat format starts the toolbar）。
+ * 预期结果：不存在设备或运行控件以及关联资源，Format 保留原生选择信息和焦点样式。
+ * 判据：模板、样式及脚本断言全部通过。
+ */
+test('Logcat format starts the toolbar without device or run controls', () => {
   const source = fs.readFileSync(path.join(__dirname, '../src/logcat.ts'), 'utf8');
-  assert.ok(source.includes('<div class="device-select"><select id="dev" title="Device" aria-label="Device"><button type="button"><selectedcontent></selectedcontent></button></select></div>'));
-  assert.match(rule('.device-select'), /position:relative/);
-  assert.match(rule('.device-select'), /flex:0 1 calc\(220px \* 2 \/ 3\)/);
-  assert.match(rule('.device-select #dev'), /width:100%/);
-  assert.ok(!source.includes('device-select-arrow'));
-  assert.doesNotMatch(rule('.device-select #dev'), /appearance:none|padding-inline-end/);
+  assert.match(source, /<div id="header">\s*<select id="fmt"[^>]*><button type="button"><selectedcontent><\/selectedcontent><\/button>.*<\/select>\s*<div id="filter-controls">/);
+  assert.doesNotMatch(source, /id="(?:dev|logcat-build|build-run[^\"]*)"|build-panel\.js/);
+  assert.doesNotMatch(css, /\.device-select|#logcat-build|#build-run/);
+  assert.doesNotMatch(js, /initBuildPanel|discoverDevices|\$\('dev'\)/);
   const shared = fs.readFileSync(path.join(__dirname, '../media/dropdowns.css'), 'utf8');
-  assert.ok(shared.includes('body #header #dev,body #header #fmt{display:flex;align-items:center;gap:8px;padding-inline-end:8px}'));
-  assert.ok(shared.includes('#header selectedcontent,body #tabs selectedcontent{display:block;min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'));
+  assert.ok(shared.includes('body #header #fmt{display:flex;align-items:center;gap:8px;padding-inline-end:8px}'));
   assert.ok(shared.includes('#header select::picker-icon{position:static;flex:0 0 16px;margin-inline-start:0;pointer-events:none}'));
-  assert.ok(js.includes('sel.innerHTML = '));
-  assert.ok(js.includes('<selectedcontent></selectedcontent></button>'));
-  assert.match(rule('.device-select #dev'), /text-overflow:ellipsis/);
   assert.match(rule('select'), /border-radius:6px/);
   assert.match(rule('select'), /var\(--vscode-dropdown-background/);
-  assert.match(rule('.device-select #dev:focus-visible,select:focus-visible'), /box-shadow:0 0 0 1px var\(--vscode-focusBorder/);
-  assert.ok(js.includes("$('dev').onchange"));
+  assert.match(rule('select:focus-visible'), /box-shadow:0 0 0 1px var\(--vscode-focusBorder/);
 });
 
 // npm test 执行生产搜索栏构建/开关；断言右侧父容器与 Ctrl+F/Esc 行为，CSS 声明约束左右分区。
@@ -102,7 +103,7 @@ test('Logcat level badges use square corners', () => {
   assert.match(rule('.lvb'), /border-radius:0/);
 });
 
-// npm test 无设备回归：固定顶栏、计数槽和侧栏最小高度，覆盖计数位数变化不抢占设备/筛选框布局。
+// npm test 无设备回归：固定顶栏、计数槽和侧栏最小高度，覆盖计数位数变化不抢占格式/筛选框布局。
 test('Logcat toolbar reserves stable count space and cannot be squeezed by content', () => {
   assert.match(rule('#header'), /flex-shrink:0/);
   const count = rule('#count');
@@ -123,10 +124,18 @@ test('Logcat integer line height requires VS Code 1.95 consistently', () => {
   assert.match(fs.readFileSync(path.join(__dirname, '../README.md'), 'utf8'), /VS Code 1\.95 or later/);
 });
 
-// npm test 无设备回归：Standard 和 Compact 行模板使用实际 Tab 分隔时间、进程线程、Tag、包名、级别和消息。
-test('Logcat row fields use tab separators', () => {
+/**
+ * 功能点：Standard 与 Compact 日志行的字段和线程底色。
+ * 受影响对象：media/logcat/main.js 的 rowHtml、rowFields、searchFields，以及 main.css 的 Compact 线程列。
+ * 复现路径：Node >=22，注入主线程 tid===pid、工作线程 tid!==pid 和多行日志，分别渲染 Standard/Compact。
+ * 测试范围：首行字段顺序、续行省略元数据、主/工作线程底色 class、rowFields/searchFields 字段映射及 Standard 回归。
+ * 执行入口：node --test tests/logcat-style.test.js tests/logcat-buffer.test.js。
+ * 预期结果：Compact 顺序为时间、线程号、级别、Tag、消息；主线程绿色、其他线程白色；Standard 保持原字段。
+ * 判据：文本字段、class、CSS 颜色和续行断言全部通过。
+ */
+test('Logcat row fields use tab separators and compact thread colors', () => {
   const rowStart = js.indexOf('  function rowHtml(i) {');
-  const rowEnd = js.indexOf('  // ---- search in the log', rowStart);
+  const rowEnd = js.indexOf('  // 收集每个字段内的独立匹配', rowStart);
   const row = js.slice(rowStart, rowEnd);
   const entry = { ts: '2026-11-16 17:00:00.000', pid: 12, tid: 34, tag: 'Tag', pkg: 'com.app', lv: 'I', lines: ['message', 'continued'] };
   const ctx = vm.createContext({ rows: [{ e: entry, i: 0 }, { e: entry, i: 1 }], st: { fmt: 'standard', wrap: false }, S: {cur: -1}, H: 24, hx: (s) => s, esc: (s) => s, tagColor: () => 'red' });
@@ -136,10 +145,28 @@ test('Logcat row fields use tab separators', () => {
   assert.equal(vm.runInContext('rowHtml(1)', ctx).replace(/<[^>]*>/g, ''), ['', '', '', '', '', 'continued'].join('\t'));
   ctx.st.fmt = 'compact';
   const compact = vm.runInContext('rowHtml(0)', ctx).replace(/<[^>]*>/g, '');
-  assert.equal(compact, ['17:00:00.000', 'I', 'Tag', 'message'].join('\t'));
-  assert.equal(vm.runInContext('rowHtml(1)', ctx).replace(/<[^>]*>/g, ''), ['', '', '', 'continued'].join('\t'));
+  assert.equal(compact, ['17:00:00.000', '34', 'I', 'Tag', 'message'].join('\t'));
+  assert.equal(vm.runInContext('rowHtml(1)', ctx).replace(/<[^>]*>/g, ''), ['', '', '', '', 'continued'].join('\t'));
+  assert.match(css, /\.compact-thread\{width:9ch;text-align:center;color:#000;padding-inline:1ch;white-space:nowrap\}/);
+  assert.match(css, /\.compact-main-thread\{background:#59a869\}/);
+  assert.match(css, /\.compact-worker-thread\{background:#fff\}/);
   assert.match(css, /\.row\{white-space:pre;display:block/);
   assert.match(css, /tab-size:4/);
+  assert.match(vm.runInContext('rowHtml(0)', ctx), /compact-worker-thread/);
+  ctx.rows = [{ e: { ...entry, tid: entry.pid }, i: 0 }];
+  assert.match(vm.runInContext('rowHtml(0)', ctx), /compact-main-thread/);
+  const fieldsStart = js.indexOf('  function rowFields(i) {');
+  const fieldsEnd = js.indexOf('  function buildRe()', fieldsStart);
+  vm.runInContext(js.slice(fieldsStart, fieldsEnd), ctx);
+  ctx.st.fmt = 'compact'; ctx.rows = [{ e: entry, i: 0 }, { e: entry, i: 1 }];
+  assert.deepEqual(Array.from(vm.runInContext('rowFields(0)', ctx)), ['2026-11-16 17:00:00.000'.slice(11), '34', 'I', 'Tag', 'message']);
+  assert.deepEqual(Array.from(vm.runInContext('rowFields(1)', ctx)), ['continued']);
+  const searchStart = js.indexOf('  function searchFields(i) {');
+  const searchEnd = js.indexOf('  // 收集每个字段内的独立匹配', searchStart);
+  vm.runInContext(js.slice(searchStart, searchEnd), ctx);
+  assert.deepEqual(Array.from(vm.runInContext('searchFields(0)', ctx)).map(field => [field.text, field.className]), [
+    ['17:00:00.000', 'ctime'], ['34', 'compact-thread'], ['I', 'lvb'], ['Tag', 'tg-inline'], ['message', 'm'],
+  ]);
 });
 
 // npm test 执行实际渲染与搜索函数；断言独立记录保留重复 Tag，续行省略元数据且只搜索消息。
@@ -153,9 +180,10 @@ test('Logcat keeps independent record metadata and omits continuation metadata',
     ctx.st.fmt = fmt;
     for (const i of [0,1,2]) {
       const html = vm.runInContext('rowHtml(' + i + ')', ctx);
-      assert.equal(html.replace(/<[^>]*>/g, '').split('\t')[2], i === 1 ? '' : entry.tag);
+      const columns = html.replace(/<[^>]*>/g, '').split('\t');
+      assert.equal(columns[fmt === 'standard' ? 2 : 3], i === 1 ? '' : entry.tag);
       const fields = vm.runInContext('rowFields(' + i + ')', ctx);
-      for (const value of (fmt === 'standard' ? [entry.ts, '1-2', entry.pkg, entry.lv, entry.tag] : [entry.ts.slice(11), entry.lv, entry.tag])) {
+      for (const value of (fmt === 'standard' ? [entry.ts, '1-2', entry.pkg, entry.lv, entry.tag] : [entry.ts.slice(11), String(entry.tid), entry.lv, entry.tag])) {
         assert.equal(fields.includes(value), i !== 1, value);
       }
     }
@@ -165,7 +193,7 @@ test('Logcat keeps independent record metadata and omits continuation metadata',
     assert.equal(vm.runInContext('rowFields(1).join()', ctx), 'continued');
     ctx.S.re = null;
     ctx.rows = [{e:{...entry,tag:''},i:0}];
-    assert.equal(vm.runInContext('rowHtml(0)',ctx).replace(/<[^>]*>/g,'').split('\t')[2], '');
+    assert.equal(vm.runInContext('rowHtml(0)',ctx).replace(/<[^>]*>/g,'').split('\t')[fmt === 'standard' ? 2 : 3], '');
     ctx.rows = [{e:entry,i:0},{e:entry,i:1},{e:{...entry,lines:['next']},i:0}];
   }
 });

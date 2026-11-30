@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import { adb, grpcPortFor, grpcTokenFor } from './sdk';
-import { showNativeExtendedControls } from './emulatorGrpc';
+import { showNativeExtendedControls } from './scrcpy/emulatorGrpc';
 
 const panels = new Map<string, vscode.WebviewPanel>();
 

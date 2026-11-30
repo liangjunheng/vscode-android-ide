@@ -748,71 +748,6 @@ test('build panel displays cached variants without ending the real refresh loadi
 });
 
 /**
- * 功能点：Logcat 只保留共享运行模式与启停，不产生 Device Tools 控件依赖。
- * 受影响对象：共享 build-panel.js、Logcat 运行组及 Device Tools 专用节点。
- * 复现路径：使用 Logcat 夹具，投递显式目标能力，依次模拟设备、忙碌、运行、错误及空态。
- * 测试范围：单次同步、模式回显、能力禁用、运行停止消息、失败恢复及缺失节点。
- * 执行入口：node --test --test-name-pattern="Logcat build panel shares" tests/build-panel-ui.test.js。
- * 预期结果：Logcat 无搜索和能力按钮，运行组按宿主状态正确启停。
- * 判据：消息、图标和 disabled 全部符合预期，专属控件没有动作绑定。
- */
-test('Logcat build panel shares controls without Device Tools-only nodes', () => {
-  const f = fixture(true, true), get = f.get;
-  assert.deepEqual(f.sent.map(m => m.action), ['sync']);
-  const state = { type: 'buildState', projects: [{ id: 'root', label: '<Root>' }], project: 'root', targets: [{ id: ':app:Debug', label: 'app | Debug', kind: 'application', buildable: true, debuggable: true, installable: true }], target: ':app:Debug', targetBuildable: true, targetDebuggable: true, targetInstallable: true, runMode: 'debug-0', runModes: [{ id: 'run', label: 'app | Debug', action: 'run' }, { id: 'debug-0', label: 'Native', action: 'debug' }], busy: false, running: false, status: 'Ready' };
-  f.receive(state);
-  assert.equal(get('build-run-mode').value, 'debug-0');
-  assert.equal(get('build-run').disabled, true);
-  f.receive({ type: 'devices', serial: 'phone' });
-  assert.equal(get('build-run').disabled, false);
-  assert.equal(get('build-run-icon').className, 'codicon codicon-debug-alt');
-  get('build-run').onclick(); assert.equal(f.sent.at(-1).action, 'run');
-  for (const phase of [{ busy: true }, { running: true }]) {
-    f.receive({ ...state, ...phase });
-    assert.equal(get('build-run-mode').disabled, true);
-    assert.equal(get('build-run-icon').className, 'codicon codicon-debug-pause');
-    get('build-run').onclick(); assert.equal(f.sent.at(-1).action, 'stop');
-  }
-  f.receive({ ...state, targetDebuggable: false });
-  assert.equal(get('build-run').disabled, true);
-  f.receive({ ...state, runMode: 'run', targetDebuggable: false });
-  assert.equal(get('build-run').disabled, false);
-  f.receive({ ...state, targetDebuggable: false, activeAction: 'run', running: true });
-  assert.equal(get('build-run').disabled, false);
-  f.receive({ ...state, status: 'Stopped', error: 'Gradle failed' });
-  assert.equal(get('build-run-mode')?.disabled ?? false, false);
-  assert.equal(get('build-run-icon').className, 'codicon codicon-debug-alt');
-  f.receive({ type: 'buildState', targets: [], projects: [], busy: false });
-  assert.equal(get('build-run').disabled, true);
-  for (const id of ['build-project', 'build-target', 'build-status', 'build-build', 'build-install']) assert.equal(get(id).onclick, undefined);
-});
-
-// npm test：真实Logcat桥接带当前设备，异步错误交宿主；重建视图仍由脚本主动sync。
-test('Logcat build bridge forwards current serial and exposes failures', async () => {
-  const module = { exports: {} }, calls = [], errors = [];
-  const vscode = { Uri: { file: p => p, joinPath: (...p) => p.join('/') }, window: { showErrorMessage: e => errors.push(e) } };
-  const source = fs.readFileSync(path.join(__dirname, '../src/logcat.ts'), 'utf8');
-  const deps = { vscode, './sdk': {}, './deviceExplorerProcesses': {}, './logcatParser': {} };
-  vm.runInNewContext(transformSync(source, { loader: 'ts', format: 'cjs' }).code, { module, exports: module.exports, require: id => Object.hasOwn(deps, id) ? deps[id] : require(id) });
-  const provider = new module.exports.LogcatView('', undefined, async (message, serial) => { calls.push([message.action, serial]); if (message.action === 'run') throw new Error('build failed'); });
-  provider.serial = 'phone';
-  for (let repeat = 0; repeat < 2; repeat++) {
-    let receive;
-    const messages = [], webview = { cspSource: 'test:', asWebviewUri: p => p, postMessage: m => messages.push(m), onDidReceiveMessage: fn => { receive = fn; } };
-    provider.resolveWebviewView({ webview, onDidDispose() {}, onDidChangeVisibility() {} });
-    for (const action of ['sync', 'project', 'target', 'runMode', 'stop']) { await receive({ type: 'buildPanel', action }); assert.deepEqual(calls.at(-1), [action, 'phone']); }
-    await receive({ type: 'buildPanel', action: 'run' }); assert.match(errors.at(-1), /build failed/);
-    provider.publishBuildState({ type: 'buildState', runMode: 'debug-0', running: true });
-    assert.equal(messages.at(-1).running, true);
-    for (const id of ['build-run-mode', 'build-run']) assert.ok(webview.html.includes('id="' + id + '"'));
-    for (const id of ['build-project', 'build-target', 'build-build', 'build-install', 'build-refresh', 'build-output', 'build-status', 'build-root-count', 'build-progress']) assert.equal(webview.html.includes('id="' + id + '"'), false, id);
-    assert.ok(webview.html.indexOf('id="dev"') < webview.html.indexOf('id="logcat-build"'));
-    assert.ok(webview.html.indexOf('id="logcat-build"') < webview.html.indexOf('id="fmt"'));
-    assert.ok(webview.html.indexOf('build-panel.js') < webview.html.indexOf("logcat/main.js"));
-  }
-});
-
-/**
  * 功能点：生产构建栏模板和宿主桥接保持唯一动作与布局顺序。
  * 受影响对象：RunningDeviceView、构建栏模板、图标、宿主快照及设备序列号传递。
  * 复现路径：转译生产视图，在隔离 VS Code API 下注册页面，发送安装和配对消息并发布快照。
@@ -824,9 +759,9 @@ test('Logcat build bridge forwards current serial and exposes failures', async (
 test('build panel bridge routes selected serial and publishes snapshots', async () => {
   const module = { exports: {} }, calls = [];
   const vscode = { Uri: { file: p => p, joinPath: (...p) => p.join('/') }, commands: { executeCommand: (...args) => { calls.push(args); } } };
-  const deps = { vscode, './sdk': {}, './emulatorGrpc': {}, './scrcpy': {}, './skin': {} };
+  const deps = { vscode, './sdk': {}, './scrcpy/emulatorGrpc': {}, './scrcpy/scrcpy': {}, './scrcpy/skin': {} };
   const source = fs.readFileSync(path.join(__dirname, '../src/runningDevices.ts'), 'utf8');
-  vm.runInNewContext(transformSync(source, { loader: 'ts', format: 'cjs' }).code, { module, exports: module.exports, process, Buffer, require: id => Object.hasOwn(deps, id) ? deps[id] : require(id) });
+  vm.runInNewContext(transformSync(source, { loader: 'ts', format: 'cjs' }).code, { module, exports: module.exports, process, Buffer, require: id => id === './scrcpy/mirrorController' ? require('./mirror-controller-loader.cjs')(deps) : Object.hasOwn(deps, id) ? deps[id] : require(id) });
   const view = new module.exports.RunningDeviceView('', async (m, serial) => { calls.push([m.action, serial]); });
   let receive;
   const webview = { cspSource: 'test:', asWebviewUri: p => p, postMessage: m => calls.push(m), onDidReceiveMessage: fn => { receive = fn; } };
@@ -880,7 +815,7 @@ test('build panel bridge routes selected serial and publishes snapshots', async 
   assert.match(css, /#tab\{[^}]*height:29px[^}]*border:1px solid var\(--vscode-dropdown-border[^}]*border-radius:4px/);
   assert.match(css, /#dev::picker\(select\)\{position-anchor:--device-row;width:anchor-size\(width\)/);
   assert.ok(targetRow.indexOf('id="build-target"') < targetRow.indexOf('id="build-run"'));
-  assert.ok(targetRow.indexOf('id="build-stop"') < deviceRow.indexOf('id="dev"'));
+  assert.ok(webview.html.indexOf('id="build-stop"') < webview.html.indexOf('id="dev"'));
   assert.ok(deviceRow.indexOf('id="dev"') < deviceRow.indexOf('id="build-mirror"'));
   for (const id of ['build-mirror', 'build-explorer', 'build-processes']) assert.equal(deviceRow.split('id="' + id + '"').length, 2);
   assert.equal(webview.html.includes('id="build-wifi"'), false);
@@ -899,7 +834,6 @@ test('build panel bridge routes selected serial and publishes snapshots', async 
   assert.doesNotMatch(attachSvg, /<image|base64|<rect/);
   assert.deepEqual([...deviceRow.matchAll(/<button id="([^"]+)"/g)].map(match => match[1]), ['build-mirror', 'build-explorer', 'build-processes']);
   assert.equal(webview.html.includes('build-profiler'), false);
-  assert.ok(webview.html.includes('class="build-view-separator"'));
   assert.ok(webview.html.includes('class="build-view-modes"'));
   assert.ok(webview.html.includes('id="build-explorer"'));
   assert.ok(webview.html.indexOf('build-panel.css') > webview.html.indexOf('</style>'));
@@ -908,11 +842,11 @@ test('build panel bridge routes selected serial and publishes snapshots', async 
   assert.ok(css.includes('min-width:0'));
 });
 // 功能点：构建栏与当前扩展异步激活入口的接线。
-// 受影响对象：extension.activate/deactivate、构建控制器、Device Tools/Logcat动作与调试注册。
-// 复现路径：使用当前导入路径的受控依赖，等待ADB初始化与activate完成，再投递两侧选择/运行/停止并等待停用。
-// 测试范围：固定依赖注入、初始化顺序、双向动作快照、延迟包信息、错误传播及异步释放；不启动真实ADB。
+// 受影响对象：extension.activate/deactivate、构建控制器、Device Tools 动作、Logcat 与调试注册。
+// 复现路径：使用受控依赖，等待 ADB 初始化与 activate 完成，再投递 Device Tools 选择/运行/停止并等待停用。
+// 测试范围：初始化顺序、构建动作及快照仅接入 Device Tools、延迟包信息、错误传播及异步释放；不启动真实 ADB。
 // 执行入口：node --test --test-name-pattern="build panel integration" tests/build-panel-ui.test.js。
-// 预期结果：两侧动作共用控制器，初始化和停用顺序准确，未知依赖不会加载真实模块。
+// 预期结果：Logcat 不接收构建动作或快照，Device Tools 正常收发，初始化和停用顺序准确。
 // 判据：所有消息、参数、次数和Promise状态断言通过。
 // 功能：执行真实异步扩展生命周期并检查共享面板接线。
 // 输入：受控宿主、构建和ADB依赖；输出接线和清理顺序断言；验证：上述执行入口。
@@ -948,6 +882,8 @@ test('build panel integration owns controller and connects both directions', asy
   };
   vscode.commands.executeCommand = async () => {};
   const deps = { 'node:path': path, './androidSdkSetting': { async selectAndroidSdkRoot() {} }, './deviceExplorer': { DeviceExplorerController: class { async setContext() {} async handle() {} async dispose() {} } }, vscode, './android-compiler/androidBuild': { AndroidBuildController: Build, Cancelled: FixtureCancelled }, './runningDevices': { RunningDeviceView: Running }, './deviceManager': { registerDeviceManager() {} }, './logcat': { LogcatView: class { constructor(ext, selection, action) { logcat = this; this.action = action; } publishBuildState(message) { this.message = message; } } }, './extendedControls': {}, './android-debugger/debugging': { registerAndroidDebugging: (context, selectedPackage) => { debuggingContexts.push(context); packageResolvers.push(selectedPackage); return debugging; } }, './android-debugger/jvm-debugger/adapter': { registerJvmDebugger: context => { jvmRegistrations.push(context); } }, './android-compiler/gradleJavaHome': { ensureGradleJavaHome: async () => {}, selectGradleJavaHome: async () => {}, GradleJdkError: FixtureJdkError }, './adb-server/adb-server': { ensureAdbServer: async () => {}, stopAdbServer: async () => {} } };
+  // 构建测试隔离独立 Profiler；注册和点击由 profiler-ui.test.js 执行真实模块覆盖。
+  deps['./profiler/profiler'] = { registerProfiler() {} };
   const source = fs.readFileSync(path.join(__dirname, '../src/extension.ts'), 'utf8');
   vm.runInNewContext(transformSync(source, { loader: 'ts', format: 'cjs' }).code, { module, exports: module.exports, require: id => id === './runtimeContext' ? require('./runtime-context-loader.cjs')() : deps[id] });
   await module.exports.activate(extensionContext);
@@ -978,21 +914,19 @@ test('build panel integration owns controller and connects both directions', asy
   assert.throws(() => packageResolvers[0]({ uri: { fsPath: 'workspace-root' } }), error => error === build.metadataError);
   await running.action({ action: 'build' }, 'phone');
   assert.deepEqual(calls.at(-1), ['build', 'phone']);
-  for (const side of [running, logcat]) {
-    for (const [action, value] of [['target', ':app:Release'], ['runMode', 'debug-2'], ['run', 'debug-2'], ['stop', undefined], ['sync', undefined]]) {
-      await side.action({ type: 'buildPanel', action, value }, 'phone');
-      assert.deepEqual(calls.at(-1), [action, 'phone']);
-      build.post({ type: 'buildState', target: ':app:Release', runMode: 'debug-2', busy: action === 'run', running: action === 'run', status: action });
-      assert.equal(calls.at(-1).status, action);
-      assert.equal(logcat.message, calls.at(-1));
-    }
+  assert.equal(logcat.action, undefined);
+  for (const [action, value] of [['target', ':app:Release'], ['runMode', 'debug-2'], ['run', 'debug-2'], ['stop', undefined], ['sync', undefined]]) {
+    await running.action({ type: 'buildPanel', action, value }, 'phone');
+    assert.deepEqual(calls.at(-1), [action, 'phone']);
+    build.post({ type: 'buildState', target: ':app:Release', runMode: 'debug-2', busy: action === 'run', running: action === 'run', status: action });
+    assert.equal(calls.at(-1).status, action);
+    assert.equal(logcat.message, undefined);
   }
   // 已记录的 JDK 失败不再走通用错误回包，否则会盖掉状态行按钮；普通错误仍向视图拒绝。
   build.actionError = new FixtureJdkError('Invalid JDK');
   await running.action({ type: 'buildPanel', action: 'refresh' });
-  await logcat.action({ type: 'buildPanel', action: 'refresh' });
   build.actionError = new FixtureCancelled('Operation cancelled');
-  for (const side of [running, logcat]) await side.action({ type: 'buildPanel', action: 'run' }, 'phone');
+  await running.action({ type: 'buildPanel', action: 'run' }, 'phone');
   const ordinary = new Error('Operation cancelled');
   build.actionError = ordinary;
   await assert.rejects(running.action({ type: 'buildPanel', action: 'refresh' }), error => error === ordinary);

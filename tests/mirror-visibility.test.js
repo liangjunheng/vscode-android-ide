@@ -11,14 +11,14 @@ function fixture(preference) {
   const deps = {
     vscode: { commands: { executeCommand: (...args) => calls.push(args) } },
     './sdk': { listDevices: async () => [{ serial: 'phone', state: 'device' }, { serial: 'two', state: 'device' }] },
-    './emulatorGrpc': {}, './scrcpy': {}, './skin': { skinForAvd: () => undefined },
+    './scrcpy/emulatorGrpc': {}, './scrcpy/scrcpy': {}, './scrcpy/skin': { skinForAvd: () => undefined },
   };
   const source = fs.readFileSync(path.join(__dirname, '../src/runningDevices.ts'), 'utf8');
-  vm.runInNewContext(transformSync(source, { loader: 'ts', format: 'cjs' }).code, { module, exports: module.exports, Buffer, process, AbortController, setTimeout, clearTimeout, clearInterval, require: id => Object.hasOwn(deps, id) ? deps[id] : require(id) });
+  vm.runInNewContext(transformSync(source, { loader: 'ts', format: 'cjs' }).code, { module, exports: module.exports, Buffer, process, AbortController, setTimeout, clearTimeout, clearInterval, require: id => id === './scrcpy/mirrorController' ? require('./mirror-controller-loader.cjs')(deps) : Object.hasOwn(deps, id) ? deps[id] : require(id) });
   const view = new module.exports.RunningDeviceView(path.join(__dirname, '..'), undefined, preference);
   view.view = { visible: true, webview: { postMessage: m => messages.push(m) } };
-  view.pickMode = () => 'scrcpy';
-  view.startScrcpy = () => { started.push(view.serial); view.loop = {}; };
+  view.mirrorController.pickMode = () => 'scrcpy';
+  view.mirrorController.startScrcpy = () => { started.push(view.serial); view.mirrorController.loop = {}; };
   return { view, calls, messages, started };
 }
 
@@ -37,7 +37,7 @@ test('mirror controls open Logcat for the selected device', async () => {
 // npm test：隐藏保留连接进入60秒宽限，设备变更立即释放，恢复后不重复建立；精确超时见view-idle回归。
 test('mirror controls hide stop preserve selection and resume the latest device', async () => {
   const f = fixture(); let stops = 0;
-  f.view.serial = 'phone'; f.view.session = { stop: () => stops++ };
+  f.view.serial = 'phone'; f.view.mirrorController.session = { stop: () => stops++ };
   await f.view.onMessage({ type: 'setMirrorVisibility', visible: false });
   assert.equal(stops, 0);
   assert.equal(f.view.serial, 'phone');
