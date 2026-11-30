@@ -1206,19 +1206,144 @@ test('Logcat format toolbar starts at the left without removed controls', { skip
 });
 
 /**
- * 功能点：Compact 首行的线程号列及主线程、工作线程徽标。
- * 受影响对象：日志渲染、搜索定位和线程列样式，Standard 与续行作回归对照。
- * 复现路径：用 Edge 加载生产 Webview，投递主线程、七位线程号的工作线程和多行日志，切换主题、换行及格式并搜索线程号。
- * 测试范围：可见列顺序、线程号完整性、徽标颜色和行高、续行无底色、窄屏换行、线程搜索及 Standard。
+ * 功能点：Level 徽标两侧只有一个字符间距。
+ * 受影响对象：Standard/Compact 的 rowHtml 与 Level 徽标样式。
+ * 复现路径：Edge 加载生产 Webview，发送一条带包名、Tag 和 Level 的日志，切换格式、字号及软换行。
+ * 测试范围：相邻列几何、外边距、两侧间距是否一致，以及徽标底色是否存在。
+ * 执行入口：LOGCAT_BROWSER=1 node --test --test-name-pattern="Level badge spacing" tests/logcat-browser.test.js。
+ * 预期结果：相邻字段与徽标各隔一个普通空格，Level 外边距为零且徽标背景非透明。
+ * 判据：左右实测间距与当前日志字体空格宽度误差小于 1px，margin-left/right 均为 0px，页面无异常。
+ */
+test('Level badge spacing is one space on each side in both formats', { skip: !enabled, timeout: 60000 }, async t => {
+  const page = await browser(t, await fixture(), AbortSignal.timeout(45000));
+  await page.post({ type: 'batch', items: [{ ...item('set brightness[503->491]'), lv: 'D', tag: 'hwcomposer', pkg: 'android.hardware.graphics.composer' }] });
+  for (const fmt of ['standard', 'compact']) {
+    await page.format(fmt);
+    for (const size of [14, 18]) {
+      await page.evaluate(`document.body.style.setProperty('--vscode-editor-font-size', '${size}px')`);
+      for (const wrap of [false, true]) {
+        if (await page.evaluate("document.body.classList.contains('wrap')") !== wrap) await page.click('b-wrap');
+        await page.frames();
+        const spacing = await page.evaluate(`(() => {
+          const level = document.querySelector('.lvb');
+          const row = level.closest('.row');
+          const badge = level.getBoundingClientRect();
+          const previous = level.previousElementSibling.getBoundingClientRect();
+          const next = level.nextElementSibling.getBoundingClientRect();
+          const style = getComputedStyle(level), font = getComputedStyle(row);
+          const ctx = document.createElement('canvas').getContext('2d');
+          ctx.font = font.font;
+          return { left: badge.left - previous.right, right: next.left - badge.right,
+            space: ctx.measureText(' ').width, margins: [style.marginLeft, style.marginRight],
+            background: style.backgroundColor, text: level.textContent,
+            separators: [level.previousSibling.textContent, level.nextSibling.textContent] };
+        })()`);
+        assert.deepEqual(spacing.margins, ['0px', '0px']);
+        assert.deepEqual(spacing.separators, [' ', ' ']);
+        assert.equal(spacing.text, 'D');
+        assert.notEqual(spacing.background, 'rgba(0, 0, 0, 0)');
+        assert.ok(spacing.space > 0 && [spacing.left, spacing.right].every(gap => Math.abs(gap - spacing.space) < 1),
+          JSON.stringify({ fmt, size, wrap, spacing }));
+        if (size === 14 && !wrap) {
+          t.diagnostic(`${fmt}：左 ${spacing.left.toFixed(1)}px，右 ${spacing.right.toFixed(1)}px`);
+          await page.screenshot('level-spacing-' + fmt);
+        }
+      }
+    }
+  }
+  assert.deepEqual(await page.evaluate('window.__pageErrors'), []);
+});
+
+/**
+ * 功能点：Compact 的 Tag 固定列与多行正文对齐。
+ * 受影响对象：rowHtml、Tag 样式、续行线程占位及 Compact 软换行布局。
+ * 复现路径：Edge 加载生产资源，发送长、短、空 Tag 和七位线程号的多行日志，在宽屏及窄屏切换软换行。
+ * 测试范围：与 Standard 对照列宽、长 Tag 截断、首行/续行正文位置、原始缩进、软换行及线程占位。
+ * 执行入口：LOGCAT_BROWSER=1 node --test --test-name-pattern="Compact message columns" tests/logcat-browser.test.js。
+ * 预期结果：有空间时 Tag 与 Standard 同宽；窄屏软换行时 Tag 同宽收缩，为正文留出位置；同条日志的正文始终对齐。
+ * 判据：列宽和横向起点误差小于 1px；长 Tag 保留原文但显示省略；续行没有线程号或底色；正文实际折行且不横向溢出。
+ */
+test('Compact message columns align continuations after a fixed Tag', { skip: !enabled, timeout: 60000 }, async t => {
+  const page = await browser(t, await fixture(), AbortSignal.timeout(45000));
+  const longTag = 'INK_SDK_1.1.9.06a5270a.2611261215_OffsetAndScaleHandler';
+  await page.post({ type: 'batch', items: [
+    { ...item('getOverRectF ' + 'longword'.repeat(30) + '\nvisibleRect: Rect(0, 0 - 1360, 1902)\n    indented'), tid: 4123456, tag: longTag },
+    { ...item('short tag'), tid: 41234, tag: 'Ink' },
+    { ...item('empty tag'), tid: 47, tag: '' },
+  ] });
+  await page.format('standard');
+  const standardWidth = await page.evaluate("document.querySelector('.row .tg').getBoundingClientRect().width");
+  await page.format('compact');
+  for (const [width, wrap] of [[1440, false], [1440, true], [480, true], [240, true]]) {
+    await page.viewport(width);
+    if (await page.evaluate("document.body.classList.contains('wrap')") !== wrap) await page.click('b-wrap');
+    const layout = await page.evaluate(`(() => {
+      const sc = document.getElementById('sc');
+      return { horizontalOverflow: sc.scrollWidth - sc.clientWidth, rows: Array.from(document.querySelectorAll('#win .row'), row => {
+        const tag = row.querySelector('.tg-inline'), tid = row.querySelector('.compact-thread'), msg = row.querySelector('.m');
+        const range = document.createRange();
+        range.selectNodeContents(msg);
+        const message = msg.getBoundingClientRect(), tagBox = tag.getBoundingClientRect();
+        const starts = new Map();
+        for (const rect of range.getClientRects()) starts.set(rect.top, Math.min(starts.get(rect.top) ?? rect.left, rect.left));
+        return { tag: tag.textContent, tagWidth: tagBox.width, clipped: tag.scrollWidth > tag.clientWidth && getComputedStyle(tag).textOverflow === 'ellipsis',
+          tagRight: tagBox.right, thread: tid.textContent, threadWidth: tid.getBoundingClientRect().width, background: getComputedStyle(tid).backgroundColor,
+          message: msg.textContent, left: message.left, right: message.right, rowRight: row.getBoundingClientRect().right,
+          lines: [...starts.values()] };
+      }) };
+    })()`);
+    const [first, continuation, indented, short, empty] = layout.rows;
+    assert.equal(layout.rows.length, 5);
+    assert.equal(first.tag, longTag);
+    assert.ok(first.clipped, JSON.stringify({ width, wrap, first }));
+    assert.equal(short.tag, 'Ink');
+    assert.equal(empty.tag, '');
+    if (width === 1440) assert.ok(Math.abs(first.tagWidth - standardWidth) < 1);
+    for (const row of layout.rows) {
+      assert.ok(Math.abs(row.tagWidth - first.tagWidth) < 1 && row.left > row.tagRight, JSON.stringify({ width, wrap, row, first }));
+    }
+    for (const row of [continuation, indented]) {
+      assert.equal(row.tag, '');
+      assert.equal(row.thread, '');
+      assert.equal(row.background, 'rgba(0, 0, 0, 0)');
+      assert.ok(Math.abs(row.threadWidth - first.threadWidth) < 1 && Math.abs(row.left - first.left) < 1, JSON.stringify({ width, wrap, row, first }));
+    }
+    assert.ok(Math.abs(continuation.lines[0] - first.lines[0]) < 1);
+    assert.equal(indented.message, '    indented');
+    if (wrap) {
+      assert.ok(first.lines.length > 1 && first.lines.every(left => Math.abs(left - first.left) < 1), JSON.stringify({ width, first }));
+      assert.ok(layout.horizontalOverflow <= 1 && layout.rows.every(row => row.right <= row.rowRight + 1), JSON.stringify(layout));
+    }
+    if (wrap) {
+      await page.search('OffsetAndScaleHandler');
+      const hit = await page.evaluate(`(() => {
+        const sc = document.getElementById('sc'), view = sc.getBoundingClientRect(), mark = document.querySelector('.row.cur .tg-inline mark');
+        const r = mark.getBoundingClientRect();
+        return { count: document.getElementById('scount').textContent, visible: r.left >= view.left - 1 && r.right <= view.right + 1 && r.top >= view.top - 1 && r.bottom <= view.bottom + 1 };
+      })()`);
+      assert.deepEqual(hit, { count: '1/1', visible: true }, JSON.stringify({ width, hit }));
+      await page.key('Escape');
+    }
+    if (width === 1440 && !wrap) await page.screenshot('compact-message-columns');
+  }
+  assert.deepEqual(await page.evaluate('window.__pageErrors'), []);
+});
+
+/**
+ * 功能点：Compact 首行的五位线程号列及主线程、工作线程徽标。
+ * 受影响对象：日志渲染、搜索定位、线程列宽度与颜色，Standard 与续行作回归对照。
+ * 复现路径：用 Edge 加载生产 Webview，投递主线程、五位和超五位线程号的工作线程及多行日志，切换主题、换行、窄屏和格式并搜索线程号。
+ * 测试范围：五位列宽、超五位不截断、线程左侧间距、白字、绿/蓝底色、续行无徽标、视口外线程号搜索定位及 Standard。
  * 执行入口：LOGCAT_BROWSER=1 node --test --test-name-pattern="Compact thread badges" tests/logcat-browser.test.js。
- * 预期结果：主线程是绿色，其他线程是白色，续行无徽标，搜索高亮线程号，Standard 仍为进程号-线程号。
- * 判据：真实 DOM、计算样式、几何及搜索断言全部通过，输出深浅主题截图。
+ * 预期结果：主线程绿底白字，普通线程蓝底白字，五位线程号列无多余左间距，超五位线程号不截断；续行无徽标，搜索高亮线程号，Standard 仍为进程号-线程号。
+ * 判据：真实 DOM、计算样式、几何、颜色、宽度及搜索断言全部通过，输出深浅主题截图。
  */
 test('Compact thread badges distinguish main and worker threads', { skip: !enabled, timeout: 60000 }, async t => {
   const page = await browser(t, await fixture(), AbortSignal.timeout(45000));
   await page.post({ type: 'batch', items: [
     { ...item('main thread\ncontinued'), pid: 100, tid: 100, tag: 'Main' },
-    { ...item('worker thread'), pid: 100, tid: 4123456, tag: 'Worker' },
+    { ...item('worker thread ' + 'message '.repeat(40)), pid: 100, tid: 41234, tag: 'Worker' },
+    { ...item('long worker thread ' + 'message '.repeat(40)), pid: 100, tid: 4123456, tag: 'LongWorker' },
   ] });
   await page.format('compact');
   for (const theme of ['dark', 'light']) {
@@ -1226,33 +1351,70 @@ test('Compact thread badges distinguish main and worker threads', { skip: !enabl
     await page.evaluate(`document.body.classList.toggle('vscode-light', ${theme === 'light'}); document.body.classList.toggle('vscode-dark', ${theme === 'dark'}); document.body.style.setProperty('--vscode-editor-background', '${theme === 'light' ? '#fff' : '#1e1e1e'}')`);
     const threads = await page.evaluate(`Array.from(document.querySelectorAll('#win .row'), row => {
       const thread = row.querySelector('.compact-thread'), level = row.querySelector('.lvb');
-      const box = thread.getBoundingClientRect(), levelBox = level.getBoundingClientRect();
-      return { text: thread.textContent, background: getComputedStyle(thread).backgroundColor,
-        fits: thread.scrollWidth <= thread.clientWidth, aligns: box.right <= levelBox.left && box.height === levelBox.height,
+      const box = thread.getBoundingClientRect(), time = row.querySelector('.ctime').getBoundingClientRect(), levelBox = level.getBoundingClientRect();
+      const style = getComputedStyle(thread), reference = document.createElement('span');
+      reference.style.cssText = 'position:absolute;visibility:hidden;width:5ch;white-space:pre';
+      reference.style.fontVariantNumeric = style.fontVariantNumeric;
+      reference.textContent = ' ';
+      document.getElementById('sc').append(reference);
+      const fiveWidth = reference.getBoundingClientRect().width, range = document.createRange();
+      range.selectNodeContents(reference);
+      const spaceWidth = range.getBoundingClientRect().width;
+      reference.remove();
+      range.selectNodeContents(thread);
+      const digits = range.getBoundingClientRect();
+      return { text: thread.textContent, background: style.backgroundColor, color: style.color,
+        fits: thread.scrollWidth <= thread.clientWidth && digits.left >= box.left - 1 && digits.right <= box.right + 1,
+        aligns: box.right <= levelBox.left && box.height === levelBox.height,
+        leftGap: box.left - time.right, separator: thread.previousSibling.textContent,
+        width: box.width, fiveWidth, spaceWidth, padding: [style.paddingLeft, style.paddingRight],
         columns: [...row.children].map(node => node.classList[0]) };
     })`);
-    assert.deepEqual(threads.map(({text, background}) => [text, background]), [
-      ['100', 'rgb(89, 168, 105)'], ['', 'rgba(0, 0, 0, 0)'], ['4123456', 'rgb(255, 255, 255)'],
+    assert.deepEqual(threads.map(({text, background, color}) => [text, background, color]), [
+      ['100', 'rgb(40, 122, 68)', 'rgb(255, 255, 255)'], ['', 'rgba(0, 0, 0, 0)', 'rgb(255, 255, 255)'],
+      ['41234', 'rgb(0, 122, 204)', 'rgb(255, 255, 255)'], ['4123456', 'rgb(0, 122, 204)', 'rgb(255, 255, 255)'],
     ]);
-    for (const thread of [threads[0], threads[2]]) {
-      assert.ok(thread.fits && thread.aligns, JSON.stringify(thread));
+    for (const thread of [threads[0], threads[2], threads[3]]) {
+      assert.ok(thread.fits && thread.aligns && Math.abs(thread.leftGap - thread.spaceWidth) < 1, JSON.stringify(thread));
+      assert.ok(thread.text.length > 5 ? thread.width > thread.fiveWidth + 1 : Math.abs(thread.width - thread.fiveWidth) < 1, JSON.stringify(thread));
+      assert.equal(thread.separator, ' ');
+      assert.deepEqual(thread.padding, ['0px', '0px']);
       assert.deepEqual(thread.columns, ['ctime', 'compact-thread', 'lvb', 'tg-inline', 'm']);
     }
+    t.diagnostic(`${theme}：线程号左距 ${threads[0].leftGap.toFixed(1)}px，五位宽 ${threads[2].width.toFixed(1)}px，七位宽 ${threads[3].width.toFixed(1)}px`);
     await page.frames();
     await page.screenshot('compact-thread-badges-' + theme);
   }
   await page.viewport(240);
   await page.click('b-wrap');
   assert.equal(await page.evaluate(`(() => {
-    const badge = document.querySelector('.compact-worker-thread'), row = badge.closest('.row');
-    return badge.scrollWidth <= badge.clientWidth && badge.getBoundingClientRect().right <= row.getBoundingClientRect().right;
+    const badges = [...document.querySelectorAll('.compact-worker-thread')], row = badges.at(-1).closest('.row');
+    return badges.every(badge => badge.scrollWidth <= badge.clientWidth) && badges.at(-1).getBoundingClientRect().right <= row.getBoundingClientRect().right;
   })()`), true);
+  await page.click('b-wrap');
+  await page.evaluate(`(() => {
+    const sc = document.getElementById('sc');
+    sc.scrollLeft = sc.scrollWidth;
+  })()`);
+  await page.frames();
+  assert.equal(await page.evaluate(`(() => {
+    const view = document.getElementById('sc').getBoundingClientRect();
+    const badge = document.querySelector('.compact-worker-thread').getBoundingClientRect();
+    return badge.right < view.left;
+  })()`), true, '搜索前线程号在横向视口之外');
   await page.search('4123456');
   assert.equal(await page.evaluate("document.querySelector('#scount').textContent"), '1/1');
-  assert.equal(await page.evaluate("document.querySelector('.row.cur .compact-thread mark')?.textContent"), '4123456');
+  const match = await page.evaluate(`(() => {
+    const sc = document.getElementById('sc'), view = sc.getBoundingClientRect();
+    const mark = document.querySelector('.row.cur .compact-thread mark');
+    const bounds = mark.getBoundingClientRect();
+    return { text: mark.textContent, visible: bounds.left >= view.left - 1 && bounds.right <= view.left + sc.clientWidth + 1 &&
+      bounds.top >= view.top - 1 && bounds.bottom <= view.top + sc.clientHeight + 1 };
+  })()`);
+  assert.deepEqual(match, { text: '4123456', visible: true });
   await page.key('Escape');
   await page.format('standard');
-  assert.deepEqual(await page.evaluate("[...document.querySelectorAll('#win .row .pt')].map(node => node.textContent)"), ['100-100', '', '100-4123456']);
+  assert.deepEqual(await page.evaluate("[...document.querySelectorAll('#win .row .pt')].map(node => node.textContent)"), ['100-100', '', '100-41234', '100-4123456']);
   assert.equal(await page.evaluate("document.querySelectorAll('.compact-thread').length"), 0);
   assert.deepEqual(await page.evaluate('window.__pageErrors'), []);
 });

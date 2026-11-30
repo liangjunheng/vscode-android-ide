@@ -128,12 +128,12 @@ test('Logcat integer line height requires VS Code 1.95 consistently', () => {
  * 功能点：Standard 与 Compact 日志行的字段和线程底色。
  * 受影响对象：media/logcat/main.js 的 rowHtml、rowFields、searchFields，以及 main.css 的 Compact 线程列。
  * 复现路径：Node >=22，注入主线程 tid===pid、工作线程 tid!==pid 和多行日志，分别渲染 Standard/Compact。
- * 测试范围：首行字段顺序、续行省略元数据、主/工作线程底色 class、rowFields/searchFields 字段映射及 Standard 回归。
+ * 测试范围：首行字段顺序、续行省略元数据、主/工作线程底色 class、五位线程列、Level 两侧紧凑间距、rowFields/searchFields 字段映射及 Standard 回归。
  * 执行入口：node --test tests/logcat-style.test.js tests/logcat-buffer.test.js。
- * 预期结果：Compact 顺序为时间、线程号、级别、Tag、消息；主线程绿色、其他线程白色；Standard 保持原字段。
+ * 预期结果：Compact 顺序为时间、线程号、级别、Tag、消息；主线程绿底白字、普通线程蓝底白字；Standard 保持原字段。
  * 判据：文本字段、class、CSS 颜色和续行断言全部通过。
  */
-test('Logcat row fields use tab separators and compact thread colors', () => {
+test('Logcat row fields keep tight Level separators and compact thread colors', () => {
   const rowStart = js.indexOf('  function rowHtml(i) {');
   const rowEnd = js.indexOf('  // 收集每个字段内的独立匹配', rowStart);
   const row = js.slice(rowStart, rowEnd);
@@ -141,35 +141,38 @@ test('Logcat row fields use tab separators and compact thread colors', () => {
   const ctx = vm.createContext({ rows: [{ e: entry, i: 0 }, { e: entry, i: 1 }], st: { fmt: 'standard', wrap: false }, S: {cur: -1}, H: 24, hx: (s) => s, esc: (s) => s, tagColor: () => 'red' });
   vm.runInContext(row, ctx);
   const standard = vm.runInContext('rowHtml(0)', ctx).replace(/<[^>]*>/g, '');
-  assert.equal(standard, [entry.ts, '12-34', 'Tag', 'com.app', 'I', 'message'].join('\t'));
-  assert.equal(vm.runInContext('rowHtml(1)', ctx).replace(/<[^>]*>/g, ''), ['', '', '', '', '', 'continued'].join('\t'));
+  assert.equal(standard, `${entry.ts}\t12-34\tTag\tcom.app I message`);
+  assert.equal(vm.runInContext('rowHtml(1)', ctx).replace(/<[^>]*>/g, ''), '\t\t\t  continued');
   ctx.st.fmt = 'compact';
   const compact = vm.runInContext('rowHtml(0)', ctx).replace(/<[^>]*>/g, '');
-  assert.equal(compact, ['17:00:00.000', '34', 'I', 'Tag', 'message'].join('\t'));
-  assert.equal(vm.runInContext('rowHtml(1)', ctx).replace(/<[^>]*>/g, ''), ['', '', '', '', 'continued'].join('\t'));
-  assert.match(css, /\.compact-thread\{width:9ch;text-align:center;color:#000;padding-inline:1ch;white-space:nowrap\}/);
-  assert.match(css, /\.compact-main-thread\{background:#59a869\}/);
-  assert.match(css, /\.compact-worker-thread\{background:#fff\}/);
+  assert.equal(compact, '17:00:00.000 34 I Tag\tmessage');
+  assert.equal(vm.runInContext('rowHtml(1)', ctx).replace(/<[^>]*>/g, ''), '   \tcontinued');
+  assert.match(css, /\.compact-thread\{min-width:5ch;width:max-content;text-align:center;color:#fff;white-space:nowrap;font-variant-numeric:tabular-nums\}/);
+  assert.equal(vm.runInContext('rowHtml(0)', ctx).includes('</span> <span class="compact-thread'), true);
+  assert.match(css, /\.compact-main-thread\{background:#287a44\}/);
+  assert.match(css, /\.compact-worker-thread\{background:#007acc\}/);
   assert.match(css, /\.row\{white-space:pre;display:block/);
   assert.match(css, /tab-size:4/);
   assert.match(vm.runInContext('rowHtml(0)', ctx), /compact-worker-thread/);
   ctx.rows = [{ e: { ...entry, tid: entry.pid }, i: 0 }];
   assert.match(vm.runInContext('rowHtml(0)', ctx), /compact-main-thread/);
-  const fieldsStart = js.indexOf('  function rowFields(i) {');
-  const fieldsEnd = js.indexOf('  function buildRe()', fieldsStart);
-  vm.runInContext(js.slice(fieldsStart, fieldsEnd), ctx);
-  ctx.st.fmt = 'compact'; ctx.rows = [{ e: entry, i: 0 }, { e: entry, i: 1 }];
-  assert.deepEqual(Array.from(vm.runInContext('rowFields(0)', ctx)), ['2026-11-16 17:00:00.000'.slice(11), '34', 'I', 'Tag', 'message']);
+  ctx.rows = [{ e: entry, i: 0 }, { e: entry, i: 1 }];
+  assert.deepEqual(Array.from(vm.runInContext('rowFields(0)', ctx)), ['17:00:00.000', '34', 'I', 'Tag', 'message']);
   assert.deepEqual(Array.from(vm.runInContext('rowFields(1)', ctx)), ['continued']);
-  const searchStart = js.indexOf('  function searchFields(i) {');
-  const searchEnd = js.indexOf('  // 收集每个字段内的独立匹配', searchStart);
-  vm.runInContext(js.slice(searchStart, searchEnd), ctx);
   assert.deepEqual(Array.from(vm.runInContext('searchFields(0)', ctx)).map(field => [field.text, field.className]), [
     ['17:00:00.000', 'ctime'], ['34', 'compact-thread'], ['I', 'lvb'], ['Tag', 'tg-inline'], ['message', 'm'],
   ]);
 });
 
-// npm test 执行实际渲染与搜索函数；断言独立记录保留重复 Tag，续行省略元数据且只搜索消息。
+/**
+ * 功能点：独立记录保留 Tag，续行省略元数据。
+ * 受影响对象：两种格式的 rowHtml、rowFields 与 Tag 高亮。
+ * 复现路径：用 Node 渲染带相同 Tag 的独立记录、多行记录的续行和空 Tag 日志。
+ * 测试范围：Tag 列位置、续行元数据、搜索字段和高亮，以及空 Tag。
+ * 执行入口：node --test tests/logcat-style.test.js。
+ * 预期结果：独立首行保留各自 Tag，续行与空 Tag 不显示该字段，续行只搜索消息。
+ * 判据：列文本、字段列表和高亮断言全部通过。
+ */
 test('Logcat keeps independent record metadata and omits continuation metadata', () => {
   const start = js.indexOf('  function rowHtml(i) {');
   const end = js.indexOf('  function buildRe()', start);
@@ -180,7 +183,7 @@ test('Logcat keeps independent record metadata and omits continuation metadata',
     ctx.st.fmt = fmt;
     for (const i of [0,1,2]) {
       const html = vm.runInContext('rowHtml(' + i + ')', ctx);
-      const columns = html.replace(/<[^>]*>/g, '').split('\t');
+      const columns = html.split(/(?<=<\/span>)[ \t]+(?=<span\b)/).map(column => column.replace(/<[^>]*>/g, ''));
       assert.equal(columns[fmt === 'standard' ? 2 : 3], i === 1 ? '' : entry.tag);
       const fields = vm.runInContext('rowFields(' + i + ')', ctx);
       for (const value of (fmt === 'standard' ? [entry.ts, '1-2', entry.pkg, entry.lv, entry.tag] : [entry.ts.slice(11), String(entry.tid), entry.lv, entry.tag])) {
@@ -193,7 +196,8 @@ test('Logcat keeps independent record metadata and omits continuation metadata',
     assert.equal(vm.runInContext('rowFields(1).join()', ctx), 'continued');
     ctx.S.re = null;
     ctx.rows = [{e:{...entry,tag:''},i:0}];
-    assert.equal(vm.runInContext('rowHtml(0)',ctx).replace(/<[^>]*>/g,'').split('\t')[fmt === 'standard' ? 2 : 3], '');
+    const noTag = vm.runInContext('rowHtml(0)', ctx).split(/(?<=<\/span>)[ \t]+(?=<span\b)/).map(column => column.replace(/<[^>]*>/g, ''));
+    assert.equal(noTag[fmt === 'standard' ? 2 : 3], '');
     ctx.rows = [{e:entry,i:0},{e:entry,i:1},{e:{...entry,lines:['next']},i:0}];
   }
 });

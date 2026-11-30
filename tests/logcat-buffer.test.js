@@ -178,7 +178,15 @@ test('terminal newline does not render an extra blank Logcat row', () => {
   assert.equal(vm.runInContext('JSON.stringify(rows.map(r=>r.e.lines[r.i]))', ctx), JSON.stringify(['one','two','','three']));
 });
 
-// npm test 回归接收到渲染的完整路径：相同毫秒/进程/Tag的独立消息不能误合并；只有消息内换行可省略元数据.
+/**
+ * 功能点：日志接收到渲染时保留独立记录边界。
+ * 受影响对象：日志缓冲区、rowHtml 与 rowFields。
+ * 复现路径：用 Node 注入同毫秒、同进程、同 Tag 的独立日志及一条多行日志，再切换两种格式。
+ * 测试范围：记录与字节计数、首行字段和分隔符、续行的渲染与字段。
+ * 执行入口：node --test tests/logcat-buffer.test.js。
+ * 预期结果：独立首行保留元数据，Level 两侧各为一个空格，续行仅包含消息内容。
+ * 判据：数量、字节、首行及续行断言全部通过。
+ */
 test('identical headers stay independent through ingestion rendering and search', () => {
   const data = main.slice(main.indexOf('  const itemBytes ='), main.indexOf('  function recompile()'));
   const rendering = main.slice(main.indexOf('  function rowHtml(i) {'), main.indexOf('  function buildRe()'));
@@ -196,11 +204,11 @@ test('identical headers stay independent through ingestion rendering and search'
     vm.runInContext('st.fmt=' + JSON.stringify(fmt), ctx);
     for (const [i,msg] of ['first','second','third','multi'].entries()) {
       const text = vm.runInContext('rowHtml(' + i + ')',ctx).replace(/<[^>]*>/g,'');
-      assert.equal(text, (fmt === 'standard' ? [header.ts,'123-456',header.tag,header.pkg,'I',msg] : [header.ts.slice(11),'456','I',header.tag,msg]).join('\t'));
+      assert.equal(text, fmt === 'standard' ? `${header.ts}\t123-456\t${header.tag}\t${header.pkg} I ${msg}` : `${header.ts.slice(11)} 456 I ${header.tag}\t${msg}`);
       assert.ok(vm.runInContext('rowFields(' + i + ')',ctx).includes(header.tag));
     }
     const continuation = vm.runInContext('rowHtml(4)',ctx).replace(/<[^>]*>/g,'');
-    assert.equal(continuation, (fmt === 'standard' ? ['','','','','','continued'] : ['','','','','continued']).join('\t'));
+    assert.equal(continuation, fmt === 'standard' ? '\t\t\t  continued' : '   \tcontinued');
     assert.equal(vm.runInContext('rowFields(4).join()',ctx),'continued');
   }
 });

@@ -51,12 +51,14 @@ body:not(.vscode-light) #hl .kv{color:transparent}
 .wrap #row-window>.row{width:100%}
 .row{white-space:pre;display:block;padding:0 6px;color:var(--c);tab-size:4}
 .row>span{display:inline-block;overflow:hidden;text-overflow:ellipsis;vertical-align:top}
-.ts{width:23ch;color:var(--muted)}.pt{width:11ch;color:var(--muted)}.tg{width:23ch}.pk{width:30ch;color:var(--muted)}
-.lvb{width:3ch;text-align:center;border-radius:0;margin:0 1ch;background:var(--b);color:var(--f)}
+.ts{width:23ch;color:var(--muted)}.pt{width:11ch;color:var(--muted)}.pk{width:30ch;color:var(--muted)}
+.tg,.tg-inline{--logcat-tag-width:23ch;width:var(--logcat-tag-width)}
+.lvb{width:3ch;text-align:center;border-radius:0;background:var(--b);color:var(--f)}
 .ctime{width:12ch;color:var(--muted)}
-.compact-thread{width:9ch;text-align:center;color:#000;padding-inline:1ch;white-space:nowrap}
-.compact-main-thread{background:#59a869}
-.compact-worker-thread{background:#fff}
+.compact-thread{min-width:5ch;width:max-content;text-align:center;color:#fff;white-space:nowrap;font-variant-numeric:tabular-nums}
+.compact-thread[data-thread-size]::before{content:attr(data-thread-size);visibility:hidden}
+.compact-main-thread{background:#287a44}
+.compact-worker-thread{background:#007acc}
 .m{overflow:visible!important;flex:1 1 auto!important}
 /* 系统分隔行使用普通编辑器正文色；回归覆盖级别色隔离与窄屏换行。 */
 .row.system,.row.local{color:var(--vscode-editor-foreground,var(--vscode-foreground))}
@@ -64,9 +66,20 @@ body:not(.vscode-light) #hl .kv{color:transparent}
 .wrap #win,.wrap #row-viewport{width:100%;min-width:0}
 .wrap .row{white-space:pre-wrap;overflow-wrap:anywhere;min-height:1.5em}
 .wrap .row>span{display:inline;overflow:visible;text-overflow:clip}
-.wrap .row>.compact-thread:not(:empty){display:inline-block}
-.wrap .row>.compact-thread:empty{padding:0}
 .wrap .m{white-space:pre-wrap;overflow-wrap:anywhere}
+/* Compact 软换行只折正文，窄屏先压缩时间与 Tag，为正文保留空间。 */
+.wrap .row.compact{display:flex;align-items:flex-start;column-gap:1ch;white-space:normal}
+.wrap .row.compact>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:0}
+/* 时间与 Tag 在同一行内按相同空间规则收缩，避免大字号窄屏把正文压成零宽；线程号仍保留完整宽度。 */
+.wrap .row.compact>.ctime{flex:0 1 12ch;min-width:5ch}
+.wrap .row.compact>.compact-thread{flex:0 0 7ch;min-width:7ch}
+.wrap .row.compact>.lvb{flex:0 0 auto}
+.wrap .row.compact>.ctime{flex:0 1 12ch;min-width:0}
+.wrap .row.compact>.tg-inline{flex:0 1 23ch;width:23ch;min-width:0}
+.wrap .row.compact>.m{flex:1 1 5ch!important;min-width:5ch;overflow:hidden!important;white-space:pre-wrap}
+/* 固定 Tag 列中的搜索命中不能被省略号裁掉；命中浮在消息列之上，不改变列几何。 */
+.row.compact.cur .tg-inline:has(mark){position:relative;z-index:1;overflow:visible;text-overflow:clip;background:var(--vscode-editor-background)}
+.wrap .row.compact.cur .tg-inline:has(mark){white-space:normal;overflow-wrap:anywhere;word-break:break-word}
 .lv-V{--c:var(--msg-V);--b:var(--lv-V-bg);--f:var(--lv-V-fg)}.lv-D{--c:var(--msg-D);--b:var(--lv-D-bg);--f:var(--lv-D-fg)}
 .lv-I{--c:var(--msg-I);--b:var(--lv-I-bg);--f:var(--lv-I-fg)}.lv-W{--c:var(--msg-W);--b:var(--lv-W-bg);--f:var(--lv-W-fg)}
 .lv-E{--c:var(--msg-E);--b:var(--lv-E-bg);--f:var(--lv-E-fg)}.lv-A{--c:var(--msg-A);--b:var(--lv-A-bg);--f:var(--lv-A-fg)}
