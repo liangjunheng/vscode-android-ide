@@ -808,7 +808,9 @@ test('build panel bridge routes selected serial and publishes snapshots', async 
   assert.match(css, /\.build-project-row,\.build-target-row\{[^}]*height:29px[^}]*border:1px solid/);
   assert.match(css, /\.build-target-line\{[^}]*grid-template-columns:minmax\(0,1fr\) 104px/);
   assert.match(css, /\.build-device-row\{[^}]*grid-template-columns:minmax\(0,1fr\) 82px/);
-  assert.match(css, /\.build-view-modes button\{color:var\(--vscode-icon-foreground,var\(--vscode-foreground\)\)\}/);
+  assert.match(css, /\.build-view-modes button\{color:#CED0D6\}/);
+  assert.match(css, /body\.vscode-light \.build-view-modes button\{color:#6C707E\}/);
+  assert.match(css, /\.build-view-modes button \.codicon\{font:normal normal normal 16px\/1 codicon;color:inherit\}/);
   assert.match(css, /\.build-view-modes button:disabled\{[^}]*color:var\(--vscode-disabledForeground,var\(--vscode-descriptionForeground\)\)[^}]*opacity:1/);
   assert.match(css, /#build-project::picker\(select\)\{position-anchor:--project-row;width:anchor-size\(width\)/);
   assert.match(css, /#build-target::picker\(select\)\{position-anchor:--variant-row;width:min\(360px,calc\(100vw - 8px\)\)/);

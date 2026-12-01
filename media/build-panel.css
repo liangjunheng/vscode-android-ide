@@ -89,8 +89,10 @@ select:focus-visible,button:focus-visible{outline:1px solid var(--vscode-focusBo
 .build-view-separator{display:none}
 .build-view-modes{grid-area:views;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:2px;height:26px;min-width:0;width:82px}
 .build-view-modes button[aria-pressed="true"]{background:var(--vscode-toolbar-activeBackground,var(--vscode-list-inactiveSelectionBackground))}
-/* 三个设备视图按钮正常状态使用主题图标色；禁用状态使用 VS Code 主题灰色，适配深浅主题。 */
-.build-view-modes button{color:var(--vscode-icon-foreground,var(--vscode-foreground))}
+/* 三个设备视图按钮复用设备名前置图标的主体色：深色对应 virtual/physical-dark，浅色对应 virtual/physical-light。 */
+.build-view-modes button{color:#CED0D6}
+body.vscode-light .build-view-modes button{color:#6C707E}
+.build-view-modes button .codicon{font:normal normal normal 16px/1 codicon;color:inherit}
 .build-view-modes button:disabled{color:var(--vscode-disabledForeground,var(--vscode-descriptionForeground));background:transparent;cursor:default;opacity:1}
 #device-explorer[hidden]{display:none!important}
 #build-mirror[aria-pressed="true"]{background:var(--vscode-toolbar-activeBackground,var(--vscode-list-inactiveSelectionBackground))}
