@@ -462,11 +462,11 @@ test('variant capabilities', () => {
   const keys = ['debuggable', 'installable', 'buildable'];
   const buttons = keys.map(key => f.get('build-target-filter-' + key));
   const expectedIcons = [
-    ['debug', 'desktop-download', 'tools'], ['debug', 'tools'], ['desktop-download', 'tools'], ['tools'], ['tools'], [], [], [], ['debug', 'desktop-download'],
+    ['debug', 'server-environment', 'package'], ['debug', 'package'], ['server-environment', 'package'], ['package'], ['package'], [], [], [], ['debug', 'server-environment'],
   ];
   assert.deepEqual(buttons.map(button => button['aria-pressed']), ['false', 'false', 'false']);
   assert.deepEqual(buttons[0].parentNode.children, buttons);
-  assert.deepEqual(buttons.map(button => button.children[0].className), ['codicon codicon-debug', 'codicon codicon-desktop-download', 'codicon codicon-tools']);
+  assert.deepEqual(buttons.map(button => button.children[0].className), ['codicon codicon-debug', 'codicon codicon-server-environment', 'codicon codicon-package']);
   for (const [index, option] of target.options.entries()) {
     const label = option.querySelector('.variant-option-label'), badges = option.querySelector('.variant-option-capabilities');
     assert.equal(option['role'], 'option');
@@ -475,7 +475,7 @@ test('variant capabilities', () => {
     assert.equal(option.textContent, targets[index].label, '图标不得增加文本或破坏原有断言');
     assert.equal(option.hidden, false, '默认不过滤，包括无能力与库');
     assert.deepEqual(badges.children.map(icon => icon.className), expectedIcons[index].map(icon => 'codicon codicon-' + icon));
-    assert.deepEqual(badges.children.map(icon => icon.dataset.capability), expectedIcons[index].map(icon => ({ debug: 'debuggable', 'desktop-download': 'installable', tools: 'buildable' })[icon]));
+    assert.deepEqual(badges.children.map(icon => icon.dataset.capability), expectedIcons[index].map(icon => ({ debug: 'debuggable', 'server-environment': 'installable', package: 'buildable' })[icon]));
     for (const icon of badges.children) { assert.equal(icon['aria-hidden'], 'true'); assert.equal(icon.textContent, ''); }
     assert.equal(option['aria-label'], option.title);
   }

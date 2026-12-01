@@ -945,7 +945,7 @@ test('variant full names', { skip: !enabled, timeout: 60000 }, async t => {
       });
     })()`);
     assert.equal(options.length, targets.length);
-    const expectedIcons = [['debug', 'desktop-download', 'tools'], ['desktop-download', 'tools'], ['tools']];
+    const expectedIcons = [['debug', 'server-environment', 'package'], ['server-environment', 'package'], ['package']];
     for (const [index, actual] of options.entries()) {
       const expected = targets[index], label = actual.label, evidence = JSON.stringify(actual);
       assert.equal(actual.id, expected.id); assert.equal(actual.text, expected.label); assert.equal(label.text, expected.label);
@@ -1135,12 +1135,12 @@ test('variant capabilities', { skip: !enabled, timeout: 60000 }, async t => {
     assert.equal(geometry.input.color,light?'rgb(32, 32, 32)':'rgb(204, 204, 204)'); assert.equal(geometry.input.background,light?'rgb(255, 255, 255)':'rgb(37, 37, 38)');
     let right = geometry.input.right;
     for(const [index,button] of geometry.buttons.entries()) {
-      assert.equal(button.id,buttonIds[index]); assert.equal(button.icon,['codicon codicon-debug','codicon codicon-desktop-download','codicon codicon-tools'][index]);
+      assert.equal(button.id,buttonIds[index]); assert.equal(button.icon,['codicon codicon-debug','codicon codicon-server-environment','codicon codicon-package'][index]);
       assert.equal(button.width,20); assert.equal(button.height,20); assert.equal(button.font,'16px');
       if (index > 0) assert.ok(Math.abs(button.left - right) <= 0.5, '相邻筛选按钮不得留缝：' + JSON.stringify(button));
       assert.ok(button.left>=right&&button.right<=width&&button.top>=0&&button.bottom<=720,JSON.stringify(button)); right=button.right;
     }
-    const expected = [['debug','desktop-download','tools'],['debug','tools'],['desktop-download','tools'],['tools'],['tools'],[],[],[],['debug','desktop-download']];
+    const expected = [['debug','server-environment','package'],['debug','package'],['server-environment','package'],['package'],['package'],[],[],[],['debug','server-environment']];
     for(const [index,option] of geometry.options.entries()) {
       assert.equal(option.text,targets[index].label); assert.deepEqual(option.children,['variant-option-label','variant-option-capabilities']);
       assert.deepEqual(option.icons.map(icon=>icon.name),expected[index].map(icon=>'codicon codicon-'+icon));
