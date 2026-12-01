@@ -184,7 +184,8 @@
   // 输入：rows 中有效的行索引和当前 Standard/Compact 格式；前置条件是日志项已完成解析。
   // 输出：独立记录首行显示元数据，续行仅显示消息；Compact 各列以单空格分隔，Standard 保留原分隔符。
   // 两种格式均按 pid 与 tid 是否相等识别主线程，使用主题编辑器前景色并加粗；Standard 显示 pid-tid，续行不加粗；Compact 仅显示 tid，续行按与首行相同的字重保留线程占位。
-  // 验证：tests/logcat-style.test.js、tests/logcat-buffer.test.js 的字段与续行断言，以及 tests/logcat-browser.test.js 的 Standard main thread、Compact thread column、Compact message columns 和 Level badge spacing 用例。
+  // Compact 首行非空 Tag 提供原始全名作为原生悬停提示，续行及空 Tag 不提供提示。
+  // 验证：tests/logcat-style.test.js、tests/logcat-buffer.test.js 的字段与续行断言，以及 tests/logcat-browser.test.js 的 Compact tag hover、Standard main thread、Compact thread column、Compact message columns 和 Level badge spacing 用例。
   function rowHtml(i) {
     const { e, i: li } = rows[i];
     const first = li === 0 && !e.local;
@@ -198,7 +199,8 @@
       const thread = first ? hx(String(e.tid)) : '';
       const threadSize = first ? '' : ` data-thread-size="${Number(e.tid)}"`;
       const head = `<span class="ctime">${first ? hx(e.ts.slice(11)) : ''}</span> <span class="compact-thread${threadClass}"${threadSize}>${thread}</span> <span class="lvb">${first ? e.lv : ''}</span>`;
-      const tg = `<span class="tg-inline" style="color:${tagColor(e.tag)}">${first ? hx(e.tag) : ''}</span>`;
+      const tagTitle = first && e.tag ? ` title="${esc(e.tag).replace(/"/g, '&quot;')}"` : '';
+      const tg = `<span class="tg-inline" style="color:${tagColor(e.tag)}"${tagTitle}>${first ? hx(e.tag) : ''}</span>`;
       return `<div class="row compact lv-${e.lv}${cur}" data-i="${i}" style="height:${st.wrap ? 'auto' : H + 'px'}">${head} ${tg} <span class="m">${msg}</span></div>`;
     }
     const lv = `<span class="lvb">${first ? e.lv : ''}</span>`;

@@ -1255,6 +1255,44 @@ test('Level badge spacing is one space on each side in both formats', { skip: !e
 });
 
 /**
+ * 功能点：Compact 的长 Tag 悬停提示显示原始全名。
+ * 受影响对象：rowHtml 的 Compact Tag、格式切换与搜索高亮后的行复用。
+ * 复现路径：用 Edge 加载生产资源，发送带双引号和 HTML 特殊字符的长 Tag、多行消息及空 Tag，切换格式和软换行，并搜索 Tag。
+ * 测试范围：长 Tag 裁切、实际指针命中处的原生提示文本、属性转义、搜索后提示、续行和空 Tag。
+ * 执行入口：LOGCAT_BROWSER=1 node --test --test-name-pattern="Compact tag hover" tests/logcat-browser.test.js。
+ * 预期结果：Compact 首行保留完整原生提示，特殊字符不产生额外属性或标签；续行和空 Tag 无提示。
+ * 判据：裁切及真实指针坐标命中断言通过，原生 title 与完整输入严格相等，搜索和格式切换后仍一致。
+ */
+test('Compact tag hover provides the full native tooltip text', { skip: !enabled, timeout: 60000 }, async t => {
+  const page = await browser(t, await fixture(), AbortSignal.timeout(45000));
+  const tag = 'INK_SDK_Long_Tag_OffsetAndScaleHandler "quoted" & <suffix>';
+  await page.post({ type: 'batch', items: [{ ...item('first\ncontinued'), tag }, { ...item('empty tag'), tag: '' }] });
+  // 切换到 Standard 再返回 Compact，覆盖列结构重建后的提示。
+  for (const fmt of ['compact', 'standard', 'compact']) {
+    await page.format(fmt);
+    const fields = await page.evaluate(`Array.from(document.querySelectorAll('#win .row'), row => {
+      const tag = row.querySelector('.tg-inline,.tg');
+      return { title: tag.getAttribute('title'), clipped: tag.scrollWidth > tag.clientWidth, text: tag.textContent,
+        attributes: tag.getAttributeNames().sort(), children: tag.childElementCount };
+    })`);
+    assert.equal(fields[0].text, tag);
+    if (fmt !== 'compact') continue;
+    assert.deepEqual(fields[0], { title: tag, clipped: true, text: tag, attributes: ['class', 'style', 'title'], children: 0 });
+    assert.deepEqual(fields.slice(1), Array.from({ length: 2 }, () => ({ title: null, clipped: false, text: '', attributes: ['class', 'style'], children: 0 })));
+    const hover = await page.evaluate(`(() => {
+      const tag = document.querySelector('.tg-inline'), bounds = tag.getBoundingClientRect();
+      return { x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 };
+    })()`);
+    await page.mouse('mouseMoved', hover.x, hover.y);
+    assert.equal(await page.evaluate(`document.elementFromPoint(${hover.x}, ${hover.y}).closest('.tg-inline:hover')?.title`), tag);
+  }
+  await page.click('b-wrap');
+  await page.search('OffsetAndScaleHandler');
+  assert.equal(await page.evaluate("document.querySelector('.row.cur .tg-inline mark').closest('.tg-inline').title"), tag);
+  assert.deepEqual(await page.evaluate('window.__pageErrors'), []);
+});
+
+/**
  * 功能点：Compact 的 Tag 固定列与多行正文对齐。
  * 受影响对象：rowHtml、Tag 样式、续行线程占位及 Compact 软换行布局。
  * 复现路径：Edge 加载生产资源，发送长、短、空 Tag 和七位线程号的多行日志，在宽屏及窄屏切换软换行。
