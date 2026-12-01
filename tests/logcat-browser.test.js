@@ -450,7 +450,9 @@ test('Device Tools browser clips long device labels', {skip:!enabled,timeout:600
       await page.key('Escape');await page.frames();
     }
     await page.evaluate('deviceSelector.render({devices:[{serial:"offline",label:"Offline phone",state:"offline"}]})');
-    assert.deepEqual(await page.evaluate('(()=>{const s=document.getElementById("dev"),p=document.getElementById("device-placeholder");return {value:s.value,options:[...s.options].map(o=>[o.textContent,o.disabled]),label:p.textContent,visible:p.getBoundingClientRect().width>0}})()'), { value: '', options: [['Offline phone (offline) (offline)', true]], label: 'No available devices', visible: true });
+    const offline = await page.evaluate('(()=>{const s=document.getElementById("dev"),p=document.getElementById("device-placeholder"),b=s.querySelector("button").getBoundingClientRect(),r=p.getBoundingClientRect();return {value:s.value,options:[...s.options].map(o=>[o.textContent,o.disabled]),label:p.textContent,visible:r.width>0,left:r.left-b.left,align:getComputedStyle(p).textAlign,selectedWidth:s.querySelector("selectedcontent").getBoundingClientRect().width}})()');
+    assert.deepEqual({ value: offline.value, options: offline.options, label: offline.label, visible: offline.visible }, { value: '', options: [['Offline phone (offline) (offline)', true]], label: 'No available devices', visible: true });
+    assert.ok(offline.left < 1 && offline.selectedWidth < 1 && ['start','left'].includes(offline.align), JSON.stringify(offline));
   }
 });
 
@@ -1224,7 +1226,7 @@ test('variant capabilities', { skip: !enabled, timeout: 60000 }, async t => {
  * 功能点：Logcat 在 Format 左侧复用 Device Tools 的设备选择器。
  * 受影响对象：生产模板、共享设备脚本、下拉样式、Format、过滤区和设备空态。
  * 复现路径：用 Edge 加载生产资源，投递在线/离线目录，切换格式、主题及 240/283/800/1440px 宽度，并用键盘选择设备。
- * 测试范围：头部顺序、选择器与 Format 几何、设备名称/状态/图标、原生弹窗、discover/select 单消息和日志空态。
+ * 测试范围：头部顺序、选择器 330px 宽度、文字左对齐与 Format 几何、设备名称/状态/图标、原生弹窗、discover/select 单消息和日志空态。
  * 执行入口：LOGCAT_BROWSER=1 node --test --test-name-pattern="Logcat shared device selector" tests/logcat-browser.test.js。
  * 预期结果：Logcat 选择器与 Device Tools 使用同一标记、脚本和下拉样式；选择消息准确，运行控件仍不存在。
  * 判据：DOM、几何、弹窗、主题、消息、空态及页面异常断言全部通过。
@@ -1233,6 +1235,9 @@ test('Logcat shared device selector precedes the format toolbar', { skip: !enabl
   const page = await browser(t, await fixture(), AbortSignal.timeout(45000));
   assert.deepEqual(await page.evaluate('Array.from(document.querySelector("#header").children, e => e.id)'), ['tab', 'fmt', 'filter-controls']);
   assert.equal(await page.evaluate("document.querySelector('#dev selectedcontent').textContent"), 'Browser fixture (browser-fixture)');
+  const deviceContent = await page.evaluate(`(() => { const tab=document.getElementById('tab').getBoundingClientRect(), dev=document.getElementById('dev'), box=dev.getBoundingClientRect(), content=dev.querySelector('selectedcontent'), label=content.getBoundingClientRect(); return { tab:tab.width, dev:box.width, content:content.clientWidth, max:getComputedStyle(dev).maxWidth, align:getComputedStyle(content).textAlign, justify:getComputedStyle(dev.querySelector('button')).justifyContent, inset:label.left-box.left }; })()`);
+  assert.ok(deviceContent.tab > 300 && deviceContent.tab - deviceContent.dev < 40 && deviceContent.content > 220 && deviceContent.max === 'none', JSON.stringify(deviceContent));
+  assert.equal(deviceContent.align, 'start'); assert.ok(['flex-start','flow-start'].includes(deviceContent.justify)); assert.ok(deviceContent.inset < 8, JSON.stringify(deviceContent));
   assert.equal(await page.evaluate('document.querySelector("#empty").textContent'), 'Waiting for logs...');
   for (const theme of ['dark', 'light']) for (const width of [240, 283, 800, 1440]) {
     await page.viewport(width);
@@ -1250,6 +1255,7 @@ test('Logcat shared device selector precedes the format toolbar', { skip: !enabl
       const { header, inset, label, fits, device, format, filter, count } = layout;
       assert.equal(label, value === 'standard' ? 'Standard' : 'Compact');
       assert.ok(Math.abs(device.left - header.left - inset) < 1 && device.height === 28, JSON.stringify(layout));
+      assert.ok(Math.abs(device.width - Math.min(330, width - 12)) < 1, JSON.stringify(layout));
       assert.ok(fits && (format.top === device.top ? Math.abs(format.left - device.right - 6) < 1 : format.top >= device.bottom), JSON.stringify(layout));
       assert.equal(format.height, 28);
       assert.equal(filter.height, 28);
@@ -1269,9 +1275,10 @@ test('Logcat shared device selector precedes the format toolbar', { skip: !enabl
   assert.deepEqual(await page.evaluate('window.__hostMessages.slice(' + beforeDiscover + ')'), [{ type: 'discoverDevices' }]);
   await page.evaluate("(()=>{const dev=document.getElementById('dev');dev.value='next';dev.dispatchEvent(new Event('change',{bubbles:true}))})()");
   assert.deepEqual(await page.evaluate("window.__hostMessages.filter(message=>message.type==='select').at(-1)"), { type: 'select', serial: 'next' });
-  await page.post({ type: 'deviceCatalog', devices: [], serial: '' });
+  await page.post({ type: 'deviceCatalog', devices: [{ serial: 'offline', label: 'Old phone', state: 'offline', physical: true }], serial: '' });
   await page.post({ type: 'devices', serial: '' });
-  assert.equal(await page.evaluate("document.querySelector('#dev selectedcontent').textContent"), 'No devices');
+  const emptyDevice = await page.evaluate(`(() => { const dev=document.getElementById('dev'), button=dev.querySelector('button').getBoundingClientRect(), selected=dev.querySelector('selectedcontent').getBoundingClientRect(), placeholder=document.getElementById('device-placeholder').getBoundingClientRect(); return { text:dev.querySelector('selectedcontent').textContent, selectedWidth:selected.width, placeholderOffset:placeholder.left-button.left, gap:getComputedStyle(dev.querySelector('button')).gap }; })()`);
+  assert.deepEqual(emptyDevice, { text: '', selectedWidth: 0, placeholderOffset: 0, gap: '0px' });
   assert.equal(await page.evaluate('document.querySelector("#empty").textContent'), 'No device connected');
   assert.deepEqual(await page.evaluate("window.__hostMessages.filter(message=>!['discoverDevices','select'].includes(message.type))"), [{ type: 'ready' }]);
   assert.deepEqual(await page.evaluate('window.__pageErrors'), []);

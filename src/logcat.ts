@@ -145,12 +145,15 @@ ${deviceSelector}
   // 验证：node --test tests/device-selection-sync.test.js 覆盖双向同步、隐藏、断开和异常传播。
   async select(serial?: string, notify = true): Promise<void> {
     serial = serial || undefined;
+    if (notify) {
+      // 共享目录是唯一提交点；失败时本地串号和日志流不变，成功后按宿主权威快照落地。
+      await this.selectionChanged(serial);
+      return this.select(serial, false);
+    }
     if (this.serial === serial) { return; }
     this.serial = serial;
     this.start(true);
-    this.post({ type: 'devices', serial });
-    // 宿主同步不回传；由本视图发起的选择仍交给共享设备目录。
-    if (notify) { await this.selectionChanged?.(serial); }
+    if (this.view?.visible) this.post({ type: 'devices', serial });
   }
 
   private post(m: any) { this.view?.webview.postMessage(m); }
@@ -181,7 +184,7 @@ ${deviceSelector}
         if (m.serial && !this.deviceSource.deviceCatalog().devices.some(device => device.serial === m.serial && device.state === 'device')) {
           throw new Error('Select a connected device.');
         }
-        await this.selectionChanged(m.serial || undefined);
+        await this.select(m.serial || undefined);
         break;
       }
       case 'clear': if (this.serial) { await adb(this.serial, 'logcat', '-c').catch(() => {}); } break;

@@ -281,11 +281,11 @@ test('Logcat selection continuation respects visibility after selection synchron
   const f = fixture(), { view, messages } = f.resolve();
   f.selectionPending = deferred(); await view.receive({ type: 'ready' });
   const pending = f.provider.select('phone');
-  assert.equal(f.selections[0], 'phone'); assert.equal(f.streams.length, 1);
+  assert.equal(f.selections[0], 'phone'); assert.equal(f.streams.length, 0);
   view.visible = false; view.visibilityChanged(); const count = messages.length;
   f.selectionPending.resolve(); await pending;
-  assert.equal(messages.length, count); assert.equal(f.streams.length, 1);
-  assert.equal(f.streams[0].proc.killed, true); assert.equal(f.intervals.size, 0);
+  assert.equal(messages.length, count); assert.equal(f.streams.length, 0); assert.equal(f.provider.serial, 'phone');
+  assert.equal(f.intervals.size, 0);
   view.dispose();
 });
 

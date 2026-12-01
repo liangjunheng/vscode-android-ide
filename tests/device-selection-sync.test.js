@@ -107,6 +107,12 @@ test('Logcat shared device selector synchronizes both directions through one cat
   assert.equal(JSON.stringify(logcat.messages.findLast(message => message.type === 'deviceCatalog')), JSON.stringify({ type: 'deviceCatalog', devices: [], serial: undefined }));
   await f.emitDevices();
   assert.equal(logcat.messages.findLast(message => message.type === 'deviceCatalog').serial, 'phone');
+  const catalogs = logcat.messages.filter(message => message.type === 'deviceCatalog').length;
+  f.running.deviceCatalogOwner = {}; f.running.publishDeviceLoading();
+  assert.equal(logcat.messages.at(-1).type, 'deviceLoading'); assert.equal(logcat.messages.at(-1).loading, true);
+  assert.equal(logcat.messages.filter(message => message.type === 'deviceCatalog').length, catalogs);
+  f.running.deviceCatalogOwner = undefined; f.running.publishDeviceLoading();
+  assert.equal(logcat.messages.at(-1).loading, false);
   const streams = f.streams.length;
   await logcat.view.receive({ type: 'select', serial: 'two' });
   assert.equal(f.running.serial, 'two'); assert.equal(f.logcat.serial, 'two'); assert.equal(f.streams.length, streams + 1);
@@ -120,9 +126,18 @@ test('Logcat shared device selector synchronizes both directions through one cat
   const before = f.streams.length;
   await logcat.view.receive({ type: 'select', serial: 'phone' });
   assert.equal(f.streams.length, before);
-  await logcat.view.receive({ type: 'select', serial: 'missing' });
-  assert.equal(f.running.serial, 'phone'); assert.match(f.errors.at(-1), /connected device/);
+  const originalSelectionChanged = f.logcat.selectionChanged;
+  f.logcat.selectionChanged = async () => { throw new Error('catalog selection failed'); };
+  await logcat.view.receive({ type: 'select', serial: 'two' });
+  assert.equal(f.running.serial, 'phone'); assert.equal(f.logcat.serial, 'phone'); assert.equal(f.streams.length, before);
+  assert.match(f.errors.at(-1), /catalog selection failed/);
   assert.equal(logcat.messages.findLast(message => message.type === 'deviceCatalog').serial, 'phone');
+  f.logcat.selectionChanged = originalSelectionChanged;
+  await logcat.view.receive({ type: 'select', serial: 'two' });
+  assert.equal(f.running.serial, 'two'); assert.equal(f.logcat.serial, 'two'); assert.equal(f.streams.length, before + 1);
+  await logcat.view.receive({ type: 'select', serial: 'missing' });
+  assert.equal(f.running.serial, 'two'); assert.match(f.errors.at(-1), /connected device/);
+  assert.equal(logcat.messages.findLast(message => message.type === 'deviceCatalog').serial, 'two');
 });
 
 // 在未创建/隐藏视图时同步选择，不抢焦点或建立隐藏流；打开后仍使用同步后的设备。
