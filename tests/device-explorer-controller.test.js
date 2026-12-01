@@ -65,7 +65,7 @@ async function fixture(options = {}) {
   };
   const debuggerModule = { exports: {} };
   const startup = require('./debug-startup-loader.cjs')();
-  vm.runInNewContext(transformSync(debuggerSource, { loader: 'ts', format: 'cjs' }).code, { module: debuggerModule, exports: debuggerModule.exports, AbortController, console, require: id => id === './startup' ? startup : id === 'vscode' ? vscode : id === './autoConfig' ? require('./auto-config-loader.cjs')() : require(id), Promise });
+  vm.runInNewContext(transformSync(debuggerSource, { loader: 'ts', format: 'cjs' }).code, { module: debuggerModule, exports: debuggerModule.exports, AbortController, console, require: id => id === './startup' ? startup : id === 'vscode' ? vscode : id === './autoConfig' ? require('./auto-config-loader.cjs')() : id === '../adb-server/adb-server' ? { async ensureAdbServer() {} } : id === './errors' ? require('../src/android-debugger/errors.ts') : require(id), Promise });
   const deps = { vscode, './projectLocalConfig': { readProjectLocalConfig: function() { return { downloadDirectory: config.downloadDirectory }; } }, './android-debugger': debuggerModule.exports, './deviceExplorerFiles': { DeviceExplorerFiles: class { constructor(serial,access) { Object.assign(this, files); this.runAs=access?.runAs; } } }, './deviceExplorerProcesses': { DeviceExplorerProcesses: class { constructor() { Object.assign(this, processState); } } } };
   const processesModule = { exports: {} };
   vm.runInNewContext(transformSync(fs.readFileSync(path.join(__dirname, '../src/processes.ts'), 'utf8'), { loader: 'ts', format: 'cjs' }).code, { module: processesModule, exports: processesModule.exports, require: id => Object.hasOwn(deps, id) ? deps[id] : require(id), Buffer, process, AbortController, Promise });
@@ -567,9 +567,9 @@ test('locateApp reveals the selected Build application after listing every ances
   try {
     await f.controller.setContext('phone', true); await Promise.all([...f.controller.scope.tasks]); f.calls.length = 0; f.posts.length = 0;
     await f.controller.handle({ type: 'explorer', action: 'locateApp', pkg: 'com.evil.app', path: '/sdcard' });
-    assert.deepEqual(f.calls.filter(c => c[0] === 'list').map(c => c[1]), ['/', '/data', '/data/data', '/data/data/com.example.app']);
+    assert.deepEqual(f.calls.filter(c => c[0] === 'list').map(c => c[1]), ['/data', '/data/data', '/data/data/com.example.app']);
     assert.equal(f.calls.some(c => c[0] === 'stat' || c[0] === 'picker'), false);
-    assert.deepEqual(f.posts.filter(m => m.type === 'explorerFiles').map(m => m.path), ['/', '/data', '/data/data', '/data/data/com.example.app']);
+    assert.deepEqual(f.posts.filter(m => m.type === 'explorerFiles').map(m => m.path), ['/data', '/data/data', '/data/data/com.example.app']);
     assert.deepEqual(JSON.parse(JSON.stringify(f.posts.findLast(m => m.type !== 'explorerLoading'))), { type: 'explorerReveal', serial: 'phone', path: '/data/data/com.example.app' });
     assert.equal(f.controller.scope.writer, undefined);
   } finally { await f.close(); }
@@ -585,8 +585,9 @@ test('locateApp uses the current Build selection without scanning or picking', a
     assert.ok(initialScans > 0); assert.deepEqual(filterIds, ['com.example.app', 'com.other.release']);
     for (const expected of ['com.example.other', 'com.example.app']) {
       selected = expected; f.calls.length = 0; f.posts.length = 0;
+      const uncached = !f.controller.scope.directories.has('/data');
       await f.controller.handle({ type: 'explorer', action: 'locateApp', pkg: 'com.evil.app' });
-      assert.deepEqual(f.calls.filter(c => c[0] === 'list').map(c => c[1]), ['/', '/data', '/data/data', '/data/data/' + expected]);
+      assert.deepEqual(f.calls.filter(c => c[0] === 'list').map(c => c[1]), [...(uncached ? ['/data', '/data/data'] : []), '/data/data/' + expected]);
       assert.equal(f.posts.findLast(m => m.type !== 'explorerLoading').type, 'explorerReveal'); assert.equal(f.posts.findLast(m => m.type !== 'explorerLoading').path, '/data/data/' + expected);
       assert.equal(f.calls.some(c => c[0] === 'picker'), false); assert.equal(scans, initialScans);
       assert.deepEqual(Array.from(f.controller.applicationIds), filterIds);
@@ -614,7 +615,7 @@ test('locateApp fallback handles zero one and multiple workspace IDs with single
       } else {
         const expected = count === 1 ? 'com.example.app' : 'com.example.other';
         assert.equal(f.posts.findLast(m => m.type !== 'explorerLoading').type, 'explorerReveal'); assert.equal(f.posts.findLast(m => m.type !== 'explorerLoading').path, '/data/data/' + expected);
-        assert.deepEqual(f.calls.filter(c => c[0] === 'list').map(c => c[1]), ['/', '/data', '/data/data', '/data/data/' + expected]);
+        assert.deepEqual(f.calls.filter(c => c[0] === 'list').map(c => c[1]), ['/data', '/data/data', '/data/data/' + expected]);
       }
       assert.equal(f.controller.scope.writer, undefined);
     } finally { await f.close(); }
@@ -687,7 +688,7 @@ test('locateApp reuses virtual parents and run-as without masking permission err
   try {
     await f.controller.setContext('phone', true); await Promise.all([...f.controller.scope.tasks]); f.calls.length = 0;
     await f.controller.handle({ type: 'explorer', action: 'locateApp' });
-    assert.deepEqual(f.calls.filter(c => c[0] === 'list'), [['list', '/', undefined], ['list', '/data', undefined], ['list', '/data/data', undefined], ['list', app, undefined], ['list', app, 'com.example.app']]);
+    assert.deepEqual(f.calls.filter(c => c[0] === 'list'), [['list', '/data', undefined], ['list', '/data/data', undefined], ['list', app, undefined], ['list', app, 'com.example.app']]);
     assert.equal(f.calls.filter(c => c[0] === 'packages').length, 1);
     assert.equal(f.posts.findLast(m => m.type !== 'explorerLoading').type, 'explorerReveal');
     assert.equal(f.posts.findLast(m => m.type !== 'explorerLoading').path, app);
@@ -716,6 +717,34 @@ test('locateApp pending directory read respects scope cancellation and existing 
       assert.equal(f.posts.some(m => m.type === 'explorerReveal'), false);
     } finally { release(); await f.close(); }
   }
+});
+
+/// 功能点：重复定位复用祖先快照，但重新验证并读取包目录。
+/// 受影响对象：定位命令、设备作用域目录缓存、目录快照与 reveal 消息。
+/// 复现路径：Node >=22，在 Files 视图首次定位成功；再次定位；模拟包目录被移除并重试。
+/// 测试范围：热路径、目录更新与删除错误。
+/// 执行入口：node --test --test-name-pattern=locateApp tests/device-explorer-controller.test.js。
+/// 预期结果：热路径只读取目标；删除时报错且不发定位消息。
+/// 判据：调用序列和消息完全符合预期。
+test('locateApp reuses cached ancestors but refreshes the target on every click', async () => {
+  const app = '/data/data/com.example.app', tree = applicationTree();
+  let removed = false;
+  const f = await fixture({ directoryEntries: remote => {
+    if (remote === app && removed) throw new Error('No such directory');
+    return tree(remote);
+  } });
+  try {
+    await f.controller.setContext('phone', true); await Promise.all([...f.controller.scope.tasks]);
+    await f.controller.handle({ type: 'explorer', action: 'locateApp' });
+    assert.equal(f.posts.findLast(m => m.type === 'explorerReveal').path, app);
+    for (const missing of [false, true]) {
+      removed = missing; f.calls.length = 0; f.posts.length = 0;
+      await f.controller.handle({ type: 'explorer', action: 'locateApp' });
+      assert.deepEqual(f.calls.filter(c => c[0] === 'list').map(c => c[1]), [app]);
+      if (missing) assert.match(f.posts.find(m => m.error).error, /No such directory/);
+      assert.equal(f.posts.some(m => m.type === 'explorerReveal'), !missing);
+    }
+  } finally { await f.close(); }
 });
 
 // 初始自动刷新是独立读取：阻塞第一次根list后定位仍能执行，不通过扩大串行化规避并发。

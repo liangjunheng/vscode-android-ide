@@ -31,7 +31,7 @@ async function fixture() {
     return { onDidCreate: () => ({ dispose() {} }), onDidChange: () => ({ dispose() {} }), onDidDelete: () => ({ dispose() {} }), dispose() {} };
   };
   let timerId = 0;
-  const sdk = { listDevices: async () => { f.discoveries = (f.discoveries || 0) + 1; if (f.failure) throw f.failure; return f.devices; }, skinForAvd: () => undefined, adbPath: () => 'adb', sdkRoot: () => '' };
+  const sdk = { listDevices: async () => { f.discoveries = (f.discoveries || 0) + 1; if (f.failure) throw f.failure; return f.devices; }, resolveOnlineDevice: async device => { await f.resolveName?.(device); return { ...device, name: device.name ?? f.names?.get(device.serial) ?? device.model ?? device.serial }; }, skinForAvd: () => undefined, adbPath: () => 'adb', sdkRoot: () => '' };
   const spawn = (exe, args) => {
     const proc = new EventEmitter(); proc.stdout = new EventEmitter(); proc.stdout.setEncoding = () => {};
     proc.kill = () => { proc.killed = true; }; f.streams.push({ args, proc }); return proc;
@@ -42,7 +42,7 @@ async function fixture() {
     vm.runInNewContext(transformSync(fs.readFileSync(path.join(__dirname, '../src/' + name + '.ts'), 'utf8'), { loader: 'ts', format: 'cjs' }).code, {
       module, exports: module.exports, process, Buffer, AbortController, setTimeout, clearTimeout,
       setInterval: (fn, ms) => { const id = ++timerId; f.intervals.set(id, { fn, ms }); return id; }, clearInterval: id => f.intervals.delete(id),
-      require: id => id === './scrcpy/mirrorController' ? require('./mirror-controller-loader.cjs')(deps) : id === './runtimeContext' ? require('./runtime-context-loader.cjs')() : id === './profiler/profiler' ? load('profiler/profiler', { vscode }) : Object.hasOwn(deps, id) ? deps[id] : require(id),
+      require: id => id === './scrcpy/mirrorController' ? require('./mirror-controller-loader.cjs')(deps) : id === './runtimeContext' ? require('./runtime-context-loader.cjs')() : Object.hasOwn(deps, id) ? deps[id] : require(id),
     });
     return module.exports;
   }
@@ -50,8 +50,12 @@ async function fixture() {
   // tracker 是独立传输依赖；选择测试仍执行真实 LogcatView 的启动、停止和消息处理。
   const parserModule = load('logcatParser', {});
   const logcat = load('logcat', { vscode, './sdk': sdk, './logcatParser': parserModule, child_process: { spawn }, './deviceExplorerProcesses': { DeviceExplorerProcesses: class { watch() { return async () => {}; } } } });
-  // 隔离调试注册、项目路径选择和写入边界；仍执行真实 activate 与双侧设备选择。
-  await load('extension', { 'node:path': path, './androidSdkSetting': { async selectAndroidSdkRoot() {} }, './android-debugger/debugging': { registerAndroidDebugging: () => ({ async dispose() {} }) }, './android-debugger/jvm-debugger/adapter': { registerJvmDebugger() {} }, './deviceExplorer': { DeviceExplorerController: class { async setContext() {} async handle() {} async dispose() {} } }, vscode, './runningDevices': running, './logcat': logcat, './android-compiler/androidBuild': { AndroidBuildController: class {
+  // 隔离独立 Profiler 和 ADB 连接；通过真实激活注册的监听器驱动设备选择。
+  class DeviceTracker {
+    subscribe(listener) { f.emitDevices = () => listener(f.devices); return { dispose() {} }; }
+    start() { f.trackerStarts = (f.trackerStarts || 0) + 1; }
+  }
+  await load('extension', { 'node:path': path, './deviceTracker': { DeviceTracker }, './profiler/profiler': { registerProfiler() {} }, './androidSdkSetting': { async selectAndroidSdkRoot() {} }, './android-debugger/debugging': { registerAndroidDebugging: () => ({ async dispose() {} }) }, './android-debugger/jvm-debugger/adapter': { registerJvmDebugger() {} }, './deviceExplorer': { DeviceExplorerController: class { async setContext() {} async handle() {} async dispose() {} } }, vscode, './runningDevices': running, './logcat': logcat, './android-compiler/androidBuild': { AndroidBuildController: class {
     // 功能：在无项目选择场景提供激活所需边界；输入无；输出未选择根，不触发真实配置读取；验证：本文件选择同步用例。
     currentProjectRoot() { return undefined; }
     // 功能：隔离未投递的本机事件；输入项目根；输出无副作用；验证：事件接线本身由 mirror-configuration.test.js 覆盖。
@@ -82,7 +86,8 @@ test('device selection sync is bidirectional and idempotent through actual activ
   await f.running.onMessage({ type: 'select', serial: 'two' });
   await f.logcat.show({ serial: 'two' });
   assert.equal(f.streams.length, 2); assert.equal(f.mirrors.length, 2);
-  await f.running.select();
+  f.devices = [];
+  await f.emitDevices();
   assert.equal(f.logcat.serial, undefined); assert.equal(f.streams[1].proc.killed, true);
   assert.equal(l.messages.findLast(m => m.type === 'devices').serial, undefined);
 });
@@ -106,23 +111,25 @@ test('device selection sync retains selection before views exist and while hidde
   assert.equal(f.running.serial, 'two'); assert.equal(f.mirrors.length, 0);
 });
 
-// 现有目录 tick 初始默认首台，拔出清空而不替换且下次保持空；重新手选后查询失败保留选择并报错。
-test('device selection sync publishes catalog choices disconnects and discovery errors', async () => {
-  const f = await fixture(); f.resolve(f.running); f.resolve(f.logcat);
-  f.logcat.startPolling(); await new Promise(resolve => setImmediate(resolve));
+// 通过激活注册的真实事件接线触发首选、掉线切换和清空，不依赖下拉或 Logcat 轮询。
+test('device selection sync handles pushed attach offline and disconnect snapshots', async () => {
+  const f = await fixture(); const host = f.resolve(f.running); f.resolve(f.logcat);
+  assert.equal(f.trackerStarts, 1);
+  await f.emitDevices();
   assert.equal(f.running.serial, 'phone'); assert.equal(f.logcat.serial, 'phone');
-  const tick = [...f.intervals.values()].find(v => v.ms === 3000).fn;
-  f.devices = [{ serial: 'two', state: 'device' }]; await tick();
-  assert.equal(f.running.serial, undefined); assert.equal(f.logcat.serial, undefined);
-  await tick();
-  assert.equal(f.running.serial, undefined); assert.equal(f.logcat.serial, undefined);
-  await f.logcat.select('two');
-  f.failure = new Error('discovery failed'); await tick();
-  assert.equal(f.running.serial, 'two'); assert.match(f.errors.at(-1), /discovery failed/);
-  f.failure = undefined; f.devices = []; await tick();
+  const oldStream = f.streams[0].proc;
+  f.devices = [{ serial: 'phone', state: 'offline' }, { serial: 'two', state: 'device' }];
+  await f.emitDevices();
+  assert.equal(f.running.serial, 'two'); assert.equal(f.logcat.serial, 'two');
+  assert.equal(oldStream.killed, true);
+  assert.deepEqual(host.messages.filter(m => m.type === 'devices').slice(-2).map(m => m.serial), [undefined, 'two']);
+  await f.emitDevices();
+  assert.deepEqual(f.mirrors, ['phone', 'two']);
+  f.devices = []; await f.emitDevices();
   assert.equal(f.running.serial, undefined); assert.equal(f.logcat.serial, undefined);
   assert.equal(f.streams.at(-1).proc.killed, true);
-  f.logcat.stopPolling(); f.logcat.stopStream(); assert.equal(f.intervals.size, 0);
+  assert.equal(f.discoveries || 0, 0);
+  await f.running.dispose();
 });
 
 // Device Tools 的目录发现断开必须清空日志侧；同步连接失败不吞错且旧视频源先停止。
@@ -130,10 +137,10 @@ test('device selection sync clears invalid mirror device and exposes selection e
   const f = await fixture(); f.resolve(f.running); f.resolve(f.logcat);
   await f.running.select({ serial: 'phone' });
   f.devices = [{ serial: 'two', state: 'device' }]; await f.running.refresh();
-  assert.equal(f.running.serial, undefined); assert.equal(f.logcat.serial, undefined);
+  assert.equal(f.running.serial, 'two'); assert.equal(f.logcat.serial, 'two');
   f.running.selectionChanged = async () => { throw new Error('selection failed'); };
   let stops = 0; f.running.mirrorController.session = { stop: () => stops++ };
-  await assert.rejects(f.running.select({ serial: 'two' }), /selection failed/); assert.equal(stops, 1);
+  await assert.rejects(f.running.select(), /selection failed/); assert.equal(stops, 1);
   f.logcat.selectionChanged = async () => { throw new Error('log selection failed'); };
   await assert.rejects(f.handlers['android-ide.showLogcat']({ serial: 'phone' }), /log selection failed/);
 });
@@ -174,33 +181,81 @@ test('device dropdown discovery refreshes every opening and respects selection l
   assert.equal(provider.serial, 'two'); f.failure = undefined;
   f.devices = [{ serial: 'two', state: 'offline' }, { serial: 'phone', state: 'device' }];
   await provider.onMessage({ type: 'discoverDevices' });
-  assert.equal(f.running.serial, undefined); assert.equal(f.logcat.serial, undefined);
-  assert.equal(f.streams.at(-1).proc.killed, true);
+  assert.equal(f.running.serial, 'phone'); assert.equal(f.logcat.serial, 'phone');
+  assert.equal(f.streams.at(-2).proc.killed, true);
   await provider.onMessage({ type: 'discoverDevices' });
-  assert.equal(f.running.serial, undefined); assert.equal(f.logcat.serial, undefined);
+  assert.equal(f.running.serial, 'phone'); assert.equal(f.logcat.serial, 'phone');
   f.logcat.stopStream(); await f.running.dispose();
+});
+
+/// 功能点：设备重连无需展开下拉即可显示完整名称。
+/// 受影响对象：共享设备目录、SDK 名称解析和设备面板消息。
+/// 复现路径：Node >=22，先发现设备、推送空目录，再推送只有串号和在线状态的帧。
+/// 测试范围：重连自动选择、显示名与完整查询一致、不依赖展开或重复枚举。
+/// 执行入口：node --test --test-name-pattern="reconnect publishes" tests/device-selection-sync.test.js。
+/// 预期结果：重连的第一条在线目录消息带完整名称。
+/// 判据：不出现以串号充当名称的在线快照，且未查询完整目录。
+test('reconnect publishes the resolved device name without opening the dropdown', async () => {
+  const f = await fixture(), { messages } = f.resolve(f.running);
+  f.names = new Map([['phone', 'Pixel API 35']]);
+  f.devices = [{ serial: 'phone', state: 'device', name: 'Pixel API 35' }];
+  await f.running.refresh();
+  f.devices = []; await f.emitDevices();
+  messages.length = 0;
+  const discoveries = f.discoveries;
+  f.devices = [{ serial: 'phone', state: 'device' }]; await f.emitDevices();
+  const named = messages.filter(m => m.type === 'devices' && m.serial === 'phone');
+  assert.ok(named.length);
+  assert.ok(named.every(m => m.devices[0].label === 'Pixel API 35'), JSON.stringify(named));
+  assert.equal(f.discoveries, discoveries);
+  await f.running.dispose();
+});
+
+/// 功能点：名称查询挂起时处理离线。受影响对象：实时设备目录、名称解析和投屏选择。
+/// 复现路径：Node >=22，选中在线设备，挂起名称解析，随后推送空目录，再结算旧查询。
+/// 测试范围：离线清空及迟到名称；执行入口：node --test --test-name-pattern="slow device name" tests/device-selection-sync.test.js。
+/// 预期结果：在名称返回之前清空选择；判据：旧查询结算不再发布设备快照或启动投屏。
+test('offline snapshot clears selection while a slow device name resolves', { timeout: 3000 }, async () => {
+  const f = await fixture(), { messages } = f.resolve(f.running);
+  await f.running.refresh();
+  let entered, release;
+  const started = new Promise(resolve => { entered = resolve; });
+  const pending = new Promise(resolve => { release = resolve; });
+  f.resolveName = () => { entered(); return pending; };
+  f.devices = [{ serial: 'phone', state: 'device' }];
+  const old = f.emitDevices();
+  try {
+    await started;
+    f.devices = []; await f.emitDevices();
+    assert.equal(f.running.deviceCatalog().serial, undefined);
+    assert.equal(messages.findLast(m => m.type === 'devices').devices.length, 0);
+    messages.length = 0;
+  } finally { release(); await old; }
+  assert.equal(messages.some(m => m.type === 'devices'), false);
+  assert.deepEqual(f.mirrors, ['phone']);
+  await f.running.dispose();
 });
 
 // 执行真实页面/脚本绑定，主键每次展开及键盘展开都查询；右键和非展开键不查询。
 test('device dropdown pointer and keyboard openings request fresh discovery', async () => {
   const f = await fixture(), { view } = f.resolve(f.running);
   assert.ok(view.webview.html.replaceAll('\\', '/').includes('scrcpy/main.js'));
-  const script = fs.readFileSync(path.join(__dirname, '../media/scrcpy/main.js'), 'utf8');
-  const dev = {}, sent = [];
-  const bindings = script.split('\n').filter(line => /^dev\.on(?:pointerdown|keydown)=/.test(line)).join('\n');
-  assert.ok(bindings.includes('onpointerdown') && bindings.includes('onkeydown'));
-  vm.runInNewContext(bindings, { dev, send: m => sent.push(m) });
-  dev.onpointerdown({ button: 0 }); dev.onpointerdown({ button: 0 });
-  dev.onpointerdown({ button: 2 }); dev.onkeydown({ key: 'Tab' });
-  for (const key of ['Enter', ' ', 'ArrowDown', 'ArrowUp', 'F4']) dev.onkeydown({ key });
+  assert.match(view.webview.html, /device-selector\.js/);
+  const script = fs.readFileSync(path.join(__dirname, '../media/device-selector.js'), 'utf8');
+  const handlers = {}, sent = [];
+  const dev = { querySelector: () => ({}), addEventListener(type, handler) { handlers[type] = handler; } };
+  vm.runInNewContext(script + '\ninitDeviceSelector(tab, send);', { tab: { querySelector: id => id === '#dev' ? dev : {} }, send: m => sent.push(m) });
+  handlers.pointerdown({ button: 0 }); handlers.pointerdown({ button: 0 });
+  handlers.pointerdown({ button: 2 }); handlers.keydown({ key: 'Tab' });
+  for (const key of ['Enter', ' ', 'ArrowDown', 'ArrowUp', 'F4']) handlers.keydown({ key });
   assert.deepEqual(sent.map(m => m.type), Array(7).fill('discoverDevices'));
 });
 
-// 初始无在线设备时保留默认选择意图；后续发现第一台在线设备后同步两侧，明确清空后不再自动选择。
-test('device dropdown discovery selects first later connection but preserves explicit clearing', async () => {
-  for (const side of ['running', 'logcat']) {
+// 初始无在线设备不启动会话；随后查询或实时事件均可选择首台在线设备。
+test('device discovery selects the first later connection after an empty snapshot', async () => {
+  for (const side of ['query', 'tracker']) {
     const f = await fixture(); f.resolve(f.running); f.resolve(f.logcat);
-    const discover = side === 'running' ? () => f.running.onMessage({ type: 'discoverDevices' }) : () => f.logcat.refreshDevices();
+    const discover = side === 'query' ? () => f.running.onMessage({ type: 'discoverDevices' }) : f.emitDevices;
     f.devices = [{ serial: 'offline', state: 'unauthorized' }];
     await discover();
     assert.ok(!f.running.serial && !f.logcat.serial); assert.equal(f.streams.length, 0); assert.equal(f.mirrors.length, 0);
@@ -209,7 +264,7 @@ test('device dropdown discovery selects first later connection but preserves exp
     assert.equal(f.running.serial, 'first'); assert.equal(f.logcat.serial, 'first');
     await f.running.onMessage({ type: 'select', serial: '' });
     await discover();
-    assert.equal(f.running.serial, undefined); assert.equal(f.logcat.serial, undefined);
+    assert.equal(f.running.serial, 'first'); assert.equal(f.logcat.serial, 'first');
     f.logcat.stopStream(); await f.running.dispose();
   }
 });

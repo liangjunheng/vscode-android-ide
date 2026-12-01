@@ -314,6 +314,7 @@ function initBuildPanel(send) {
       get('build-target-loading').hidden = !gradleLoading;
       get('build-device-loading').hidden = !state.deviceLoading;
       const mirrorVisible = viewMode === 'mirror';
+      for (const id of ['build-mirror', 'build-explorer', 'build-processes']) { get(id).disabled = !serial; }
       get('build-mirror').setAttribute('aria-pressed', String(mirrorVisible));
       get('build-explorer').setAttribute('aria-pressed', String(viewMode === 'explorer'));
       get('build-explorer').title = viewMode === 'explorer' ? 'Hide Device Explorer' : 'Show Device Explorer';
@@ -371,9 +372,9 @@ function initBuildPanel(send) {
     // 功能：从状态行打开 JDK 配置；输入宿主已标记的 JDK 失败；输出固定消息，不拼接错误中的命令；验证：tests/build-panel-ui.test.js。
     editConfig.onclick = () => { if (!editConfig.hidden) send({ type: 'editGradleConfig' }); };
     // 设备选择框后的三个按钮共用唯一模式，重复点击选中项隐藏；device-view-mode及build-panel-ui回归断言互斥和消息。
-    get('build-mirror').onclick = () => send({ type: 'setDeviceViewMode', mode: viewMode === 'mirror' ? 'hidden' : 'mirror' });
-    get('build-explorer').onclick = () => send({ type: 'setDeviceViewMode', mode: viewMode === 'explorer' ? 'hidden' : 'explorer' });
-    get('build-processes').onclick = () => send({ type: 'setDeviceViewMode', mode: viewMode === 'processes' ? 'hidden' : 'processes' });
+    for (const [id, mode] of [['build-mirror', 'mirror'], ['build-explorer', 'explorer'], ['build-processes', 'processes']]) {
+      get(id).onclick = () => { if (serial) send({ type: 'setDeviceViewMode', mode: viewMode === mode ? 'hidden' : mode }); };
+    }
   }
   // 功能：接收宿主快照并刷新完整列表，随后由 render 同步变体搜索生命周期。
   // 输入：宿主 buildState、设备及视图消息；前置条件是控件和搜索已初始化。

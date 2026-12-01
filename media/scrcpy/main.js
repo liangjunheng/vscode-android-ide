@@ -62,10 +62,7 @@ async function compose(m){
   send({type:'composed',data:c.toDataURL('image/png').split(',')[1]});
  }catch(e){send({type:'composed'})}
 }
-// 每次鼠标/触摸或键盘展开请求最新目录；device-selection-sync.test.js 执行真实绑定并断言查询消息。
-dev.onpointerdown=e=>{if(e.button===0)send({type:'discoverDevices'})};
-dev.onkeydown=e=>{if(['Enter',' ','ArrowDown','ArrowUp','F4'].includes(e.key))send({type:'discoverDevices'})};
-dev.onchange=()=>send({type:'select',serial:dev.value});
+const deviceSelector=initDeviceSelector(document.getElementById('tab'),send);
 document.querySelectorAll('[data-k]').forEach(b=>b.onclick=()=>send({type:'key',code:b.dataset.k}));
 rec.onclick=()=>send({type:'record'});rotl.onclick=()=>send({type:'rotate',dir:-1});rotr.onclick=()=>send({type:'rotate',dir:1});shot.onclick=()=>send({type:'screenshot'});ref.onclick=()=>send({type:'reboot'});
 more.onclick=e=>{const r=more.getBoundingClientRect();menu.style.left=Math.max(0,r.right-160)+'px';menu.style.top=r.bottom+'px';menu.style.display='block';e.stopPropagation()};
@@ -189,17 +186,6 @@ function onRgba(m){const d=m.data instanceof Uint8Array?m.data:new Uint8Array(m.
  const changed=fw!==m.w||fh!==m.h;if(cv.width!==m.w||cv.height!==m.h){cv.width=m.w;cv.height=m.h}const wasLand=fw>fh;fw=m.w;fh=m.h;if(changed)layout();if((fw>fh)!==wasLand)sendVp();
  ctx.putImageData(new ImageData(new Uint8ClampedArray(d.buffer,d.byteOffset,m.w*m.h*4),m.w,m.h),0,0);
  setPresentation('live');msg.textContent=fw+'×'+fh+' · emulator';send({type:'ack'})}
-// 输入设备快照，保留原生按钮并安全更新完整名称；device-manager-ui 的 device dropdown 回归断言选项/空态，LOGCAT_BROWSER=1 的 Device Tools browser 回归在深浅主题及窄屏断言标签省略、箭头分隔和刷新后结构。
-function renderDevices(m){
- const selected=m.devices.find(d=>d.serial===m.serial&&d.state==='device');
- document.body.classList.toggle('empty',!selected);
- dev.replaceChildren(dev.querySelector('button'));
- const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent=m.devices.length?'Select Device':'No devices';dev.appendChild(placeholder);
- for(const d of m.devices){const option=document.createElement('option');option.value=d.serial;option.textContent=d.label+' ('+d.serial+')'+(d.state==='device'?'':' ('+d.state+')');option.disabled=d.state!=='device';option.title=d.serial;dev.appendChild(option)}
- dev.value=selected?selected.serial:'';dev.title=selected?selected.label+' ('+selected.serial+')':'Select Device';tdot.style.display=selected?'block':'none';
- const physical=selected&&selected.physical;document.getElementById('tic-d').innerHTML=physical?deviceIcons['physical-dark']:deviceIcons['virtual-dark'];document.getElementById('tic-l').innerHTML=physical?deviceIcons['physical-light']:deviceIcons['virtual-light'];
- if(!selected){msg.textContent=m.devices.length?'Select a device.':'No devices connected.';img.removeAttribute('src');ctx.clearRect(0,0,cv.width,cv.height)}
-}
 // 功能：把宿主录屏状态显示在按钮内，使用开始时间而不是累加计时回调。
 // 输入：录制状态及宿主开始时间戳；输出：更新图标、计时和停止按钮的可访问名称。
 // 验证：node --test tests/mirror-interaction.test.js。
@@ -224,7 +210,14 @@ addEventListener('message',({data:m})=>{
  else if(m.type==='frame'){fw=m.w;fh=m.h;img.src='data:image/png;base64,'+m.data;layout();msg.textContent=m.w+'×'+m.h}
  else if(m.type==='mode'){setMode(m.mode);spsKey=undefined;codecName=undefined;if(m.mode==='scrcpy'&&typeof VideoDecoder==='undefined')send({type:'noDecoder'})}
  else if(m.type==='loading'){clearTouches(true);setPresentation('loading')}
-  else if(m.type==='devices')renderDevices(m);
+ else if(m.type==='devices'){
+  if(!m.serial){clearTouches(false);if(decoder&&decoder.state!=='closed')decoder.close();decoder=configData=spsKey=codecName=undefined;videoAckPending=false;setPresentation('loading')}
+  deviceSelector.setLoading(m.loading);
+  const selected=deviceSelector.render(m);
+  document.body.classList.toggle('empty',!selected);
+  if(!selected){msg.textContent=m.devices.length?'Select a device.':'No devices connected.';img.removeAttribute('src');ctx.clearRect(0,0,cv.width,cv.height)}
+ }
+ else if(m.type==='deviceLoading')deviceSelector.setLoading(m.loading);
  else if(m.type==='select'){dev.value=m.serial}
  else if(m.type==='skin')setSkin(m.skin);
  else if(m.type==='compose')compose(m);

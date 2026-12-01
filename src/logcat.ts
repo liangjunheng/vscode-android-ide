@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
 import { ChildProcess, spawn } from 'child_process';
-import { adb, adbPath, listDevices, sdkRoot } from './sdk';
+import { adb, adbPath, sdkRoot } from './sdk';
 import { DeviceExplorerProcesses, ExplorerProcess } from './deviceExplorerProcesses';
 import { BinaryLogcatParser } from './logcatParser';
 
@@ -22,8 +22,8 @@ interface Item { ts: string; pid: number; tid: number; lv: string; tag: string; 
 
 export class LogcatView implements vscode.WebviewViewProvider {
   private view?: vscode.WebviewView;
-  // 空串为待默认选择；undefined 为明确未选择，断开后不得在下一次查询自动切换。
-  private serial: string | undefined = '';
+  // 当前串号完全由 RunningDeviceView 的共享设备目录选择；无串号表示明确未选中。
+  private serial?: string;
   private proc?: ChildProcess;
   private displayedSerial?: string;
   private queue: Item[] = [];
@@ -39,7 +39,8 @@ export class LogcatView implements vscode.WebviewViewProvider {
 
   // 功能：初始化独立日志提供方；输入扩展资源根路径与可选设备同步回调；输出可接收 Device Tools 选择的提供方。
   // 验证：node --test tests/device-selection-sync.test.js 覆盖晚打开、切换及清空。
-  constructor(private extPath: string, private selectionChanged?: (serial?: string) => Promise<void> | void) {}
+  constructor(private extPath: string, private selectionChanged: (serial?: string) => Promise<void> | void,
+    private selectedDevice: () => string | undefined) {}
 
   /**
    * 读取 android-ide.logcat.maxBytes 并校验 Logcat 内存上限；输入为 VS Code 配置，输出为 64 KiB 至 64 MiB 的整数。
@@ -106,15 +107,16 @@ export class LogcatView implements vscode.WebviewViewProvider {
     this.post({ type: 'devices', serial: this.serial });
   }
 
-  // 功能：切换当前日志设备；输入串号或空值；输出日志流和选中设备状态，并通知 Device Tools；相同选择不回传或重启。
+  // 功能：切换日志设备；输入串号或空值及是否通知 Device Tools；输出日志流和选中状态，同一串号不重启。
   // 验证：node --test tests/device-selection-sync.test.js 覆盖双向同步、隐藏、断开和异常传播。
-  async select(serial?: string): Promise<void> {
+  async select(serial?: string, notify = true): Promise<void> {
     serial = serial || undefined;
     if (this.serial === serial) { return; }
     this.serial = serial;
     this.start(true);
     this.post({ type: 'devices', serial });
-    await this.selectionChanged?.(serial);
+    // 宿主同步不回传；由本视图发起的选择仍交给共享设备目录。
+    if (notify) { await this.selectionChanged?.(serial); }
   }
 
   private post(m: any) { this.view?.webview.postMessage(m); }
@@ -147,9 +149,9 @@ export class LogcatView implements vscode.WebviewViewProvider {
     }
   }
 
-  // 仅为当前可见宿主轮询设备；无输入/返回值，仅存活可见视图可同步选择、投递设备状态或启动流。
-  // listDevices 与 select 均可能跨越隐藏/销毁，续体必须重新核对真实视图所有权与 visible，不改变既有轮询频率。
-  // 回归：npm test 的 logcat-visibility.test.js 控制两个异步边界，断言隐藏零投递/零新流与显示恢复；选择同步测试覆盖断开和显式报错。
+  // 功能：为当前可见视图启用日志流恢复检查，不枚举设备。
+  // 输入：当前视图；输出：隐藏、销毁或替换后旧回调不再投递或启动采集。
+  // 验证：node --test tests/logcat-visibility.test.js tests/device-selection-sync.test.js。
   private startPolling() {
     this.stopPolling();
     const view = this.view;
@@ -163,22 +165,13 @@ export class LogcatView implements vscode.WebviewViewProvider {
     this.poll = setInterval(tick, 3000);
   }
 
-  // 功能：查询可见日志面板的设备连接；无输入；输出当前选中串号并启动或恢复日志流，查询失败交给调用方。
-  // 首次选择第一台在线设备，断开清空且不回退；异步边界核对视图所有权和可见性。
-  // 验证：npm test 的 device-selection-sync 与 logcat-visibility 覆盖默认选择、断开、错误及隐藏时不建流。
+  // 功能：根据共享选择恢复可见日志流，不参与设备选择。
+  // 输入：当前视图、共享串号和已同步串号；输出：匹配时回显选择，且只启动缺失的流。
+  // 验证：node --test tests/logcat-visibility.test.js tests/device-selection-sync.test.js。
   private async refreshDevices() {
     const view = this.view;
     if (!view?.visible) { return; }
-    const devices = await listDevices();
-    if (this.view !== view) { return; }
-    if (!view.visible) { return; }
-    if (this.serial && !devices.some((d) => d.serial === this.serial && d.state === 'device')) {
-      await this.select(undefined);
-    } else if (this.serial === '') {
-      const first = devices.find((d) => d.state === 'device');
-      if (first) { await this.select(first.serial); }
-    }
-    if (this.view !== view || !view.visible) { return; }
+    if (this.selectedDevice() !== this.serial) { return; }
     this.post({ type: 'devices', serial: this.serial });
     if (this.serial && !this.proc) { this.start(); }
   }

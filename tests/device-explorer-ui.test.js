@@ -664,6 +664,38 @@ test('directory replies preserve collapse and cache ownership across errors and 
   b.api.receive({type:'explorerState',serial:'next',tab:'files'});assert.equal(b.api.state.directories.size,0);assert.deepEqual(Array.from(b.api.state.expanded),['/']);
 });
 
+// 功能点：设备离线统一清空文件和进程。受影响对象：Explorer 消息分派和 Processes 过滤控件。
+// 复现路径：先注入文件、进程和忙碌状态，再发布无选中设备的目录，最后投递旧设备结果。
+// 测试范围：数据和选择清空、不接受迟到结果、无设备控制禁用、新设备恢复。
+// 执行入口：node --test --test-name-pattern="offline clears" tests/device-explorer-ui.test.js。
+// 预期结果：无设备时两表皆空；判据：旧快照不回填，只有新设备数据能显示。
+test('offline clears retained file and process data and rejects late snapshots', () => {
+  const b = boot(); const receive = b.api.receive;
+  receive({ type: 'explorerState', serial: 'old', tab: 'files', active: true });
+  receive({ type: 'explorerFiles', serial: 'old', path: '/', entries: [{ path: '/old', kind: 'directory' }] });
+  receive({ type: 'explorerProcesses', serial: 'old', processes: [{ pid: 17 }] });
+  b.api.state.selected = ['/old']; b.api.state.processSelected = 17;
+  receive({ type: 'explorerProgress', serial: 'old', busy: true, message: '读文件' });
+  receive({ type: 'devices', devices: [{ serial: 'old', state: 'offline' }] });
+  assert.equal(b.api.state.directories.size, 0);
+  assert.equal(b.api.state.selected.length, 0);
+  assert.equal(b.api.state.processes.length, 0);
+  assert.equal(b.api.state.processSelected, null);
+  assert.equal(b.api.state.busy, false);
+  receive({ type: 'explorerFiles', serial: 'old', path: '/', entries: [{ path: '/late', kind: 'file' }] });
+  receive({ type: 'explorerProcesses', serial: 'old', processes: [{ pid: 17 }] });
+  receive({ type: 'deviceViewMode', mode: 'processes' });
+  assert.equal(b.root.querySelector('.process-filter').disabled, true);
+  assert.equal(b.root.querySelector('.process-sort').disabled, true);
+  assert.equal(b.root.querySelectorAll('.process-card').length, 0);
+  assert.equal(b.api.state.directories.size, 0);
+  receive({ type: 'explorerState', serial: 'new', tab: 'processes', active: true });
+  receive({ type: 'explorerProcesses', serial: 'old', processes: [{ pid: 17 }] });
+  receive({ type: 'explorerProcesses', serial: 'new', processes: [{ pid: 18 }] });
+  assert.deepEqual(Array.from(b.api.state.processes, entry => entry.pid), [18]);
+  assert.equal(b.root.querySelector('.process-filter').disabled, false);
+});
+
 // 生产fileRow的日期列回归：本地构造时间保证沿用时区，补零、13点、午夜、缺失/无效均严格比较文本与tooltip。
 test('file dates use fixed local 24-hour padded timestamps and blank invalid values',()=>{
   const b=boot();b.api.receive({type:'explorerState',serial:'s',tab:'files'});

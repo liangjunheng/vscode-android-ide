@@ -154,13 +154,68 @@ __ANDROID_STAT_FIELDS__
     if (entries.length !== 1 || entries[0].path !== file) { throw new Error('Invalid stat response'); } return entries[0];
   }
 
-  // 单目录异步枚举只用shell glob，不递归进入子目录；每项独立stat，权限失败保留可识别条目；回归覆盖权限噪声、缓存和结构化元数据。
+  // 功能：按有界批次一次枚举目录并读取直接子项元数据，避免每个条目单独启动stat。
+  // 输入：远端绝对目录和可选取消信号；输出：保留隐藏项、链接、权限、大小、时间的直接子项列表。
+  // 验证：node --test tests/device-explorer-files.test.js；EXPLORER_ADB=... EXPLORER_DEVICE=... EXPLORER_BASELINE=... node --test --test-name-pattern="read-only device expansion" tests/device-explorer-files.test.js。
   async list(value: string, signal?: AbortSignal): Promise<ExplorerEntry[]> {
     const directory = remote(value), base = quote(directory === '/' ? '' : directory);
     const check = '[ -d ' + quote(directory) + ' ] && [ -r ' + quote(directory) + ' ] && [ -x ' + quote(directory) + ' ] || { printf ' + quote('Permission denied or not a directory: ' + directory) + ' >&2; exit 1; }; ';
-    const glob = 'printf ' + quote(String.raw`F\0`) + '; for p in ' + base + '/* ' + base + '/.[!.]* ' + base + '/..?*; do [ -e "$p" ] || [ -L "$p" ] || continue; kind=other; perm=??????????; size=0; modified=0; target=; link=0; if [ -L "$p" ]; then kind=symlink; perm=lrwxrwxrwx; [ -d "$p" ] && link=1; target=$(readlink -n -- "$p" 2>/dev/null || true); elif [ -d "$p" ]; then kind=directory; perm=drwxr-xr-x; else kind=file; perm=-rw-r--r--; fi; if values=$(stat -c "%A %s %Y" -- "$p" 2>/dev/null); then IFS=" " read -r perm size modified <<__ANDROID_LIST_STAT__\n$values\n__ANDROID_LIST_STAT__\nfi; printf "%s\\0%s\\0%s\\0%s\\0%s\\0%s\\0%s\\0" "$p" "$kind" "$perm" "$size" "$modified" "$link" "$target"; done';
-    const script = check + glob;
-    const data = await this.run(script, { signal });
+    // 每批最多 128 项；普通元数据和序列化各执行一次，链接用四条独立管道有界并行。
+    // 管道按链接序号分流和合并，保留换行与末尾字节，不依赖新版 readlink -z。
+    const glob = String.raw`emit_targets() {
+  lane=$1; shift; index=0
+  for p do
+    if [ -L "$p" ]; then
+      if [ $((index % 4)) -eq "$lane" ]; then
+        print -rn -- "$p"; print -n '\000'
+        readlink -n -- "$p" || { printf 'Cannot read link: %s\n' "$p" >&2; return 1; }
+        print -n '\000'
+      fi
+      index=$((index + 1))
+    fi
+  done
+}
+emit_batch() {
+  [ "$#" -gt 0 ] || return 0
+  values=$(stat -c '%A %s %Y' -- "$@") || return 1
+  emit_targets 0 "$@" | {
+    emit_targets 1 "$@" | {
+      emit_targets 2 "$@" | {
+        emit_targets 3 "$@" | { print -r -- "$values" | emit_rows "$@" 3<&0; } 7<&0
+      } 6<&0
+    } 5<&0
+  } 4<&0
+}
+emit_rows() {
+  remaining=$#; index=0
+  while IFS=' ' read -r perm size modified <&3; do
+    [ "$remaining" -gt 0 ] || { printf 'Unexpected stat row' >&2; return 1; }
+    p=$1; shift; remaining=$((remaining - 1)); link=0; target=
+    case "$perm" in
+      l*) kind=symlink; [ ! -d "$p" ] || link=1
+          case $((index % 4)) in 0) fd=4 ;; 1) fd=5 ;; 2) fd=6 ;; 3) fd=7 ;; esac
+          IFS= read -r -d '' link_path <&"$fd" && [ "$link_path" = "$p" ] && IFS= read -r -d '' target <&"$fd" || { printf 'Invalid link metadata: %s\n' "$p" >&2; return 1; }
+          index=$((index + 1)) ;;
+      d*) kind=directory ;;
+      *) kind=file ;;
+    esac
+    set -- "$@" "$p" "$kind" "$perm" "$size" "$modified" "$link" "$target"
+  done
+  [ "$remaining" -eq 0 ] || { printf 'Missing stat row' >&2; return 1; }
+  for fd in 4 5 6 7; do
+    if IFS= read -r -d '' target <&"$fd"; then printf 'Unexpected link target\n' >&2; return 1; fi
+  done
+  printf '%s\0' "$@"
+}
+printf 'F\0'
+set --
+for p in ${base}/* ${base}/.[!.]* ${base}/..?*; do
+  [ -e "$p" ] || [ -L "$p" ] || continue
+  set -- "$@" "$p"
+  if [ "$#" -eq 128 ]; then emit_batch "$@" || exit 1; set --; fi
+done
+emit_batch "$@"`;
+    const data = await this.run(check + glob, { signal });
     if (data[1] !== 0 || data[0] !== 70) { throw new Error('Invalid device directory listing'); }
     const entries = this.parse(data.subarray(2));
     if (entries.some(entry => path.posix.dirname(entry.path) !== directory)) { throw new Error('Device listing escaped parent directory'); }

@@ -17,7 +17,9 @@
     sort.addEventListener('change', () => { state.sort = { key: sort.value, asc: state.sort.asc }; renderParent(); });
     controls.appendChild(sort);
     const direction = button(state.sort.asc ? 'Sort descending' : 'Sort ascending', state.sort.asc ? 'arrow-up' : 'arrow-down', () => { state.sort = { ...state.sort, asc: !state.sort.asc }; renderParent(); });
-    direction.className += ' process-sort-direction'; controls.appendChild(direction); wrap.appendChild(controls);
+    direction.className += ' process-sort-direction';
+    query.disabled = sort.disabled = direction.disabled = !state.serial || state.active === false;
+    controls.appendChild(direction); wrap.appendChild(controls);
     const list = document.createElement('div'); list.className = 'process-list'; list.setAttribute('role', 'list');
     wrap.appendChild(list);
     // 功能：按当前查询和排序输出卡片，加载时不显示空结果，未知字段显示“-”。

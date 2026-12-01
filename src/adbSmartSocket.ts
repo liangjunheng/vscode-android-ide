@@ -148,6 +148,38 @@ export class AdbSmartSocket {
     } finally { await connection.dispose(); }
   }
 
+  /**
+   * 功能：订阅 ADB Server 推送的设备目录。
+   * 输入：快照回调、错误回调和可选外部取消信号；输出停止函数，快照按完整长度帧交付。
+   * 验证：node --test tests/device-tracker.test.js。
+   */
+  trackDevices(onSnapshot: (text: string) => void, onError: (error: Error) => void, signal?: AbortSignal): () => Promise<void> {
+    const controller = new AbortController();
+    const abort = () => controller.abort(signal?.reason || new Error('ADB device tracking cancelled'));
+    signal?.addEventListener('abort', abort, { once: true });
+    if (signal?.aborted) { abort(); }
+    let stopped = false;
+    const done = (async () => {
+      let connection: Connection | undefined;
+      try {
+        connection = await this.open(controller.signal);
+        await this.request(connection, 'host:track-devices-l');
+        connection.socket.setTimeout?.(0);
+        while (!controller.signal.aborted) {
+          const data = await connection.reader.readLength();
+          controller.signal.throwIfAborted();
+          onSnapshot(data.toString('utf8'));
+        }
+      } finally {
+        if (connection) { await connection.dispose(); }
+        signal?.removeEventListener('abort', abort);
+      }
+    })().catch(error => {
+      if (!stopped && !controller.signal.aborted) { onError(error instanceof Error ? error : new Error(String(error))); }
+    });
+    return async () => { stopped = true; controller.abort(); await done; };
+  }
+
   // tracker是事件流而非轮询；stop等待所有socket读取结束，协议回归断言切换/取消不残留连接。
   trackJdwp(serial: string, onUpdate: (pids: number[]) => void, onError: (error: Error) => void, signal?: AbortSignal): () => Promise<void> {
     const controller = new AbortController(); const abort = () => controller.abort(signal?.reason || cancelled());

@@ -214,7 +214,7 @@ export class DeviceExplorerController {
 
   // 输入活动Files作用域，优先定位Build当前项目/模块/变体ID；仅缺当前ID时扫描候选，0项报错/1项直达/多项单选，取消不定位，不接受前端包名/路径。
   // 定位共享回归映射：Node>=22，node --test tests/device-explorer-controller.test.js，VM+工作区/ADB/provider替身。
-  // uses the current Build selection without scanning or picking：切换provider后仅查询对应包，零findFiles/QuickPick；reveals the selected Build application：四级快照先于reveal且忽略前端pkg/path。
+  // uses the current Build selection without scanning or picking：切换 provider 后零 findFiles/QuickPick；已完成的祖先快照可复用，目标每次读取，reveal 忽略前端 pkg/path。
   // fallback handles zero one and multiple workspace IDs：无provider/undefined时0项error、1项直达、多项canPickMany:false及取消零list/reveal；fallback picker respects scope cancellation断言选择后检查旧scope与writer。
   // rejects unavailable selection invalid IDs missing directories non-directories and backend failures：真实provider故障、非法ID及设备失败明确error且零reveal；tests/android-build.test.js的Build-to-Explorer fallback断言仅缺metadata回退，坏metadata不扫描。
   // reuses virtual parents and run-as：权限拒绝使用虚拟父级/run-as且空目录成功；pending directory read respects scope cancellation：切设备/视图后零reveal，writer拒绝并发写。
@@ -237,13 +237,17 @@ export class DeviceExplorerController {
 
     const appDirectory = '/data/data/' + packageName;
     const parents = ['/', '/data', '/data/data', appDirectory];
+    // 功能：按目录层级定位应用数据并复用已缓存的快照。
+    // 输入：当前设备作用域和已校验包名；输出：每层目录快照及最终路径，权限错误保持原语义。
+    // 验证：tests/device-explorer-controller.test.js 的 locateApp 与 tests/device-explorer-ui.test.js 的 reveal。
     for (let index = 0; index < parents.length; index++) {
       const directory = parents[index];
-      await this.list(scope, directory);
-      if (index === parents.length - 1) { continue; }
-      const entries = scope.directories.get(directory) || [];
       const next = parents[index + 1];
-      const child = entries.find(entry => entry.path === next);
+      if (next === undefined) { await this.list(scope, directory); break; }
+      const cached = scope.directories.get(directory)?.find(entry => entry.path === next);
+      if (cached && (cached.kind === 'directory' || cached.directoryLink)) { continue; }
+      await this.list(scope, directory);
+      const child = scope.directories.get(directory)?.find(entry => entry.path === next);
       if (!child || (child.kind !== 'directory' && !child.directoryLink)) { throw new Error('Required application parent is missing or not a directory: ' + next); }
     }
     this.check(scope);

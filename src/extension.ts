@@ -13,8 +13,10 @@ import { registerJvmDebugger } from './android-debugger/jvm-debugger/adapter';
 import { ensureGradleJavaHome, GradleJdkError, selectGradleJavaHome } from './android-compiler/gradleJavaHome';
 import { selectAndroidSdkRoot } from './androidSdkSetting';
 import { ensureAdbServer, stopAdbServer } from './adb-server/adb-server';
+import { DeviceTracker } from './deviceTracker';
 
 let closeDebuggers: (() => Promise<void>) | undefined;
+let deviceTracker: DeviceTracker | undefined;
 
 // 功能：注册共享设备区域、配置监听及独立 Profiler 入口。
 // 输入：扩展上下文；输出：由上下文持有订阅，构建仅接入 Device Tools，Logcat 保持设备同步。
@@ -59,9 +61,9 @@ export async function activate(ctx: vscode.ExtensionContext) {
   const handlePanelBuild = (message: unknown, serial?: string) => build.handle(message, serial).catch(error => {
     if (!(error instanceof GradleJdkError) && !(error instanceof Cancelled)) throw error;
   });
-  const running = new RunningDeviceView(ctx.extensionPath, handlePanelBuild, preference, serial => logcat.select(serial), explorer, nativeMirror);
+  const running = new RunningDeviceView(ctx.extensionPath, handlePanelBuild, preference, serial => logcat.select(serial, false), explorer, nativeMirror);
   const build = new AndroidBuildController(message => running.publishBuildState(message), ctx.extensionPath, ctx.workspaceState);
-  const logcat = new LogcatView(ctx.extensionPath, serial => running.select(serial ? { serial } : undefined));
+  const logcat = new LogcatView(ctx.extensionPath, serial => running.select(serial ? { serial } : undefined), () => running.deviceCatalog().serial);
   registerProfiler(ctx);
   /**
    * 功能：将设置相关失败送到 Device Tools 状态栏，其他激活和命令错误保持原提示。
@@ -115,6 +117,11 @@ export async function activate(ctx: vscode.ExtensionContext) {
     vscode.commands.registerCommand('android-ide.mirrorDevice', (arg: any) => running.show(arg?.kind === 'avd' ? arg.running : arg)),
   );
   registerDeviceManager(ctx, () => {});
+  const tracker = new DeviceTracker();
+  deviceTracker = tracker;
+  ctx.subscriptions.push(tracker.subscribe(devices =>
+    running.applyTrackedDevices(devices).catch(error => console.warn('更新 Android 设备目录失败：', error))));
+  tracker.start();
   // 工程激活即预查询；面板晚打开也能拿到 JDK 诊断，本机配置保存通过文件监听刷新。
   void build.initialize().catch(error => { if (!(error instanceof GradleJdkError)) reportGradleFailure(error); });
   void ensureGradleJavaHome(error => build.reportGradleJdkError(error), build.currentProjectRoot()).catch(reportGradleFailure);
@@ -122,5 +129,10 @@ export async function activate(ctx: vscode.ExtensionContext) {
 
 /** 功能：停用时等待当前调试连接清理；输入扩展生命周期；输出资源结算结果。 */
 export async function deactivate(): Promise<void> {
-  try { await closeDebuggers?.(); } finally { closeDebuggers = undefined; try { await stopAdbServer(); } finally { resetRuntimeContext(); } }
+  try { await Promise.all([deviceTracker?.stop(), closeDebuggers?.()]); }
+  finally {
+    deviceTracker = undefined;
+    closeDebuggers = undefined;
+    try { await stopAdbServer(); } finally { resetRuntimeContext(); }
+  }
 }

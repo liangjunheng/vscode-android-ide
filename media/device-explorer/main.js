@@ -398,7 +398,18 @@ function filesView(previous) {
   function receive(m) {
     if (['devices', 'deviceViewMode', 'explorerConnection', 'explorerState'].includes(m.type)) selectDragTarget(null);
     if (state.transfer && ((m.type === 'deviceViewMode' && m.mode !== 'explorer') || (m.type === 'devices' && m.serial !== state.transfer.serial) || (m.type === 'explorerState' && (m.active === false || m.serial !== state.transfer.serial || (m.tab && m.tab !== 'files'))))) cancelUpload();
-    if (m.type === 'devices') { if (m.serial !== state.serial) { state.active = false; state.fetching = false; state.loading = false; render(); } return; }
+    if (m.type === 'devices') {
+      if (m.serial !== state.serial) {
+        closeMenu(); clearError();
+        state.serial = m.serial; state.active = false; state.fetching = false; state.loading = false;
+        state.busy = false; state.message = ''; state.deviceName = ''; state.directories.clear(); state.expanded = new Set(['/']); state.selected = [];
+        state.processes = []; state.processSelected = null; state.processLoading = false; state.processQuery = '';
+        render();
+      }
+      return;
+    }
+    if (['explorerFiles', 'explorerProcesses', 'explorerProgress', 'explorerReveal'].includes(m.type) &&
+        (state.active === false || (m.serial !== undefined && m.serial !== state.serial))) return;
     if (m.type === 'explorerConnection') {
       if (m.serial !== state.serial || m.connected !== false) return;
       if (m.view === 'files') { clearError(); state.fetching = false; state.loading = false; state.busy = false; state.directories.clear(); state.expanded = new Set(['/']); state.selected = []; }

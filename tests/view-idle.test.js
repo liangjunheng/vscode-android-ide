@@ -45,7 +45,7 @@ function backend(clock,options={}){
     // 记录危险命令以验证切走后的旧确认不会继续执行。
     async kill(pid,signal){signal.throwIfAborted();calls.push(['kill',this.serial,pid]);}
   }
-  const deps={vscode,'./startup':require('./debug-startup-loader.cjs')(),'./deviceExplorerFiles':{DeviceExplorerFiles:Files},'./deviceExplorerProcesses':{DeviceExplorerProcesses:Processes}};
+  const deps={vscode,'./startup':require('./debug-startup-loader.cjs')(),'./deviceExplorerFiles':{DeviceExplorerFiles:Files},'./deviceExplorerProcesses':{DeviceExplorerProcesses:Processes},'../adb-server/adb-server':{ async ensureAdbServer() {} },'./errors':{}};
   deps['./projectLocalConfig']=load('projectLocalConfig.ts',deps,clock);
   deps['./android-debugger']=load('android-debugger/index.ts',deps,clock);
   deps['./processes']=load('processes.ts',deps,clock);

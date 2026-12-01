@@ -15,7 +15,7 @@ function deferred() {
 
 // 无硬件装载真实 LogcatView；仅替换宿主、进程和调度器，输出事件/查询/消息记录供 npm test 严格断言。
 function fixture() {
-  const f = { requests: [], psRequests: [], streams: [], watches: [], errors: [], selections: [], intervals: new Map() };
+  const f = { psRequests: [], streams: [], watches: [], errors: [], selections: [], intervals: new Map() };
   let timerId = 0;
   const vscode = {
     Uri: { file: p => p, joinPath: (...p) => p.join('/') },
@@ -26,10 +26,7 @@ function fixture() {
     window: { showErrorMessage: error => f.errors.push(error) },
     commands: { executeCommand: async () => {} },
   };
-  const sdk = {
-    listDevices: () => { const request = deferred(); f.requests.push(request); return request.promise; },
-    adbPath: () => 'adb', sdkRoot: () => '', adb: (...args) => f.psHandler ? f.psHandler(...args) : Promise.resolve(''),
-  };
+  const sdk = { adbPath: () => 'adb', sdkRoot: () => '', adb: (...args) => f.psHandler ? f.psHandler(...args) : Promise.resolve('') };
   // 输入 adb 参数并输出事件进程；仅记录 spawn/kill，验证真实 start/stopStream 的资源语义。
   const spawn = (exe, args) => {
     const proc = new EventEmitter();
@@ -57,8 +54,11 @@ function fixture() {
     clearInterval: id => f.intervals.delete(id),
   });
   f.provider = new module.exports.LogcatView(path.join(__dirname, '..'), serial => {
+    f.selected = serial;
     f.selections.push(serial); return f.selectionPending?.promise;
-  });
+  }, () => f.selected);
+  // 模拟共享目录推送；与生产接线一致，不反向通知目录。
+  f.publishSelection = serial => { f.selected = serial; return f.provider.select(serial, false); };
   // 输入初始宿主可见性，输出真实 resolve 绑定的事件入口；测试直接发事件且不复制生产生命周期逻辑。
   f.resolve = (visible = true) => {
     const messages = [];
@@ -90,15 +90,13 @@ test('Logcat automatic recovery does not reset the visible history', async () =>
   const f = fixture(), { view, messages } = f.resolve();
   await f.provider.select('A');
   await view.receive({ type: 'ready' });
-  f.requests.at(-1).resolve([{ serial: 'A', state: 'device' }]); await settled();
   const resets = () => messages.filter(message => message.type === 'reset').length;
   const initial = resets();
   for (let i = 0; i < 2; i++) {
     const proc = f.streams.at(-1).proc;
     proc.stdout.emit('data', binaryFrame({ msg: `日志 ${i}` }));
     proc.emit('close', 1, null);
-    const pending = [...f.intervals.values()].find(timer => timer.ms === 3000).fn();
-    f.requests.at(-1).resolve([{ serial: 'A', state: 'device' }]); await pending;
+    await [...f.intervals.values()].find(timer => timer.ms === 3000).fn();
   }
   assert.deepEqual(messages.filter(message => message.type === 'batch').flatMap(message => message.items.map(item => item.msg)), ['日志 0', '日志 1']);
   assert.equal(resets(), initial, '同设备自动恢复不得清空历史');
@@ -223,12 +221,10 @@ test('Logcat visibility initializes hidden and resumes only while host is visibl
   const f = fixture(), { view, messages } = f.resolve(false);
   await view.receive({ type: 'ready' });
   assert.equal(messages.find(m => m.type === 'init').visible, false);
-  assert.equal(f.requests.length, 0); assert.equal(f.intervals.size, 0); assert.equal(f.streams.length, 0);
+  assert.equal(f.intervals.size, 0); assert.equal(f.streams.length, 0);
   view.visible = true; view.visibilityChanged();
-  assert.equal(messages.at(-1).type, 'visibility'); assert.equal(messages.at(-1).visible, true);
-  assert.equal(f.requests.length, 1);
-  f.requests[0].resolve([{ serial: 'phone', state: 'device' }, { serial: 'offline', state: 'offline' }]);
-  await settled();
+  assert.equal(messages.findLast(m => m.type === 'visibility').visible, true);
+  await f.publishSelection('phone');
   assert.equal(f.streams.length, 1); assert.equal(f.streams[0].args[1], 'phone');
   const selection = messages.findLast(m => m.type === 'devices');
   assert.equal(selection.serial, 'phone');
@@ -247,25 +243,26 @@ test('Logcat ready reads host visibility after asynchronous project discovery', 
   f.scan = deferred(); const ready = view.receive({ type: 'ready' });
   view.visible = false; view.visibilityChanged(); f.scan.resolve([]); await ready;
   assert.equal(messages.find(m => m.type === 'init').visible, false);
-  assert.equal(f.requests.length, 0); assert.equal(f.intervals.size, 0); assert.equal(f.streams.length, 0);
+  assert.equal(f.intervals.size, 0); assert.equal(f.streams.length, 0);
   view.dispose();
 });
 
-// 查询已启动后隐藏，完成结果不得变更选择、投递设备状态或启动流；再次显示重新发现并正常恢复。
-test('Logcat listDevices completion while hidden cannot refresh devices or restart collection', async () => {
+// 功能点：隐藏时可接收共享选择，但不启动采集；旧定时回调不发消息。
+// 受影响对象：LogcatView 的选择同步和视图生命周期。
+// 复现路径：Node >=22，隐藏视图后推送设备选择，再手动执行旧定时回调并重新显示。
+// 测试范围：隐藏、共享选择、旧回调和恢复。执行入口：node --test tests/logcat-visibility.test.js。
+// 预期结果：显示前不采集，显示后只采集共享串号。判据：消息、采集次数及清理断言全部通过。
+test('Logcat shared selection while hidden starts collection only when shown', async () => {
   const f = fixture(), { view, messages } = f.resolve();
   await view.receive({ type: 'ready' });
-  assert.equal(messages.find(m => m.type === 'init').visible, true);
   const staleTick = [...f.intervals.values()].find(t => t.ms === 3000).fn;
-  view.visible = false; view.visibilityChanged(); const count = messages.length;
-  f.requests[0].resolve([{ serial: 'phone', state: 'device' }]); await settled();
-  assert.equal(f.provider.serial, '');
+  view.visible = false; view.visibilityChanged();
+  await f.publishSelection('two');
+  const count = messages.length;
+  await staleTick();
   assert.equal(messages.length, count); assert.equal(f.selections.length, 0);
   assert.equal(f.streams.length, 0); assert.equal(f.intervals.size, 0);
-  await staleTick(); assert.equal(f.requests.length, 1);
   view.visible = true; view.visibilityChanged();
-  assert.equal(f.requests.length, 2);
-  f.requests[1].resolve([{ serial: 'two', state: 'device' }]); await settled();
   assert.equal(f.streams.length, 1); assert.equal(f.streams[0].args[1], 'two');
   assert.equal(messages.findLast(m => m.type === 'devices').serial, 'two');
   view.dispose(); assert.equal(f.intervals.size, 0); assert.equal(f.streams[0].proc.killed, true);
@@ -275,10 +272,10 @@ test('Logcat listDevices completion while hidden cannot refresh devices or resta
 test('Logcat selection continuation respects visibility after selection synchronization', async () => {
   const f = fixture(), { view, messages } = f.resolve();
   f.selectionPending = deferred(); await view.receive({ type: 'ready' });
-  f.requests[0].resolve([{ serial: 'phone', state: 'device' }]); await settled();
+  const pending = f.provider.select('phone');
   assert.equal(f.selections[0], 'phone'); assert.equal(f.streams.length, 1);
   view.visible = false; view.visibilityChanged(); const count = messages.length;
-  f.selectionPending.resolve(); await settled();
+  f.selectionPending.resolve(); await pending;
   assert.equal(messages.length, count); assert.equal(f.streams.length, 1);
   assert.equal(f.streams[0].proc.killed, true); assert.equal(f.intervals.size, 0);
   view.dispose();
@@ -290,38 +287,34 @@ test('Logcat disposed ready and callbacks cannot control a replacement view', as
   const ready = old.view.receive({ type: 'ready' }); old.view.dispose();
   const current = f.resolve(); f.scan.resolve([]); await ready;
   assert.equal(old.messages.length, 0); assert.equal(current.messages.length, 0);
-  assert.equal(f.requests.length, 0); assert.equal(f.intervals.size, 0);
+  assert.equal(f.intervals.size, 0);
   old.view.visible = false; old.view.visibilityChanged(); old.view.dispose();
   await old.view.receive({ type: 'restart' });
   assert.equal(f.provider.view, current.view); assert.equal(current.messages.length, 0);
   await current.view.receive({ type: 'ready' });
   assert.equal(current.messages.find(m => m.type === 'init').visible, true);
-  assert.equal(f.requests.length, 1); current.view.dispose();
-  f.requests[0].resolve([]); await settled(); assert.equal(f.intervals.size, 0);
+  assert.equal(f.intervals.size, 1); current.view.dispose();
+  assert.equal(f.intervals.size, 0);
 });
 
-// 旧目录查询在销毁后返回，不能污染替换宿主的选择或流；新宿主自己的查询正常生效。
-test('Logcat disposed device discovery cannot update replacement view ownership', async () => {
-  const f = fixture(), old = f.resolve(); await old.view.receive({ type: 'ready' }); old.view.dispose();
-  const current = f.resolve(); await current.view.receive({ type: 'ready' });
-  const count = current.messages.length;
-  f.requests[0].resolve([{ serial: 'old', state: 'device' }]); await settled();
-  assert.equal(current.messages.length, count); assert.equal(f.provider.serial, '');
-  assert.equal(f.selections.length, 0); assert.equal(f.streams.length, 0);
-  f.requests[1].resolve([{ serial: 'current', state: 'device' }]); await settled();
-  assert.equal(f.streams.length, 1); assert.equal(f.streams[0].args[1], 'current');
-  old.view.dispose(); assert.equal(f.provider.view, current.view);
-  assert.equal(f.streams[0].proc.killed, undefined);
-  current.view.dispose(); assert.equal(f.streams[0].proc.killed, true); assert.equal(f.intervals.size, 0);
-});
-
-// 设备发现失败仍向宿主显式报告，不能伪装为空目录或清除选择；下一次现有 tick 可正常使用。
-test('Logcat discovery errors remain visible without clearing selected device', async () => {
+// 功能点：切换期间不按旧选择重启日志。受影响对象：共享目录读取器和 Logcat 恢复定时器。
+// 复现路径：Node >=22，结束旧日志流，共享设备先发生变化，再依次触发定时回调和选择推送。
+// 测试范围：未同步、同步完成及设备清空。执行入口：node --test tests/logcat-visibility.test.js。
+// 预期结果：不重启旧设备，不反向通知；清空时停止当前流。判据：采集、消息和回调次数符合断言。
+test('Logcat recovery waits for the shared selection and stops on clear', async () => {
   const f = fixture(), { view, messages } = f.resolve();
-  f.provider.serial = 'phone'; await view.receive({ type: 'ready' });
-  f.requests[0].reject(new Error('device discovery failed')); await settled();
-  assert.match(f.errors[0], /device discovery failed/); assert.equal(f.provider.serial, 'phone');
-  assert.equal(messages.filter(m => m.type === 'devices').length, 0); assert.equal(f.streams.length, 0);
+  await f.publishSelection('old'); await view.receive({ type: 'ready' });
+  f.streams[0].proc.emit('close', 1, null);
+  f.selected = 'new';
+  const count = messages.length;
+  await [...f.intervals.values()].find(t => t.ms === 3000).fn();
+  assert.equal(messages.length, count); assert.equal(f.streams.length, 1);
+  await f.publishSelection('new');
+  assert.equal(f.streams.length, 2); assert.equal(f.streams[1].args[1], 'new');
+  await f.publishSelection(undefined);
+  assert.equal(f.streams[1].proc.killed, true);
+  assert.equal(messages.findLast(m => m.type === 'devices').serial, undefined);
+  assert.deepEqual(f.selections, []);
   view.dispose(); assert.equal(f.intervals.size, 0);
 });
 
@@ -330,7 +323,7 @@ async function processFixture() {
   const f = fixture(), host = f.resolve();
   f.gradle = 'android { namespace = "com.example.app" }';
   await host.view.receive({ type: 'ready' });
-  f.requests[0].resolve([{ serial: 'phone', state: 'device' }, { serial: 'two', state: 'device' }]); await settled();
+  await f.publishSelection('phone');
   return { ...f, ...host };
 }
 
@@ -405,7 +398,6 @@ test('Logcat process ownership releases on hide selection restart and disposal w
   watch.update([]); watch.error(new Error('stale hidden')); f.provider.flush();
   assert.equal(f.messages.length, hiddenCount);
   f.view.visible = true; f.view.visibilityChanged();
-  f.requests.at(-1).resolve([{ serial: 'phone', state: 'device' }, { serial: 'two', state: 'device' }]); await settled();
   watch = f.watches.at(-1); watch.pending = deferred();
   watch.update([{ pid: 22, packageName: 'com.example.app' }]);
   await f.provider.select('two'); assert.equal(watch.stops, 1);
@@ -435,7 +427,7 @@ test('Logcat ready classifies live cached processes after asynchronous project d
   assert.equal(items.length, 1); assert.equal(items[0].pid, 11); assert.match(items[0].msg, /PROCESS STARTED/);
   watch.update([{ pid: 11, packageName: 'com.example.app' }]); f.provider.flush();
   assert.equal(host.messages.filter(m => m.type === 'batch').length, 1);
-  host.view.dispose(); f.requests[0].resolve([]); await settled();
+  host.view.dispose(); await settled();
 });
 
 // tracker 与单 PID metadata 错误必须明确报告；停止失败向宿主显示且不产生未处理 rejection，未知移除不伪造系统行。

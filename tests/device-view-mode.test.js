@@ -54,8 +54,15 @@ test('device view mode restores preference rejects invalid input and propagates 
 // 执行真实面板脚本：三个图标共用模式，任意顺序切换都互斥，再点选中项隐藏；Logcat 由原生视图标题栏提供。
 test('grouped view toggles route three states without resizing controls', () => {
   const nodes = {}, sent = []; let receive;
-  const get = id => nodes[id] ||= { value: '', children: [], classList: { toggle() {} }, setAttribute(k,v) { this[k] = v; }, replaceChildren() { this.children = []; }, appendChild(v) { this.children.push(v); } };
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../media/build-panel.js'), 'utf8') + ';initBuildPanel(send);', { document: { body: { dataset: { deviceViewMode: 'explorer' }, classList: { toggle() {} } }, getElementById: get, createElement: () => ({}) }, send: m => sent.push(m), addEventListener: (t, fn) => { receive = m => fn({ data: m }); } });
+  const node = () => ({ value: '', options: [], children: [], classList: { toggle() {} }, setAttribute(k,v) { this[k] = v; }, replaceChildren() { this.children = []; }, appendChild(v) { this.children.push(v); }, insertBefore(v) { this.appendChild(v); }, querySelector() { return { nextSibling: null }; }, matches() { return false; }, addEventListener() {} });
+  const get = id => nodes[id] ||= node();
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../media/build-panel.js'), 'utf8') + ';initBuildPanel(send);', { document: { body: { dataset: { deviceViewMode: 'explorer' }, classList: { toggle() {} } }, getElementById: get, createElement: node }, send: m => sent.push(m), addEventListener: (t, fn) => { receive = m => fn({ data: m }); } });
+  const buttons = ['build-mirror', 'build-explorer', 'build-processes'].map(get);
+  const before = sent.length;
+  for (const button of buttons) { assert.equal(button.disabled, true); button.onclick(); }
+  assert.equal(sent.length, before);
+  receive({ type: 'devices', serial: 'phone' });
+  for (const button of buttons) assert.equal(button.disabled, false);
   assert.equal(get('build-explorer')['aria-pressed'], 'true'); assert.equal(get('build-mirror')['aria-pressed'], 'false'); assert.equal(get('device-explorer').hidden, false);
   get('build-explorer').onclick(); assert.equal(sent.at(-1).mode, 'hidden');
   receive({ type: 'deviceViewMode', mode: 'hidden' }); assert.equal(get('device-explorer').hidden, true);
@@ -70,6 +77,10 @@ test('grouped view toggles route three states without resizing controls', () => 
   for (const id of ['build-mirror','build-explorer','build-processes']) assert.equal(get(id)['aria-pressed'], 'false');
   assert.equal(get('device-explorer').hidden, true);
   assert.equal(get('build-logcat').onclick, undefined);
+  receive({ type: 'devices', serial: undefined });
+  const afterDisconnect = sent.length;
+  for (const button of buttons) { assert.equal(button.disabled, true); button.onclick(); }
+  assert.equal(sent.length, afterDisconnect);
 });
 
 // Processes重建后恢复独立进程区域，清除设备和隐藏宿主不改模式，也不启动镜像。
@@ -77,7 +88,7 @@ test('independent Processes mode restores and routes device changes without mirr
   const f=fixture('processes');await f.view.onMessage({type:'ready'});
   assert.deepEqual(f.context.at(-1),['phone',true,'processes']);assert.equal(f.started.length,0);
   assert.equal(f.messages.findLast(m=>m.type==='mirrorVisibility').mode,'processes');
-  await f.view.select();assert.deepEqual(f.context.at(-1),[undefined,true,'processes']);assert.equal(f.view.deviceViewMode,'processes');
+  await f.view.applyTrackedDevices([{ serial: 'phone', state: 'offline' }]);assert.deepEqual(f.context.at(-1),[undefined,true,'processes']);assert.equal(f.view.deviceViewMode,'processes');
   f.view.view.visible=false;await f.view.refresh();assert.deepEqual(f.context.at(-1),[undefined,false,'files']);assert.equal(f.started.length,0);
 });
 // 模板必须按顺序包含三图标和分隔组；枚举包含processes而不是仅在前端加按钮。

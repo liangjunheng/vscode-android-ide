@@ -110,7 +110,7 @@ test('abort waits for child close and never starts followup commands',async()=>{
   try{const pending=f.files.stat('/sdcard/a',controller.signal);const observed=pending.then(()=>{settled=true;},e=>{settled=true;return e;});controller.abort();await new Promise(resolve=>setImmediate(resolve));assert.equal(f.calls[0].child.killed,true);assert.equal(settled,false);f.calls[0].child.finish();assert.match(String(await observed),/abort/i);assert.equal(f.calls.length,1);}
   finally{await f.close();}
 });
-// 目录规模增加不增加ADB往返，设备脚本用当前层glob逐项stat，NUL解码仍完整保留500个名称且不递归find。
+// 目录规模增加不增加 ADB 往返，设备脚本用当前层 glob 和有界批次，NUL 解码保留 500 个名称且不递归。
 // 当前层glob即使设备stderr报告受限路径，也不把已返回的直接子项伪装成空目录；Node>=22回归断言非递归协议和完整解析。
 test('directory listing ignores unrelated find permission noise', async () => {
   const f = await fixture([{ data: metadata('/system/bin/sh'), error: "find: '/cache': Permission denied\nfind: '/data_mirror': Permission denied" }]);
@@ -118,24 +118,39 @@ test('directory listing ignores unrelated find permission noise', async () => {
   finally { await f.close(); }
 });
 
-test('directory metadata uses one ADB request with per-entry stat results',async()=>{
+// 功能点：单次 ADB 目录读取。受影响对象：DeviceExplorerFiles.list 和现有 NUL 元数据。
+// 复现路径：Node >=22 注入 500 项（含换行及引号）；测试范围：批量命令、路径、元数据、非递归。
+// 执行入口：node --test tests/device-explorer-files.test.js。预期结果及判据：单次 ADB 请求，序列及字段全等。
+test('directory metadata uses one ADB request with bounded device-side batches',async()=>{
   const names=Array.from({length:500},(_,i)=>'/large/file '+i+(i===0?'\nquote\"':'')).map(name=>name.replace('\\n','\n'));
   const f=await fixture([{data:Buffer.concat(names.map(name=>metadata(name)))}]);
-  try{const entries=await f.files.list('/large');assert.equal(entries.length,500);assert.equal(f.calls.length,1);assert.ok((f.calls[0].script.match(/stat -c /g)||[]).length>=1);assert.ok(f.calls[0].script.includes('for p in'));assert.equal(f.calls[0].script.includes('find -H'),false);assert.deepEqual(Array.from(entries,e=>e.path),names);}
+  try{const entries=await f.files.list('/large');assert.equal(entries.length,500);assert.equal(f.calls.length,1);assert.equal((f.calls[0].script.match(/stat -c /g)||[]).length,1);assert.match(f.calls[0].script,/stat -c [^\n]+-- "\$@"/);assert.match(f.calls[0].script,/readlink -n -- "\$p"/);assert.doesNotMatch(f.calls[0].script,/readlink -z/);assert.match(f.calls[0].script,/emit_targets 3 "\$@" \| \{ print -r -- "\$values" \| emit_rows/);assert.ok(f.calls[0].script.includes('for p in'));assert.equal(f.calls[0].script.includes('find -H'),false);assert.deepEqual(Array.from(entries,e=>e.path),names);}
   finally{await f.close();}
 });
-// 显式只读真机验证：/system/etc超过128项，前后完整结果逐字段相等且新耗时低于两次旧基线较快值的一半；另断言/system/bin在5秒内完整读完。
-// 旧实现/system/bin超过原30秒截止，故基线等价比较选同样跨批次但能在既定截止内结束的目录，不放宽时间/数据断言。
+// 功能点：真机目录读取性能和字段等价。受影响对象：DeviceExplorerFiles.list、stat 和 ADB Shell。
+// 复现路径：设置 EXPLORER_ADB、EXPLORER_DEVICE、EXPLORER_BASELINE（修改前源码），在同一设备交替读取 /system/etc。
+// 测试范围：跨批次全部元数据、权限、大小、时间、链接；额外验证 /system/bin 完整返回及单项 stat 不变。
+// 执行入口：node --test --test-name-pattern="read-only device expansion" tests/device-explorer-files.test.js。
+// 预期结果：逐次逐字段相等、输出 P50/P95，优化耗时低于基线一半；判据：P50/P95 均达标，/system/bin 低于 5 秒。
 test('read-only device expansion preserves metadata and materially improves latency',{skip:!(process.env.EXPLORER_ADB&&process.env.EXPLORER_DEVICE&&process.env.EXPLORER_BASELINE),timeout:120000},async()=>{
   // 编译真实当前/基线后端，仅注入ADB可执行路径，不替换任何目录实现或输出。
   function backend(text){const module={exports:{}};vm.runInNewContext(transformSync(text,{loader:'ts',format:'cjs'}).code,{module,exports:module.exports,require:id=>id==='./sdk'?{adbPath:()=>process.env.EXPLORER_ADB,sdkRoot:()=>''}:require(id),Buffer,process,AbortController,console});return new module.exports.DeviceExplorerFiles(process.env.EXPLORER_DEVICE);}
   const baseline=backend(await fs.readFile(process.env.EXPLORER_BASELINE,'utf8')),current=backend(source),directory=process.env.EXPLORER_BENCH_DIRECTORY||'/system/etc';
   // 每次调用拥有独立取消截止时间；仅调用list，不创建/删除任何真机数据。
   async function timed(files){const start=performance.now();const entries=await files.list(directory,AbortSignal.timeout(30000));return {ms:performance.now()-start,entries:JSON.parse(JSON.stringify(entries))};}
-  const before=await timed(baseline),after=await timed(current),again=await timed(baseline);
-  assert.ok(after.entries.length>128);assert.deepEqual(after.entries,before.entries);assert.deepEqual(after.entries,again.entries);
-  assert.ok(after.ms<Math.min(before.ms,again.ms)/2,JSON.stringify({before:before.ms,after:after.ms,again:again.ms}));
-  console.log(JSON.stringify({directory,count:after.entries.length,beforeMs:Math.round(before.ms),afterMs:Math.round(after.ms),baselineRepeatMs:Math.round(again.ms),speedup:Number((Math.min(before.ms,again.ms)/after.ms).toFixed(1)),metadataEqual:true}));
+  const before = [], after = [];
+  let count;
+  for (let sample = 0; sample < 10; sample++) {
+    const [a, b] = sample % 2 ? [await timed(current), await timed(baseline)] : [await timed(baseline), await timed(current)];
+    assert.ok(a.entries.length > 128); assert.deepEqual(a.entries, b.entries);
+    count = a.entries.length;
+    before.push((sample % 2 ? b : a).ms); after.push((sample % 2 ? a : b).ms);
+  }
+  // 功能：计算最近秩分位数。输入：同负载耗时；输出：以毫秒表示的中位和尾部耗时。
+  function quantiles(samples) { const sorted = [...samples].sort((a, b) => a - b); return { p50: Math.round(sorted[4]), p95: Math.round(sorted[9]) }; }
+  const metrics = { directory, count, samples: before.length, before: quantiles(before), after: quantiles(after), metadataEqual: true };
+  console.log(JSON.stringify(metrics));
+  assert.ok(metrics.after.p50 < metrics.before.p50 / 2 && metrics.after.p95 < metrics.before.p95 / 2, JSON.stringify(metrics));
   const start=performance.now(),large=await current.list('/system/bin',AbortSignal.timeout(5000));
   assert.ok(large.length>128);console.log(JSON.stringify({directory:'/system/bin',count:large.length,optimizedMs:Math.round(performance.now()-start),completedWithinMs:5000}));
   const oldStat=await baseline.stat('/system/bin/sh',AbortSignal.timeout(5000)),newStat=await current.stat('/system/bin/sh',AbortSignal.timeout(5000));

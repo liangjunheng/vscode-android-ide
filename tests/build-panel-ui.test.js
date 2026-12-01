@@ -884,6 +884,7 @@ test('build panel integration owns controller and connects both directions', asy
   const deps = { 'node:path': path, './androidSdkSetting': { async selectAndroidSdkRoot() {} }, './deviceExplorer': { DeviceExplorerController: class { async setContext() {} async handle() {} async dispose() {} } }, vscode, './android-compiler/androidBuild': { AndroidBuildController: Build, Cancelled: FixtureCancelled }, './runningDevices': { RunningDeviceView: Running }, './deviceManager': { registerDeviceManager() {} }, './logcat': { LogcatView: class { constructor(ext, selection, action) { logcat = this; this.action = action; } publishBuildState(message) { this.message = message; } } }, './extendedControls': {}, './android-debugger/debugging': { registerAndroidDebugging: (context, selectedPackage) => { debuggingContexts.push(context); packageResolvers.push(selectedPackage); return debugging; } }, './android-debugger/jvm-debugger/adapter': { registerJvmDebugger: context => { jvmRegistrations.push(context); } }, './android-compiler/gradleJavaHome': { ensureGradleJavaHome: async () => {}, selectGradleJavaHome: async () => {}, GradleJdkError: FixtureJdkError }, './adb-server/adb-server': { ensureAdbServer: async () => {}, stopAdbServer: async () => {} } };
   // 构建测试隔离独立 Profiler；注册和点击由 profiler-ui.test.js 执行真实模块覆盖。
   deps['./profiler/profiler'] = { registerProfiler() {} };
+  deps['./deviceTracker'] = { DeviceTracker: class { subscribe() { return { dispose() {} }; } start() {} async stop() {} } };
   const source = fs.readFileSync(path.join(__dirname, '../src/extension.ts'), 'utf8');
   vm.runInNewContext(transformSync(source, { loader: 'ts', format: 'cjs' }).code, { module, exports: module.exports, require: id => id === './runtimeContext' ? require('./runtime-context-loader.cjs')() : deps[id] });
   await module.exports.activate(extensionContext);
@@ -914,7 +915,7 @@ test('build panel integration owns controller and connects both directions', asy
   assert.throws(() => packageResolvers[0]({ uri: { fsPath: 'workspace-root' } }), error => error === build.metadataError);
   await running.action({ action: 'build' }, 'phone');
   assert.deepEqual(calls.at(-1), ['build', 'phone']);
-  assert.equal(logcat.action, undefined);
+  assert.equal(typeof logcat.action, 'function', 'Logcat 仅接收共享设备选择读取器，不接入构建动作');
   for (const [action, value] of [['target', ':app:Release'], ['runMode', 'debug-2'], ['run', 'debug-2'], ['stop', undefined], ['sync', undefined]]) {
     await running.action({ type: 'buildPanel', action, value }, 'phone');
     assert.deepEqual(calls.at(-1), [action, 'phone']);

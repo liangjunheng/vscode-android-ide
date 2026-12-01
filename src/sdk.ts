@@ -93,6 +93,20 @@ async function friendlyName(d: Device): Promise<string> {
   return p.api ? `${model} API ${p.api}` : model;
 }
 
+// 功能：解析在线设备的统一显示名称及 AVD 名称。
+// 输入：ADB 目录中的在线设备记录；输出：供实时目录与手动查询共用的设备元数据，不重新枚举设备。
+// 验证：node --test tests/device-selection-sync.test.js tests/device-manager-ui.test.js。
+export async function resolveOnlineDevice(device: Device): Promise<Device> {
+  const resolved = { ...device };
+  if (resolved.serial.startsWith('emulator-')) {
+    try {
+      resolved.avdName = (await adb(resolved.serial, 'emu', 'avd', 'name')).split('\n')[0].trim();
+    } catch (error) { console.warn('读取模拟器 AVD 名称失败：', error); }
+  }
+  resolved.name = await friendlyName(resolved);
+  return resolved;
+}
+
 // 列出 adb 的所有连接状态，命令失败携带实际路径向调用方报错；npm test SDK 回归断言在线/未授权/离线和失败。
 export async function listDevices(): Promise<Device[]> {
   let out: string;
@@ -104,13 +118,7 @@ export async function listDevices(): Promise<Device[]> {
     if (!m) { continue; }
     const model = m[3].match(/model:(\S+)/)?.[1];
     const d: Device = { serial: m[1], state: m[2], model };
-    if (d.serial.startsWith('emulator-') && d.state === 'device') {
-      try {
-        d.avdName = (await adb(d.serial, 'emu', 'avd', 'name')).split('\n')[0].trim();
-      } catch { /* ignore */ }
-    }
-    if (d.state === 'device') { d.name = await friendlyName(d); }
-    devices.push(d);
+    devices.push(d.state === 'device' ? await resolveOnlineDevice(d) : d);
   }
   return devices;
 }

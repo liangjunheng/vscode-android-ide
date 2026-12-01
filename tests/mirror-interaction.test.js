@@ -75,7 +75,7 @@ test('mirror webview loads its relocated assets and keeps build initialization o
     assert.ok(fs.statSync(asset).size > 0, name);
   }
   assert.match(html, /style-src 'unsafe-inline' test:;[^\n]*script-src 'unsafe-inline' test:/);
-  const positions = ['scrcpy/main.css', 'build-panel.css', 'const deviceIcons=', 'scrcpy/main.js', 'build-panel.js', 'initBuildPanel(send);']
+  const positions = ['scrcpy/main.css', 'build-panel.css', 'device-selector.js', 'scrcpy/main.js', 'build-panel.js', 'initBuildPanel(send);']
     .map(fragment => html.replaceAll('\\', '/').indexOf(fragment));
   assert.ok(positions.every((position, i) => position >= 0 && (i === 0 || position > positions[i - 1])), positions.join(', '));
 });
