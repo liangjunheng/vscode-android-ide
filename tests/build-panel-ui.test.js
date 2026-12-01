@@ -161,15 +161,12 @@ test('build panel UI renders safe options and routes all commands', () => {
   assert.equal(get('build-clean-project').disabled, true);
   assert.equal(get('build-project-loading').hidden, true);
   assert.equal(get('build-target-loading').hidden, true);
-  assert.equal(get('build-device-loading').hidden, false);
   assert.equal(get('build-profiler').onclick, undefined);
   const state = { type: 'buildState', projects: [{ id: 'root', label: '<Project>' }], project: 'root', targets: [{ id: ':app:Debug', label: 'app | debug', kind: 'application', buildable: true, debuggable: true, installable: true }], target: ':app:Debug', targetVariant: 'Debug', targetBuildable: true, targetDebuggable: true, targetInstallable: true, debugMode: 'dual', busy: false, deviceLoading: false, status: 'Ready' };
   f.receive({ ...state, deviceLoading: true });
   assert.equal(get('build-project-loading').hidden, true);
   assert.equal(get('build-target-loading').hidden, true);
-  assert.equal(get('build-device-loading').hidden, false);
   f.receive(state);
-  assert.equal(get('build-device-loading').hidden, true);
   assert.equal(get('build-project').options[0].textContent, '<Project>');
   assert.equal(get('build-project').value, 'root');
   assert.equal(get('build-target').value, ':app:Debug');
@@ -181,7 +178,6 @@ test('build panel UI renders safe options and routes all commands', () => {
   f.receive(state);
   f.receive({ type: 'devices', serial: 'phone' });
   f.receive({ type: 'deviceLoading', loading: false });
-  assert.equal(get('build-device-loading').hidden, true);
   assert.equal(get('build-debug-launch').disabled, false);
   assert.equal(get('build-debug-attach').disabled, false);
   assert.equal(get('build-run').disabled, false);
@@ -229,7 +225,6 @@ test('build panel UI renders safe options and routes all commands', () => {
   f.receive({ ...state, activeAction: 'run', toolbarAction: 'runApp', operationAction: 'runApp', busy: true, gradleLoading: true, deviceLoading: false, status: 'Gradle :app:installDebug' });
   assert.equal(get('build-project-loading').hidden, false);
   assert.equal(get('build-target-loading').hidden, false);
-  assert.equal(get('build-device-loading').hidden, true);
   assert.equal(get('build-run-icon').className, 'codicon codicon-play');
   assert.equal(get('build-run').disabled, false);
   assert.equal(get('build-target').disabled, true);
@@ -240,7 +235,7 @@ test('build panel UI renders safe options and routes all commands', () => {
   get('build-run').onclick();
   assert.equal(f.sent.at(-1).action, 'runApp');
   f.receive({ ...state, error: 'Build failed' });
-  for (const id of ['build-project-loading', 'build-target-loading', 'build-device-loading']) assert.equal(get(id).hidden, true);
+  for (const id of ['build-project-loading', 'build-target-loading']) assert.equal(get(id).hidden, true);
   assert.equal(get('build-status').textContent, 'Build failed');
   f.receive({ type: 'devices', serial: undefined });
   f.receive({ type: 'buildState', targets: [], projects: [], project: '', target: '', busy: false });
@@ -393,23 +388,23 @@ test('variants search filters without selecting and preserves snapshot lifecycle
 });
 
 /**
- * 功能点：变体以完整任务名加 Owner 首字母大写后缀展示和搜索，不移除 install/sign2install 或特殊文字。
+ * 功能点：变体以完整任务名加 Owner 首字母大写后缀展示和搜索，不移除 install/bundle 或特殊文字。
  * 受影响对象：initBuildPanel、原生 option 的 value/label/title/aria-label、变体搜索与 target 消息。
- * 复现路径：Node>=22 创建夹具，投递完整长任务名加 App 后缀、中文特殊任务名加 Special 后缀的标签，输入 install/sign2install 后提交原始 id。
+ * 复现路径：Node>=22 创建夹具，投递完整长任务名加 App 后缀、中文特殊任务名加 Special 后缀的标签，输入 install/bundle 后提交原始 id。
  * 测试范围：所有标签和可访问文本保留完整任务名与后缀、典型标签不含空格或竖线、HTML 字符仅作为文本、两类关键词对应记录、搜索零消息和 change 单次原始 id。
  * 执行入口：node --test --test-name-pattern="variant full names" tests/build-panel-ui.test.js。
  * 预期结果：完整任务名及 Owner 后缀原样显示，不强制任务名首字母大写；搜索只过滤，真实选择消息保持原始 id。
  * 判据：逐字文本、可见 id、节点数量及完整消息数组均匹配；多行和外框几何由浏览器同名入口覆盖。
  */
 // 功能：验证生产脚本完整保留任务名与 Owner 后缀，并按完整标签/原始 id 搜索。
-// 输入：含 install/sign2install、中文特殊字符及无空格或竖线后缀标签的显式能力快照。
+// 输入：含 install/bundle、中文特殊字符及无空格或竖线后缀标签的显式能力快照。
 // 输出：完整文本、过滤结果和精确单条 target 消息断言。
 // 验证：上述 variant full names 单元入口及浏览器同名入口。
 test('variant full names', () => {
   const f = fixture(), target = f.get('build-target'), input = f.get('build-target-search');
   const targets = [
     { id: ':app:installCnPhoneInternationalEnterpriseCustomerAcceptanceContinuousIntegrationRelease', label: 'installCnPhoneInternationalEnterpriseCustomerAcceptanceContinuousIntegrationReleaseApp', kind: 'application', buildable: true, installable: true, debuggable: true },
-    { id: ':app:sign2installCnPhoneInternationalEnterpriseCustomerAcceptanceContinuousIntegrationRelease', label: 'sign2installCnPhoneInternationalEnterpriseCustomerAcceptanceContinuousIntegrationReleaseApp', kind: 'application', buildable: true, installable: true, debuggable: false },
+    { id: ':app:bundleCnPhoneInternationalEnterpriseCustomerAcceptanceContinuousIntegrationRelease', label: 'bundleCnPhoneInternationalEnterpriseCustomerAcceptanceContinuousIntegrationReleaseApp', kind: 'application', buildable: true, installable: true, debuggable: false },
     { id: ':special:中文<&>[x]+.*', label: '特殊中文<&>[x]+.*DebugSpecial', kind: 'library', buildable: true, installable: false, debuggable: false },
   ];
   f.receive({ type: 'buildState', project: 'root', projects: [{ id: 'root', label: '工程' }], targets,
@@ -427,7 +422,7 @@ test('variant full names', () => {
     assert.ok(option['aria-label'].startsWith(expected.label), option['aria-label']);
   }
   const baseline = f.sent.length, original = [...target.options];
-  for (const [text, indices] of [['install', [0, 1]], ['sign2install', [1]], ['  SIGN2INSTALL  ', [1]], ['中文', [2]], ['<&>', [2]], ['[x]+.*', [2]]]) {
+  for (const [text, indices] of [['install', [0]], ['bundle', [1]], ['  BUNDLE  ', [1]], ['中文', [2]], ['<&>', [2]], ['[x]+.*', [2]]]) {
     input.value = text; input.dispatchEvent({ type: 'input', bubbles: true });
     assert.deepEqual(target.options.filter(option => !option.hidden).map(option => option.value), indices.map(index => targets[index].id), text);
     assert.deepEqual(target.options, original);
@@ -467,11 +462,11 @@ test('variant capabilities', () => {
   const keys = ['debuggable', 'installable', 'buildable'];
   const buttons = keys.map(key => f.get('build-target-filter-' + key));
   const expectedIcons = [
-    ['debug', 'cloud-download', 'tools'], ['debug', 'tools'], ['cloud-download', 'tools'], ['tools'], ['tools'], [], [], [], ['debug', 'cloud-download'],
+    ['debug', 'archive', 'tools'], ['debug', 'tools'], ['archive', 'tools'], ['tools'], ['tools'], [], [], [], ['debug', 'archive'],
   ];
   assert.deepEqual(buttons.map(button => button['aria-pressed']), ['false', 'false', 'false']);
   assert.deepEqual(buttons[0].parentNode.children, buttons);
-  assert.deepEqual(buttons.map(button => button.children[0].className), ['codicon codicon-debug', 'codicon codicon-cloud-download', 'codicon codicon-tools']);
+  assert.deepEqual(buttons.map(button => button.children[0].className), ['codicon codicon-debug', 'codicon codicon-archive', 'codicon codicon-tools']);
   for (const [index, option] of target.options.entries()) {
     const label = option.querySelector('.variant-option-label'), badges = option.querySelector('.variant-option-capabilities');
     assert.equal(option['role'], 'option');
@@ -480,7 +475,7 @@ test('variant capabilities', () => {
     assert.equal(option.textContent, targets[index].label, '图标不得增加文本或破坏原有断言');
     assert.equal(option.hidden, false, '默认不过滤，包括无能力与库');
     assert.deepEqual(badges.children.map(icon => icon.className), expectedIcons[index].map(icon => 'codicon codicon-' + icon));
-    assert.deepEqual(badges.children.map(icon => icon.dataset.capability), expectedIcons[index].map(icon => ({ debug: 'debuggable', 'cloud-download': 'installable', tools: 'buildable' })[icon]));
+    assert.deepEqual(badges.children.map(icon => icon.dataset.capability), expectedIcons[index].map(icon => ({ debug: 'debuggable', 'archive': 'installable', tools: 'buildable' })[icon]));
     for (const icon of badges.children) { assert.equal(icon['aria-hidden'], 'true'); assert.equal(icon.textContent, ''); }
     assert.equal(option['aria-label'], option.title);
   }
@@ -489,9 +484,12 @@ test('variant capabilities', () => {
   assert.equal(suppressed.length, 1);
   assert.deepEqual(suppressed[0][1].trim().split(/,(?=body)/).map(selector => selector.trim()), ['body select:is(#dev,#build-project,#build-target) option::before', 'body select:is(#dev,#build-project,#build-target) option::checkmark']);
   assert.match(css, /#build-target selectedcontent \.variant-option-capabilities\{display:none\}/);
-  assert.match(css, /#build-target \.variant-capability-filters\{[^}]*grid-template-columns:repeat\(3,26px\)/);
-  assert.match(css, /#build-target \.variant-option-capabilities\{[^}]*grid-template-columns:repeat\(3,26px\)[^}]*margin-inline-start:auto/);
-  for (const [key, column] of [['debuggable', 1], ['installable', 2], ['buildable', 3]]) assert.match(css, new RegExp('\\[data-capability="' + key + '"\\]\\{grid-column:' + column + '\\}'));
+  assert.match(css, /#build-target\{--variant-capability-column:20px;--variant-option-line-height:18px;--variant-capability-icon:16px\}/);
+  assert.match(css, /\.variant-capability-filters>button\{[^}]*width:var\(--variant-capability-column\);height:var\(--variant-capability-column\)/);
+  assert.match(css, /#build-target \.variant-capability-filters\{[^}]*grid-template-columns:repeat\(3,var\(--variant-capability-column\)\)[^}]*margin-inline-start:auto/);
+  assert.match(css, /#build-target \.variant-option-capabilities\{[^}]*display:flex[^}]*justify-content:flex-end[^}]*gap:0[^}]*margin-inline-start:auto/);
+  assert.match(css, /\.variant-option-label\{[^}]*white-space:nowrap;overflow:hidden;text-overflow:ellipsis/);
+  assert.doesNotMatch(css, /\[data-capability=.*grid-column/);
   const baseline = f.sent.length, original = [...target.options];
   // 功能：派发真实绑定所需的最小事件，不模拟浏览器默认激活。
   // 输入：实际节点、事件类型及键盘属性，前置条件是生产监听已安装。
@@ -810,11 +808,12 @@ test('build panel bridge routes selected serial and publishes snapshots', async 
   assert.match(css, /\.build-project-row,\.build-target-row\{[^}]*height:29px[^}]*border:1px solid/);
   assert.match(css, /\.build-target-line\{[^}]*grid-template-columns:minmax\(0,1fr\) 104px/);
   assert.match(css, /\.build-device-row\{[^}]*grid-template-columns:minmax\(0,1fr\) 82px/);
-  assert.match(css, /\.build-view-modes button:disabled\{[^}]*opacity:1/);
+  assert.match(css, /\.build-view-modes button\{color:var\(--vscode-icon-foreground,var\(--vscode-foreground\)\)\}/);
+  assert.match(css, /\.build-view-modes button:disabled\{[^}]*color:var\(--vscode-disabledForeground,var\(--vscode-descriptionForeground\)\)[^}]*opacity:1/);
   assert.match(css, /#build-project::picker\(select\)\{position-anchor:--project-row;width:anchor-size\(width\)/);
-  assert.match(css, /#build-target::picker\(select\)\{position-anchor:--variant-row;width:anchor-size\(width\)/);
-  assert.match(css, /#tab\{[^}]*height:29px[^}]*border:1px solid var\(--vscode-dropdown-border[^}]*border-radius:4px/);
-  assert.match(css, /#dev::picker\(select\)\{position-anchor:--device-row;width:anchor-size\(width\)/);
+  assert.match(css, /#build-target::picker\(select\)\{position-anchor:--variant-row;width:min\(360px,calc\(100vw - 8px\)\)/);
+  assert.match(fs.readFileSync(path.join(__dirname, '../media/dropdowns.css'), 'utf8'), /#tab\{[^}]*height:29px[^}]*border:1px solid var\(--vscode-dropdown-border[^}]*border-radius:4px/);
+  assert.match(fs.readFileSync(path.join(__dirname, '../media/dropdowns.css'), 'utf8'), /#dev::picker\(select\)\{position-anchor:--device-row;width:anchor-size\(width\)/);
   assert.ok(targetRow.indexOf('id="build-target"') < targetRow.indexOf('id="build-run"'));
   assert.ok(webview.html.indexOf('id="build-stop"') < webview.html.indexOf('id="dev"'));
   assert.ok(deviceRow.indexOf('id="dev"') < deviceRow.indexOf('id="build-mirror"'));

@@ -10,11 +10,11 @@ function initBuildPanel(send) {
   const deviceTools = !!get('build-mirror');
   const capabilities = [
     { key: 'debuggable', label: 'Debuggable', icon: 'debug' },
-    { key: 'installable', label: 'Installable', icon: 'cloud-download' },
+    { key: 'installable', label: 'Installable', icon: 'archive' },
     { key: 'buildable', label: 'Buildable', icon: 'tools' },
   ];
   const variantMetadata = new WeakMap();
-  let state = { busy: false, deviceLoading: true, targets: [], runModes: [] }, serial = '';
+  let state = { busy: false, targets: [], runModes: [] }, serial = '';
   let viewMode = document.body.dataset.deviceViewMode || (document.body.dataset.mirrorVisible === 'false' ? 'hidden' : 'mirror');
 
   // 功能：为原生变体 select 一次性创建搜索、能力筛选与空结果提示，并管理键盘和开合。
@@ -312,7 +312,6 @@ function initBuildPanel(send) {
       const gradleLoading = state.gradleLoading ?? (state.busy && !state.running);
       get('build-project-loading').hidden = !gradleLoading;
       get('build-target-loading').hidden = !gradleLoading;
-      get('build-device-loading').hidden = !state.deviceLoading;
       const mirrorVisible = viewMode === 'mirror';
       for (const id of ['build-mirror', 'build-explorer', 'build-processes']) { get(id).disabled = !serial; }
       get('build-mirror').setAttribute('aria-pressed', String(mirrorVisible));
@@ -382,7 +381,7 @@ function initBuildPanel(send) {
   // 验证：tests/build-panel-ui.test.js；tests/logcat-browser.test.js：快照重入、焦点保留、项目切换、空态与 Logcat 回归。
   addEventListener('message', ({ data: message }) => {
     if (message.type === 'buildState') {
-      state = { ...message, deviceLoading: message.deviceLoading ?? state.deviceLoading };
+      state = message;
       if (deviceTools) {
         options(project, message.projects || [], message.project, 'No Gradle project');
         options(target, message.targets || [], message.target, 'No Android variants');
@@ -394,8 +393,7 @@ function initBuildPanel(send) {
       render();
     } else if (message.type === 'deviceViewMode') { viewMode = message.mode; render();
     } else if (message.type === 'mirrorVisibility') { viewMode = message.mode || (message.visible ? 'mirror' : 'hidden'); render();
-    } else if (message.type === 'devices') { serial = message.serial || ''; state.deviceLoading = false; render(); }
-    else if (message.type === 'deviceLoading') { state.deviceLoading = message.loading; render(); }
+    } else if (message.type === 'devices') { serial = message.serial || ''; render(); }
     else if (message.type === 'error') {
       // 普通设备或宿主错误不得继承先前 Gradle 失败的可编辑标记。
       state = { ...state, error: message.text, canEditGradleJavaHome: false }; render();

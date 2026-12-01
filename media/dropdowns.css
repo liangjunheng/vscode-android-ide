@@ -29,6 +29,7 @@ body #build-project option,body #build-target option{background:var(--popup-bg);
   select::picker-icon{content:"\eab4";font:16px codicon;margin-inline-start:auto;flex:0 0 16px;color:var(--vscode-descriptionForeground,var(--popup-fg))}
   select:open::picker-icon{transform:rotate(180deg)}
   body select:is(select,#dev,#build-project,#build-target,#build-run-mode,#build-debug-mode) option{box-sizing:border-box;display:flex;align-items:center;gap:8px;min-height:32px;padding:6px 10px;border:1px solid transparent;border-radius:3px;background:transparent;color:var(--popup-fg);white-space:normal;overflow-wrap:anywhere;font:inherit;line-height:18px}
+  body select#build-target option{gap:2px;min-height:32px;padding:6px 5px 6px 4px;line-height:var(--variant-option-line-height);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;overflow-wrap:normal}
   body select:is(select,#dev,#build-project,#build-target,#build-run-mode,#build-debug-mode) option::before{content:var(--dropdown-icon,"\ea95");font:16px codicon;flex:0 0 16px;color:var(--vscode-descriptionForeground,var(--popup-fg))}
   body select:is(select,#dev,#build-project,#build-target,#build-run-mode,#build-debug-mode) option:checked{background:var(--popup-hover);color:var(--popup-hover-fg)}
   body select:is(select,#dev,#build-project,#build-target,#build-run-mode,#build-debug-mode) option:checked::before{color:var(--popup-check)}
@@ -64,17 +65,21 @@ body #build-project option,body #build-target option{background:var(--popup-bg);
   body #tab #chev{display:none}
 }
 @media (forced-colors:active){body .menu,body #menu,body .explorer-menu,body #sugg,select::picker(select){border-color:CanvasText;box-shadow:none}body select:is(select,#dev,#build-project,#build-target) option:checked,body select:is(select,#dev,#build-project,#build-target) option:focus{outline:1px solid Highlight;outline-offset:-1px}}
-/* Device Tools 设备选择器共用外框、图标、加载标记及弹窗尺寸。 */
+
+/* Device Tools 与 Profiler 共用设备外框、主题图标、加载标记及原生弹窗尺寸。 */
 #tab{display:flex;align-items:center;gap:6px;height:29px;padding:0 6px;min-width:0;width:100%;border:1px solid var(--vscode-dropdown-border,var(--vscode-panel-border,#444));border-radius:4px;background:var(--vscode-dropdown-background);box-sizing:border-box;anchor-name:--device-row}
+/* 设备手机图标使用18px槽和18px SVG，两个构建选择器继续使用16px图标；Attach图标为18px。 */
 #tab #tic-d,#tab #tic-l{width:18px;height:18px;flex:0 0 18px;padding:0;margin:0;align-items:center;justify-content:center;box-sizing:border-box;pointer-events:none}
 #tab svg{display:block;width:18px;height:18px;padding:0;margin:0;flex:none}
-#tab #dev{border:0;background:transparent;color:var(--vscode-dropdown-foreground);font:inherit;min-width:0;width:100%;height:100%;flex:1;padding:0;appearance:none;cursor:pointer;text-overflow:ellipsis}
+#tab #dev{border:0;background:transparent;color:var(--vscode-dropdown-foreground);font:inherit;min-width:0;width:100%;height:100%;flex:1;padding:0}
 #tab #dev:focus-visible{outline:0;box-shadow:0 0 0 1px var(--vscode-focusBorder);border-radius:4px}
 #dev::picker(select){position-anchor:--device-row;width:anchor-size(width);min-width:anchor-size(width);max-width:min(anchor-size(width),calc(100vw - 8px));max-height:min(320px,calc(100vh - 8px))}
+
 #tab .dk,#tab .lt{display:none}
 body:not(.vscode-light) #tab .dk,body.vscode-light #tab .lt{display:flex}
 #tab .physical-icon,#tab.physical .virtual-icon{display:none}
 #tab.physical .physical-icon{display:block}
+#tab #dev{appearance:none;cursor:pointer;text-overflow:ellipsis}
 #tab #dev:disabled{cursor:default}
 #tab #chev{pointer-events:none;font-size:14px;opacity:.8;flex:none}
 #build-device-loading{color:var(--vscode-descriptionForeground);font-size:14px;flex:0 0 16px}
