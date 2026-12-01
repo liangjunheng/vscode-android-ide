@@ -667,11 +667,13 @@ export class AndroidBuildController implements vscode.Disposable {
     } finally { this.flushGradleRefresh(); }
   }
 
-  // 功能：按明确的任务和产物条件选择安装通道，不在安装失败后重试另一通道。
+  // 功能：保存当前构建输入后，按明确的任务和产物条件选择安装通道，不在安装失败后重试另一通道。
   // 输入：已验证在线设备、项目和可安装目标；只有标准 AGP 安装任务可用单一通用 APK 直接安装。
-  // 输出：完成一次 ADB 或原 Gradle 任务安装，保留自定义安装任务语义。
-  // 验证：node --test --test-name-pattern="APK reuse|operation output" tests/android-build.test.js。
+  // 输出：脏输入保存失败时停止；输入变化后执行 Gradle，否则完成一次 ADB 或原 Gradle 任务安装。
+  // 验证：node --test --test-name-pattern="APK reuse|dirty build inputs|operation output" tests/android-build.test.js tests/android-compiler-cache.test.js。
   private async installTarget(operation: Operation, project: Project, target: Target, serial: string): Promise<void> {
+    const saving = this.inputTracker.saveDirtyInputs(project.root);
+    if (saving) { await saving; this.check(operation); }
     const variantKey = target.module + ':' + target.variant;
     const standard = target.kind === 'application';
     const file = standard && this.inputTracker.isCurrent(project.root, variantKey) ? reusableApk(apkMetadataFor(project, target)) : undefined;
@@ -709,6 +711,8 @@ export class AndroidBuildController implements vscode.Disposable {
     if (!target) throw new Error('Select an Android variant first.');
     if (action === 'build') {
       if (!target.buildable) throw new Error('The selected Gradle task has no associated assemble task for Build: ' + target.task);
+      const saving = this.inputTracker.saveDirtyInputs(project.root);
+      if (saving) { await saving; this.check(operation); }
       this.log('[阶段] 执行 assemble：' + target.assemble + '\n');
       await this.inputTracker.runBuild(project.root, target.module + ':' + target.variant, () => this.runGradle(operation, project.wrapper, [target.assemble, '--console=plain'], project.root));
       this.check(operation);
