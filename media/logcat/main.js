@@ -182,9 +182,9 @@
   // ---- rendering ----
   // 功能：将指定日志行渲染为 HTML。
   // 输入：rows 中有效的行索引和当前 Standard/Compact 格式；前置条件是日志项已完成解析。
-  // 输出：独立记录首行显示元数据，续行仅显示消息；Level 两侧及 Compact 的时间与线程号之间各保留一个空格，其余列用 Tab。
-  // Compact 的 Tag 与 Standard 同宽；续行按原线程号保留占位，使消息与首行对齐。主线程绿底、普通线程蓝底，统一白字；Standard 显示 pid-tid。
-  // 验证：tests/logcat-style.test.js、tests/logcat-buffer.test.js 的字段和续行断言，以及 tests/logcat-browser.test.js 的 Compact message columns、Compact thread badges 和 Level badge spacing 用例。
+  // 输出：独立记录首行显示元数据，续行仅显示消息；Compact 各列以单空格分隔，Standard 保留原分隔符。
+  // Compact 的 Tag 与 Standard 共享基础宽度；普通线程号与时间同色，主线程号使用主题编辑器前景色并加粗。线程号无底色，续行按相同线程号和字重保留占位。Standard 显示 pid-tid。
+  // 验证：tests/logcat-style.test.js、tests/logcat-buffer.test.js 的字段和续行断言，以及 tests/logcat-browser.test.js 的 Compact message columns、Compact thread column 和 Level badge spacing 用例。
   function rowHtml(i) {
     const { e, i: li } = rows[i];
     const first = li === 0 && !e.local;
@@ -194,12 +194,13 @@
     if (e.system) { return `<div class="row system${cur}" data-i="${i}" style="height:${st.wrap ? 'auto' : H + 'px'}"><span class="m">${msg}</span></div>`; }
     if (e.local) { return `<div class="row local${cur}" data-i="${i}" style="height:${st.wrap ? 'auto' : H + 'px'}"><span class="m">${msg}</span></div>`; }
     if (st.fmt === 'compact') {
-      const threadColor = first ? (e.tid === e.pid ? ' compact-main-thread' : ' compact-worker-thread') : '';
+      const mainThread = e.tid === e.pid;
+      const threadClass = mainThread ? ' compact-main-thread' : '';
       const thread = first ? hx(String(e.tid)) : '';
       const threadSize = first ? '' : ` data-thread-size="${Number(e.tid)}"`;
-      const head = `<span class="ctime">${first ? hx(e.ts.slice(11)) : ''}</span> <span class="compact-thread${threadColor}"${threadSize}>${thread}</span> <span class="lvb">${first ? e.lv : ''}</span>`;
+      const head = `<span class="ctime">${first ? hx(e.ts.slice(11)) : ''}</span> <span class="compact-thread${threadClass}"${threadSize}>${thread}</span> <span class="lvb">${first ? e.lv : ''}</span>`;
       const tg = `<span class="tg-inline" style="color:${tagColor(e.tag)}">${first ? hx(e.tag) : ''}</span>`;
-      return `<div class="row compact lv-${e.lv}${cur}" data-i="${i}" style="height:${st.wrap ? 'auto' : H + 'px'}">${head} ${tg}\t<span class="m">${msg}</span></div>`;
+      return `<div class="row compact lv-${e.lv}${cur}" data-i="${i}" style="height:${st.wrap ? 'auto' : H + 'px'}">${head} ${tg} <span class="m">${msg}</span></div>`;
     }
     const lv = `<span class="lvb">${first ? e.lv : ''}</span>`;
     return `<div class="row lv-${e.lv}${cur}" data-i="${i}" style="height:${st.wrap ? 'auto' : H + 'px'}"><span class="ts">${first ? hx(e.ts) : ''}</span>\t<span class="pt">${first ? hx(e.pid + '-' + e.tid) : ''}</span>\t<span class="tg" style="color:${tagColor(e.tag)}" title="${esc(e.tag)}">${first ? hx(e.tag) : ''}</span>\t<span class="pk" title="${esc(e.pkg)}">${first ? hx(e.pkg) : ''}</span> ${lv} <span class="m">${msg}</span></div>`;
@@ -252,7 +253,7 @@
 
   // 功能：返回当前格式中从左到右排列的搜索字段，Compact 包含线程号。
   // 输入：有效行索引，rows 与格式状态已同步；输出：字段文本及用于定位高亮的单一 CSS 类名。
-  // 验证：tests/logcat-style.test.js 断言字段顺序与定位类名；tests/logcat-browser.test.js 的 Compact thread badges 验证搜索将线程号带回视口。
+  // 验证：tests/logcat-style.test.js 断言字段顺序与定位类名；tests/logcat-browser.test.js 的 Compact thread column 验证搜索将线程号带回视口。
   function searchFields(i) {
     const { e, i: li } = rows[i];
     if (e.system || e.local) { return [{ text: e.lines[li], className: 'm' }]; }

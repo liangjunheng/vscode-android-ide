@@ -1258,10 +1258,10 @@ test('Level badge spacing is one space on each side in both formats', { skip: !e
  * 功能点：Compact 的 Tag 固定列与多行正文对齐。
  * 受影响对象：rowHtml、Tag 样式、续行线程占位及 Compact 软换行布局。
  * 复现路径：Edge 加载生产资源，发送长、短、空 Tag 和七位线程号的多行日志，在宽屏及窄屏切换软换行。
- * 测试范围：与 Standard 对照列宽、长 Tag 截断、首行/续行正文位置、原始缩进、软换行及线程占位。
+ * 测试范围：与 Standard 对照列宽、Tag 与正文间距、长 Tag 截断和搜索、首行/续行正文位置、原始缩进、软换行及线程占位。
  * 执行入口：LOGCAT_BROWSER=1 node --test --test-name-pattern="Compact message columns" tests/logcat-browser.test.js。
- * 预期结果：有空间时 Tag 与 Standard 同宽；窄屏软换行时 Tag 同宽收缩，为正文留出位置；同条日志的正文始终对齐。
- * 判据：列宽和横向起点误差小于 1px；长 Tag 保留原文但显示省略；续行没有线程号或底色；正文实际折行且不横向溢出。
+ * 预期结果：Tag 与正文用单空格分隔；关闭软换行时实际间距等于当前字体的一个空格，开启时保留列布局的间距。有空间时 Tag 与 Standard 同宽，同条日志正文对齐。
+ * 判据：间距与对应字体度量、列宽和横向起点误差均小于 1px；长 Tag 显示省略但保留原文且可搜索；续行没有线程号或底色；正文实际折行且不横向溢出。
  */
 test('Compact message columns align continuations after a fixed Tag', { skip: !enabled, timeout: 60000 }, async t => {
   const page = await browser(t, await fixture(), AbortSignal.timeout(45000));
@@ -1279,7 +1279,15 @@ test('Compact message columns align continuations after a fixed Tag', { skip: !e
     if (await page.evaluate("document.body.classList.contains('wrap')") !== wrap) await page.click('b-wrap');
     const layout = await page.evaluate(`(() => {
       const sc = document.getElementById('sc');
-      return { horizontalOverflow: sc.scrollWidth - sc.clientWidth, rows: Array.from(document.querySelectorAll('#win .row'), row => {
+      const reference = document.createElement('span');
+      reference.style.cssText = 'position:absolute;visibility:hidden;white-space:pre;width:1ch';
+      reference.textContent = ' ';
+      sc.append(reference);
+      const space = document.createRange();
+      space.selectNodeContents(reference);
+      const gap = ${wrap} ? reference.getBoundingClientRect().width : space.getBoundingClientRect().width;
+      reference.remove();
+      return { gap, horizontalOverflow: sc.scrollWidth - sc.clientWidth, rows: Array.from(document.querySelectorAll('#win .row'), row => {
         const tag = row.querySelector('.tg-inline'), tid = row.querySelector('.compact-thread'), msg = row.querySelector('.m');
         const range = document.createRange();
         range.selectNodeContents(msg);
@@ -1300,7 +1308,8 @@ test('Compact message columns align continuations after a fixed Tag', { skip: !e
     assert.equal(empty.tag, '');
     if (width === 1440) assert.ok(Math.abs(first.tagWidth - standardWidth) < 1);
     for (const row of layout.rows) {
-      assert.ok(Math.abs(row.tagWidth - first.tagWidth) < 1 && row.left > row.tagRight, JSON.stringify({ width, wrap, row, first }));
+      assert.ok(Math.abs(row.tagWidth - first.tagWidth) < 1 && Math.abs(row.left - row.tagRight - layout.gap) < 1,
+        JSON.stringify({ width, wrap, gap: layout.gap, row, first }));
     }
     for (const row of [continuation, indented]) {
       assert.equal(row.tag, '');
@@ -1330,25 +1339,26 @@ test('Compact message columns align continuations after a fixed Tag', { skip: !e
 });
 
 /**
- * 功能点：Compact 首行的五位线程号列及主线程、工作线程徽标。
- * 受影响对象：日志渲染、搜索定位、线程列宽度与颜色，Standard 与续行作回归对照。
- * 复现路径：用 Edge 加载生产 Webview，投递主线程、五位和超五位线程号的工作线程及多行日志，切换主题、换行、窄屏和格式并搜索线程号。
- * 测试范围：五位列宽、超五位不截断、线程左侧间距、白字、绿/蓝底色、续行无徽标、视口外线程号搜索定位及 Standard。
- * 执行入口：LOGCAT_BROWSER=1 node --test --test-name-pattern="Compact thread badges" tests/logcat-browser.test.js。
- * 预期结果：主线程绿底白字，普通线程蓝底白字，五位线程号列无多余左间距，超五位线程号不截断；续行无徽标，搜索高亮线程号，Standard 仍为进程号-线程号。
- * 判据：真实 DOM、计算样式、几何、颜色、宽度及搜索断言全部通过，输出深浅主题截图。
+ * 功能点：Compact 线程号列的主题文字、主线程字重和水平内边距。
+ * 受影响对象：线程号和 Level 样式、续行占位、搜索定位及 Standard 对照。
+ * 复现路径：用 Edge 加载生产 Webview，发送七位主线程多行日志及五位、七位普通线程日志，切换主题、软换行、视口和格式并搜索线程号。
+ * 测试范围：透明背景、深浅主题下普通线程与时间的计算颜色、主线程前景色及字重、Level 内边距、字符边界、续行对齐和搜索定位。
+ * 执行入口：LOGCAT_BROWSER=1 node --test --test-name-pattern="Compact thread column" tests/logcat-browser.test.js。
+ * 预期结果：普通线程与同一行的时间同色，主线程使用编辑器前景色并加粗；线程号无底色、与 Level 内边距一致，续行留空且正文对齐，Standard 仍显示进程号-线程号。
+ * 判据：计算样式、字符边界、续行横坐标和搜索可见性断言全部通过，输出深浅主题截图。
  */
-test('Compact thread badges distinguish main and worker threads', { skip: !enabled, timeout: 60000 }, async t => {
+test('Compact thread column follows the theme and emphasizes main threads', { skip: !enabled, timeout: 60000 }, async t => {
   const page = await browser(t, await fixture(), AbortSignal.timeout(45000));
   await page.post({ type: 'batch', items: [
-    { ...item('main thread\ncontinued'), pid: 100, tid: 100, tag: 'Main' },
+    { ...item('main thread\ncontinued'), pid: 1234567, tid: 1234567, tag: 'Main' },
     { ...item('worker thread ' + 'message '.repeat(40)), pid: 100, tid: 41234, tag: 'Worker' },
     { ...item('long worker thread ' + 'message '.repeat(40)), pid: 100, tid: 4123456, tag: 'LongWorker' },
   ] });
   await page.format('compact');
   for (const theme of ['dark', 'light']) {
     await page.viewport(800);
-    await page.evaluate(`document.body.classList.toggle('vscode-light', ${theme === 'light'}); document.body.classList.toggle('vscode-dark', ${theme === 'dark'}); document.body.style.setProperty('--vscode-editor-background', '${theme === 'light' ? '#fff' : '#1e1e1e'}')`);
+    const foreground = theme === 'light' ? '#222' : '#ddd';
+    await page.evaluate(`document.body.classList.toggle('vscode-light', ${theme === 'light'}); document.body.classList.toggle('vscode-dark', ${theme === 'dark'}); document.body.style.setProperty('--vscode-editor-background', '${theme === 'light' ? '#fff' : '#1e1e1e'}'); document.body.style.setProperty('--vscode-editor-foreground', '${foreground}')`);
     const threads = await page.evaluate(`Array.from(document.querySelectorAll('#win .row'), row => {
       const thread = row.querySelector('.compact-thread'), level = row.querySelector('.lvb');
       const box = thread.getBoundingClientRect(), time = row.querySelector('.ctime').getBoundingClientRect(), levelBox = level.getBoundingClientRect();
@@ -1363,33 +1373,45 @@ test('Compact thread badges distinguish main and worker threads', { skip: !enabl
       reference.remove();
       range.selectNodeContents(thread);
       const digits = range.getBoundingClientRect();
+      const levelStyle = getComputedStyle(level);
       return { text: thread.textContent, background: style.backgroundColor, color: style.color,
+        timeColor: getComputedStyle(row.querySelector('.ctime')).color, weight: Number(style.fontWeight),
         fits: thread.scrollWidth <= thread.clientWidth && digits.left >= box.left - 1 && digits.right <= box.right + 1,
-        aligns: box.right <= levelBox.left && box.height === levelBox.height,
-        leftGap: box.left - time.right, separator: thread.previousSibling.textContent,
-        width: box.width, fiveWidth, spaceWidth, padding: [style.paddingLeft, style.paddingRight],
+        aligns: box.height === levelBox.height,
+        gaps: [box.left - time.right, levelBox.left - box.right], spaceWidth,
+        width: box.width, fiveWidth, padding: [style.paddingLeft, style.paddingRight], levelPadding: [levelStyle.paddingLeft, levelStyle.paddingRight],
+        messageLeft: row.querySelector('.m').getBoundingClientRect().left,
         columns: [...row.children].map(node => node.classList[0]) };
     })`);
-    assert.deepEqual(threads.map(({text, background, color}) => [text, background, color]), [
-      ['100', 'rgb(40, 122, 68)', 'rgb(255, 255, 255)'], ['', 'rgba(0, 0, 0, 0)', 'rgb(255, 255, 255)'],
-      ['41234', 'rgb(0, 122, 204)', 'rgb(255, 255, 255)'], ['4123456', 'rgb(0, 122, 204)', 'rgb(255, 255, 255)'],
-    ]);
+    const expectedColor = theme === 'light' ? 'rgb(34, 34, 34)' : 'rgb(221, 221, 221)';
+    assert.deepEqual(threads.map(({text}) => text), ['1234567', '', '41234', '4123456']);
+    for (const thread of threads) assert.equal(thread.background, 'rgba(0, 0, 0, 0)');
+    assert.equal(threads[0].color, expectedColor);
+    for (const thread of threads.slice(2)) assert.equal(thread.color, thread.timeColor);
+    assert.ok(threads[0].weight > threads[2].weight);
+    assert.equal(threads[2].weight, 400);
+    assert.equal(threads[3].weight, threads[2].weight);
+    assert.equal(threads[0].weight, threads[1].weight);
+    assert.ok(Math.abs(threads[0].width - threads[1].width) < 1 && Math.abs(threads[0].messageLeft - threads[1].messageLeft) < 1);
     for (const thread of [threads[0], threads[2], threads[3]]) {
-      assert.ok(thread.fits && thread.aligns && Math.abs(thread.leftGap - thread.spaceWidth) < 1, JSON.stringify(thread));
-      assert.ok(thread.text.length > 5 ? thread.width > thread.fiveWidth + 1 : Math.abs(thread.width - thread.fiveWidth) < 1, JSON.stringify(thread));
-      assert.equal(thread.separator, ' ');
-      assert.deepEqual(thread.padding, ['0px', '0px']);
+      assert.ok(thread.fits && thread.aligns && thread.gaps.every(gap => Math.abs(gap - thread.spaceWidth) < 1), JSON.stringify(thread));
+      assert.deepEqual(thread.padding, thread.levelPadding);
+      assert.ok(thread.padding.every(value => parseFloat(value) > 0));
+      const contentWidth = thread.width - thread.padding.reduce((sum, value) => sum + parseFloat(value), 0);
+      assert.ok(thread.text.length > 5 ? contentWidth > thread.fiveWidth + 1 : Math.abs(contentWidth - thread.fiveWidth) < 1, JSON.stringify(thread));
       assert.deepEqual(thread.columns, ['ctime', 'compact-thread', 'lvb', 'tg-inline', 'm']);
     }
-    t.diagnostic(`${theme}：线程号左距 ${threads[0].leftGap.toFixed(1)}px，五位宽 ${threads[2].width.toFixed(1)}px，七位宽 ${threads[3].width.toFixed(1)}px`);
+    t.diagnostic(`${theme}：线程号内边距 ${threads[2].padding.join(' / ')}，主线程字重 ${threads[0].weight}，普通线程 ${threads[2].weight}`);
     await page.frames();
-    await page.screenshot('compact-thread-badges-' + theme);
+    await page.screenshot('compact-thread-column-' + theme);
   }
   await page.viewport(240);
   await page.click('b-wrap');
   assert.equal(await page.evaluate(`(() => {
-    const badges = [...document.querySelectorAll('.compact-worker-thread')], row = badges.at(-1).closest('.row');
-    return badges.every(badge => badge.scrollWidth <= badge.clientWidth) && badges.at(-1).getBoundingClientRect().right <= row.getBoundingClientRect().right;
+    const threads = [...document.querySelectorAll('.compact-thread')];
+    const messages = threads.slice(0, 2).map(thread => thread.closest('.row').querySelector('.m').getBoundingClientRect().left);
+    return Math.abs(messages[0] - messages[1]) < 1 && threads.every(thread => thread.scrollWidth <= thread.clientWidth &&
+      thread.getBoundingClientRect().right <= thread.closest('.row').getBoundingClientRect().right);
   })()`), true);
   await page.click('b-wrap');
   await page.evaluate(`(() => {
@@ -1399,8 +1421,8 @@ test('Compact thread badges distinguish main and worker threads', { skip: !enabl
   await page.frames();
   assert.equal(await page.evaluate(`(() => {
     const view = document.getElementById('sc').getBoundingClientRect();
-    const badge = document.querySelector('.compact-worker-thread').getBoundingClientRect();
-    return badge.right < view.left;
+    const thread = [...document.querySelectorAll('.compact-thread')].find(node => node.textContent === '4123456').getBoundingClientRect();
+    return thread.right < view.left;
   })()`), true, '搜索前线程号在横向视口之外');
   await page.search('4123456');
   assert.equal(await page.evaluate("document.querySelector('#scount').textContent"), '1/1');
@@ -1414,7 +1436,7 @@ test('Compact thread badges distinguish main and worker threads', { skip: !enabl
   assert.deepEqual(match, { text: '4123456', visible: true });
   await page.key('Escape');
   await page.format('standard');
-  assert.deepEqual(await page.evaluate("[...document.querySelectorAll('#win .row .pt')].map(node => node.textContent)"), ['100-100', '', '100-41234', '100-4123456']);
+  assert.deepEqual(await page.evaluate("[...document.querySelectorAll('#win .row .pt')].map(node => node.textContent)"), ['1234567-1234567', '', '100-41234', '100-4123456']);
   assert.equal(await page.evaluate("document.querySelectorAll('.compact-thread').length"), 0);
   assert.deepEqual(await page.evaluate('window.__pageErrors'), []);
 });

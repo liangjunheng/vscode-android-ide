@@ -54,11 +54,13 @@ body:not(.vscode-light) #hl .kv{color:transparent}
 .ts{width:23ch;color:var(--muted)}.pt{width:11ch;color:var(--muted)}.pk{width:30ch;color:var(--muted)}
 .tg,.tg-inline{--logcat-tag-width:23ch;width:var(--logcat-tag-width)}
 .lvb{width:3ch;text-align:center;border-radius:0;background:var(--b);color:var(--f)}
-.ctime{width:12ch;color:var(--muted)}
-.compact-thread{min-width:5ch;width:max-content;text-align:center;color:#fff;white-space:nowrap;font-variant-numeric:tabular-nums}
+.ctime{width:12ch}
+.ctime,.compact-thread{color:var(--muted)}
+/* Level 的 3ch 包含一位字符和两侧各 1ch；线程列保留五位内容宽度，再加同样的内边距。 */
+.row.compact>.lvb,.compact-thread{padding-inline:1ch}
+.compact-thread{min-width:7ch;width:max-content;text-align:center;white-space:nowrap;font-variant-numeric:tabular-nums}
 .compact-thread[data-thread-size]::before{content:attr(data-thread-size);visibility:hidden}
-.compact-main-thread{background:#287a44}
-.compact-worker-thread{background:#007acc}
+.compact-main-thread{color:var(--vscode-editor-foreground,var(--vscode-foreground));font-weight:bolder}
 .m{overflow:visible!important;flex:1 1 auto!important}
 /* 系统分隔行使用普通编辑器正文色；回归覆盖级别色隔离与窄屏换行。 */
 .row.system,.row.local{color:var(--vscode-editor-foreground,var(--vscode-foreground))}
@@ -72,7 +74,7 @@ body:not(.vscode-light) #hl .kv{color:transparent}
 .wrap .row.compact>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:0}
 /* 时间与 Tag 在同一行内按相同空间规则收缩，避免大字号窄屏把正文压成零宽；线程号仍保留完整宽度。 */
 .wrap .row.compact>.ctime{flex:0 1 12ch;min-width:5ch}
-.wrap .row.compact>.compact-thread{flex:0 0 7ch;min-width:7ch}
+.wrap .row.compact>.compact-thread{flex:0 0 9ch;min-width:max-content}
 .wrap .row.compact>.lvb{flex:0 0 auto}
 .wrap .row.compact>.ctime{flex:0 1 12ch;min-width:0}
 .wrap .row.compact>.tg-inline{flex:0 1 23ch;width:23ch;min-width:0}

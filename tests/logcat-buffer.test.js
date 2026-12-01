@@ -184,7 +184,7 @@ test('terminal newline does not render an extra blank Logcat row', () => {
  * 复现路径：用 Node 注入同毫秒、同进程、同 Tag 的独立日志及一条多行日志，再切换两种格式。
  * 测试范围：记录与字节计数、首行字段和分隔符、续行的渲染与字段。
  * 执行入口：node --test tests/logcat-buffer.test.js。
- * 预期结果：独立首行保留元数据，Level 两侧各为一个空格，续行仅包含消息内容。
+ * 预期结果：独立首行保留元数据；Compact 各列使用单空格，Standard 分隔符不变；续行无元数据文本。
  * 判据：数量、字节、首行及续行断言全部通过。
  */
 test('identical headers stay independent through ingestion rendering and search', () => {
@@ -204,11 +204,11 @@ test('identical headers stay independent through ingestion rendering and search'
     vm.runInContext('st.fmt=' + JSON.stringify(fmt), ctx);
     for (const [i,msg] of ['first','second','third','multi'].entries()) {
       const text = vm.runInContext('rowHtml(' + i + ')',ctx).replace(/<[^>]*>/g,'');
-      assert.equal(text, fmt === 'standard' ? `${header.ts}\t123-456\t${header.tag}\t${header.pkg} I ${msg}` : `${header.ts.slice(11)} 456 I ${header.tag}\t${msg}`);
+      assert.equal(text, fmt === 'standard' ? `${header.ts}\t123-456\t${header.tag}\t${header.pkg} I ${msg}` : `${header.ts.slice(11)} 456 I ${header.tag} ${msg}`);
       assert.ok(vm.runInContext('rowFields(' + i + ')',ctx).includes(header.tag));
     }
     const continuation = vm.runInContext('rowHtml(4)',ctx).replace(/<[^>]*>/g,'');
-    assert.equal(continuation, fmt === 'standard' ? '\t\t\t  continued' : '   \tcontinued');
+    assert.equal(continuation, fmt === 'standard' ? '\t\t\t  continued' : '    continued');
     assert.equal(vm.runInContext('rowFields(4).join()',ctx),'continued');
   }
 });
