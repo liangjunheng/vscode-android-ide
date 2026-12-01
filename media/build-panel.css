@@ -30,7 +30,7 @@
 /* 原生 picker 锚定包含 package、select 的变体父行边框盒，而非内部 select；沿用浏览器横向对齐及上下翻转，不引入偏移监听。明确限定三种宽度，防止长名称的固有尺寸撑宽弹窗。 */
 /* 几何验证设计：tests/logcat-browser.test.js 的 variants 场景需覆盖240/480px、缩放、展开时调整面板、短/长完整名称及向上展开；读取父行 rect 与 picker 外框，宽度和左边界差均不超过1px且不越视口，文字与能力图标不重叠。 */
 #build-target::picker(select){position-anchor:--variant-row;width:min(360px,calc(100vw - 8px));min-width:min(360px,calc(100vw - 8px));max-width:calc(100vw - 8px);max-height:min(320px,calc(100vh - 8px))}
-#build-target>[data-variant-search]{display:flex;align-items:center;gap:0;position:sticky;top:-4px;z-index:1;box-sizing:border-box;padding:4px 5px 6px;background:var(--popup-bg);color:var(--popup-fg)}
+#build-target>[data-variant-search]{display:flex;align-items:center;gap:0;position:sticky;top:-4px;z-index:1;box-sizing:border-box;padding:4px 2px 6px 5px;background:var(--popup-bg);color:var(--popup-fg)}
 /* 搜索按钮和选项徽标共用无间距的 16px 列，按钮为正方形。验证：tests/build-panel-ui.test.js、tests/logcat-browser.test.js。 */
 #build-target{--variant-capability-column:20px;--variant-option-line-height:18px;--variant-capability-icon:16px}
 #build-target .variant-capability-filters{display:grid;grid-template-columns:repeat(3,var(--variant-capability-column));align-items:center;justify-items:center;gap:0;flex:none;margin-inline-start:auto}

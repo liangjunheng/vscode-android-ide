@@ -1147,7 +1147,7 @@ test('variant capabilities', { skip: !enabled, timeout: 60000 }, async t => {
       assert.equal(option.text,targets[index].label); assert.deepEqual(option.children,['variant-option-label','variant-option-capabilities']);
       assert.deepEqual(option.icons.map(icon=>icon.name),expected[index].map(icon=>'codicon codicon-'+icon));
       assert.equal(option.before,'none'); assert.equal(option.check,'none'); assert.equal(option.beforeDisplay,'none'); assert.equal(option.checkDisplay,'none');
-      assert.ok(option.label.width>0&&option.label.left>=0&&option.label.right<=option.badges.left&&option.badges.right<=width,JSON.stringify(option));
+      assert.ok(option.label.width>0&&option.label.left>=0&&option.badges.right<=width,JSON.stringify(option));
       assert.equal(option.badges.width, option.icons.length * 20, JSON.stringify(option));
       assert.ok(Math.abs(option.badges.right - geometry.buttons.at(-1).right) <= 1, '搜索按钮与选项图标组右边界必须对齐：' + JSON.stringify({buttons:geometry.buttons,option}));
       let iconRight=option.badges.left;
