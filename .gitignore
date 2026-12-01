@@ -20,3 +20,4 @@ resources/jvm-debugger/kotlin-debug-adapter.jar
 src/android-compiler/gradle-tooling/target/
 resources/gradle-tooling-server.jar
 resources/gradle-tooling-LICENSE.txt
+resources/profilers/target/

@@ -92,6 +92,39 @@ test('device selection sync is bidirectional and idempotent through actual activ
   assert.equal(l.messages.findLast(m => m.type === 'devices').serial, undefined);
 });
 
+/**
+ * 功能点：Logcat 的共享设备选择器与 Device Tools 双向同步。
+ * 受影响对象：Logcat Webview 消息、RunningDeviceView 目录订阅、目录刷新和选择入口。
+ * 复现路径：解析两侧真实视图，Logcat ready 后推动目录，分别从 Logcat 与 Device Tools 选择并触发加载变化。
+ * 测试范围：目录/加载分离消息、双向选择、同值幂等、发现刷新及非法选择恢复。
+ * 执行入口：node --test tests/device-selection-sync.test.js。
+ * 预期结果：两侧始终展示同一目录和串号，选择只启动一次日志流，非法串号不改变共享选择。
+ * 判据：快照、消息、采集次数、刷新次数和错误断言全部通过。
+ */
+test('Logcat shared device selector synchronizes both directions through one catalog', async () => {
+  const f = await fixture(), running = f.resolve(f.running), logcat = f.resolve(f.logcat);
+  await logcat.view.receive({ type: 'ready' });
+  assert.equal(JSON.stringify(logcat.messages.findLast(message => message.type === 'deviceCatalog')), JSON.stringify({ type: 'deviceCatalog', devices: [], serial: undefined }));
+  await f.emitDevices();
+  assert.equal(logcat.messages.findLast(message => message.type === 'deviceCatalog').serial, 'phone');
+  const streams = f.streams.length;
+  await logcat.view.receive({ type: 'select', serial: 'two' });
+  assert.equal(f.running.serial, 'two'); assert.equal(f.logcat.serial, 'two'); assert.equal(f.streams.length, streams + 1);
+  assert.equal(running.messages.findLast(message => message.type === 'devices').serial, 'two');
+  assert.equal(logcat.messages.findLast(message => message.type === 'deviceCatalog').serial, 'two');
+  await f.running.onMessage({ type: 'select', serial: 'phone' });
+  assert.equal(f.logcat.serial, 'phone'); assert.equal(logcat.messages.findLast(message => message.type === 'deviceCatalog').serial, 'phone');
+  const discoveries = f.discoveries || 0;
+  await logcat.view.receive({ type: 'discoverDevices' });
+  assert.equal(f.discoveries, discoveries + 1);
+  const before = f.streams.length;
+  await logcat.view.receive({ type: 'select', serial: 'phone' });
+  assert.equal(f.streams.length, before);
+  await logcat.view.receive({ type: 'select', serial: 'missing' });
+  assert.equal(f.running.serial, 'phone'); assert.match(f.errors.at(-1), /connected device/);
+  assert.equal(logcat.messages.findLast(message => message.type === 'deviceCatalog').serial, 'phone');
+});
+
 // 在未创建/隐藏视图时同步选择，不抢焦点或建立隐藏流；打开后仍使用同步后的设备。
 test('device selection sync retains selection before views exist and while hidden', async () => {
   const f = await fixture();

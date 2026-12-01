@@ -1,0 +1,182 @@
+{
+  "product": "Android Studio",
+  "version": "AI-261.26222.65.2614.16379836",
+  "javaRuntime": "Android Studio JBR 25.0.3",
+  "sourceRoot": "Android Studio installation root (local path intentionally omitted)",
+  "verification": {
+    "host": "Windows x64",
+    "deviceTransport": "Official Android Studio transport on Android Linux devices; BOOT/RPC smoke-tested",
+    "capture": "Windows x64 host capture only",
+    "otherPlatforms": "Not verified for recording or parsing"
+  },
+  "license": {
+    "files": [
+      "resources/profilers/Android-Studio-LICENSE.txt",
+      "resources/profilers/Android-Studio-NOTICE.txt",
+      "resources/profilers/Android-Studio-third-party-libraries.json",
+      "resources/profilers/Android-Studio-third-party-libraries.html"
+    ],
+    "status": "Android Studio distribution license materials are preserved. They do not establish an independent license for every bundled binary.",
+    "redistribution": "restricted-pending-component-license-review",
+    "note": "Do not label the complete Android Studio runtime or native payload set Apache-2.0. The official third-party mapping is retained, but component-by-component redistribution permission for the standalone payloads has not been independently confirmed."
+  },
+  "dependencies": [
+    {
+      "target": "resources/profilers/android-profilers.jar",
+      "source": "plugins/android/lib/android-profilers.jar",
+      "sha256": "905a5045cfc5176a8d6b7792830c18b450aede9cf2a88e4b06b184c13429efff",
+      "licenseSource": "Android Studio distribution: LICENSE.txt, NOTICE.txt and license/third-party-libraries.*",
+      "licenseStatus": "distribution-materials-preserved; independent component mapping not asserted"
+    },
+    {
+      "target": "resources/profilers/adt-ui.jar",
+      "source": "plugins/android/lib/adt-ui.jar",
+      "sha256": "2297e5234f3c8c03b254e501978661add3f4f1be6e30033c4f3ef78bbbe9dd64",
+      "licenseSource": "Android Studio distribution: LICENSE.txt, NOTICE.txt and license/third-party-libraries.*",
+      "licenseStatus": "distribution-materials-preserved; independent component mapping not asserted"
+    },
+    {
+      "target": "resources/profilers/sdk-tools.jar",
+      "source": "plugins/android/lib/sdk-tools.jar",
+      "sha256": "287a95fa96adf88bcdec3f6d79e235691404f0e64eff8fecf43664c87925a7bd",
+      "licenseSource": "Android Studio distribution: LICENSE.txt, NOTICE.txt and license/third-party-libraries.*",
+      "licenseStatus": "distribution-materials-preserved; independent component mapping not asserted"
+    },
+    {
+      "target": "resources/profilers/util-8.jar",
+      "source": "lib/util-8.jar",
+      "sha256": "990d3279488ee898871e7696e7fa70a0fd85af94ed5721e9c2fa6b761072a197",
+      "licenseSource": "Android Studio distribution: LICENSE.txt, NOTICE.txt and license/third-party-libraries.*",
+      "licenseStatus": "distribution-materials-preserved; independent component mapping not asserted"
+    },
+    {
+      "target": "resources/profilers/guava.jar",
+      "source": "lib/intellij.libraries.guava.jar",
+      "sha256": "51f06a54e6c412615433175bf8aa9d3179681937362b9d8dd21e4a7ad221d42b",
+      "licenseSource": "Android Studio distribution: LICENSE.txt, NOTICE.txt and license/third-party-libraries.*",
+      "licenseStatus": "distribution-materials-preserved; independent component mapping not asserted"
+    },
+    {
+      "target": "resources/profilers/transport_java_proto.jar",
+      "source": "plugins/android/lib/transport_java_proto.jar",
+      "sha256": "b120c7449e6e28cfa010f8c4e903ab2791ab3501ffa7030ea4fa485813b8ebc6",
+      "licenseSource": "Android Studio distribution: LICENSE.txt, NOTICE.txt and license/third-party-libraries.*",
+      "licenseStatus": "distribution-materials-preserved; independent component mapping not asserted"
+    },
+    {
+      "target": "resources/profilers/studio-proto.jar",
+      "source": "plugins/android/lib/studio-proto.jar",
+      "sha256": "88f5f7ac3b5bdfffbcedd9de6158740249ad4b71cb61d0d42b12b70949434f12",
+      "licenseSource": "Android Studio distribution: LICENSE.txt, NOTICE.txt and license/third-party-libraries.*",
+      "licenseStatus": "distribution-materials-preserved; independent component mapping not asserted"
+    },
+    {
+      "target": "resources/profilers/studio-grpc.jar",
+      "source": "plugins/android/lib/studio-grpc.jar",
+      "sha256": "8688c653ca07bcc00887ffb41a0406c76935c3af58816a7666cf85868b2580e2",
+      "licenseSource": "Android Studio distribution: LICENSE.txt, NOTICE.txt and license/third-party-libraries.*",
+      "licenseStatus": "distribution-materials-preserved; independent component mapping not asserted"
+    },
+    {
+      "target": "resources/profilers/perfetto-protos.jar",
+      "source": "plugins/android/lib/perfetto-protos.jar",
+      "sha256": "5e8c010569bceff2f8cdcdeccc4b8b06e75de4c7d83bd8886c73030f5e3fb9cb",
+      "licenseSource": "Android Studio distribution: LICENSE.txt, NOTICE.txt and license/third-party-libraries.*",
+      "licenseStatus": "distribution-materials-preserved; independent component mapping not asserted"
+    },
+    {
+      "target": "resources/profilers/transport/arm64-v8a/transport",
+      "source": "plugins/android/resources/transport/arm64-v8a/transport",
+      "sha256": "cb6d4dc36651b0ee14143dd36162084aea3e5d211fd78a92e9440ab1e3502417",
+      "licenseSource": "Android Studio distribution: LICENSE.txt, NOTICE.txt and license/third-party-libraries.*",
+      "licenseStatus": "standalone native binary license not independently confirmed; redistribution restricted"
+    },
+    {
+      "target": "resources/profilers/transport/armeabi-v7a/transport",
+      "source": "plugins/android/resources/transport/armeabi-v7a/transport",
+      "sha256": "1b5860bbe09d0bbcf922e3e017149ad8ada6adb7f38a6a89bb4d2d735e78b35f",
+      "licenseSource": "Android Studio distribution: LICENSE.txt, NOTICE.txt and license/third-party-libraries.*",
+      "licenseStatus": "standalone native binary license not independently confirmed; redistribution restricted"
+    },
+    {
+      "target": "resources/profilers/transport/x86/transport",
+      "source": "plugins/android/resources/transport/x86/transport",
+      "sha256": "54bb82b01899a0f0125d0c305b07093bbc16cc25a35e19f56fb9b30126b876ba",
+      "licenseSource": "Android Studio distribution: LICENSE.txt, NOTICE.txt and license/third-party-libraries.*",
+      "licenseStatus": "standalone native binary license not independently confirmed; redistribution restricted"
+    },
+    {
+      "target": "resources/profilers/transport/x86_64/transport",
+      "source": "plugins/android/resources/transport/x86_64/transport",
+      "sha256": "c901dc33826389aa58a9199b6d911511ae36d2784f00e64bc88edf57081e67ee",
+      "licenseSource": "Android Studio distribution: LICENSE.txt, NOTICE.txt and license/third-party-libraries.*",
+      "licenseStatus": "standalone native binary license not independently confirmed; redistribution restricted"
+    },
+    {
+      "target": "resources/profilers/simpleperf/arm64-v8a/simpleperf",
+      "source": "plugins/android/resources/simpleperf/arm64-v8a/simpleperf",
+      "sha256": "a2ec0d92fd1bde6f670a336353fa16d10219ce033ab4a995c9af930415f7479c",
+      "licenseSource": "Android Studio distribution: LICENSE.txt, NOTICE.txt and license/third-party-libraries.*",
+      "licenseStatus": "standalone native binary license not independently confirmed; redistribution restricted"
+    },
+    {
+      "target": "resources/profilers/simpleperf/armeabi-v7a/simpleperf",
+      "source": "plugins/android/resources/simpleperf/armeabi-v7a/simpleperf",
+      "sha256": "333905f43163ad36efcfa5983820a4732002cda0d7ede26c3c1a32296832dc06",
+      "licenseSource": "Android Studio distribution: LICENSE.txt, NOTICE.txt and license/third-party-libraries.*",
+      "licenseStatus": "standalone native binary license not independently confirmed; redistribution restricted"
+    },
+    {
+      "target": "resources/profilers/simpleperf/x86/simpleperf",
+      "source": "plugins/android/resources/simpleperf/x86/simpleperf",
+      "sha256": "101091f631bd205ec5e9bb65431f03c01baeb6012042cffe3878e93239c41e7e",
+      "licenseSource": "Android Studio distribution: LICENSE.txt, NOTICE.txt and license/third-party-libraries.*",
+      "licenseStatus": "standalone native binary license not independently confirmed; redistribution restricted"
+    },
+    {
+      "target": "resources/profilers/simpleperf/x86_64/simpleperf",
+      "source": "plugins/android/resources/simpleperf/x86_64/simpleperf",
+      "sha256": "cf7713a49ec6ab4a087741ae1f1acda9e6ff29c7ce53641324357347d043f26f",
+      "licenseSource": "Android Studio distribution: LICENSE.txt, NOTICE.txt and license/third-party-libraries.*",
+      "licenseStatus": "standalone native binary license not independently confirmed; redistribution restricted"
+    },
+    {
+      "target": "resources/profilers/simpleperf/windows-x86_64/simpleperf.exe",
+      "source": "plugins/android/resources/simpleperf/windows-x86_64/simpleperf.exe",
+      "sha256": "ae8e297132308a36e74967f15d209605d9e2051780c2656e82f5df078b9b1212",
+      "licenseSource": "Android Studio distribution: LICENSE.txt, NOTICE.txt and license/third-party-libraries.*",
+      "licenseStatus": "standalone native binary license not independently confirmed; redistribution restricted"
+    },
+    {
+      "target": "resources/profilers/simpleperf/windows-x86_64/libwinpthread-1.dll",
+      "source": "plugins/android/resources/simpleperf/windows-x86_64/libwinpthread-1.dll",
+      "sha256": "4a13d0237ddc896e3042e919fbf01da9cca3782ac33a983f03c213634985ce85",
+      "licenseSource": "Android Studio distribution: LICENSE.txt, NOTICE.txt and license/third-party-libraries.*",
+      "licenseStatus": "third-party runtime license not independently confirmed; redistribution restricted"
+    },
+    {
+      "target": "resources/profilers/simpleperf/windows-x86_64/libsimpleperf_report.dll",
+      "source": "plugins/android/resources/simpleperf/windows-x86_64/libsimpleperf_report.dll",
+      "sha256": "f99816f9ce1e63fda84d4120b8e67222a754817227d09379890f97b16f73318a",
+      "licenseSource": "Android Studio distribution: LICENSE.txt, NOTICE.txt and license/third-party-libraries.*",
+      "licenseStatus": "standalone native binary license not independently confirmed; redistribution restricted"
+    }
+  ],
+  "verifiedClasses": [
+    "com.android.tools.profilers.cpu.CaptureNode",
+    "com.android.tools.profilers.cpu.CpuCapture",
+    "com.android.tools.profilers.cpu.art.ArtTraceParser",
+    "com.android.tools.profilers.cpu.simpleperf.SimpleperfTraceParser"
+  ],
+  "verifiedApi": [
+    "ArtTraceParser.parse(java.io.File, long)",
+    "SimpleperfTraceParser.parse(java.io.File, long)",
+    "SimpleperfTraceParser.getCaptureTrees()",
+    "SimpleperfTraceParser.getSampleCount()",
+    "SimpleperfTraceParser.getLostSampleCount()",
+    "CpuCapture.getCaptureNodes()",
+    "CpuCapture.getThreads()",
+    "CpuCapture.getRange()",
+    "CaptureNode.getData(), getChildren(), getStart(), getEnd(), getDepth()"
+  ]
+}

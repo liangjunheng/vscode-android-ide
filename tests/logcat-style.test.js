@@ -14,20 +14,22 @@ function rule(selector) {
 }
 
 /**
- * 功能点：Logcat 顶部从原生 Format 选择器开始，不保留设备或运行控件的占位。
- * 受影响对象：Logcat 模板、main.css、dropdowns.css 和 main.js。
+ * 功能点：Logcat 顶部只复用共享设备选择器，并把 Format 放在其右侧。
+ * 受影响对象：Logcat 模板、共享选择器资源、main.css、dropdowns.css 和 main.js。
  * 复现路径：Node >=22，从生产文件读取工具栏模板、样式与脚本，无需设备。
- * 测试范围：首项、紧邻的过滤区、已移除的样式及事件；浏览器用例覆盖实际几何与键盘。
- * 执行入口：npm test（Logcat format starts the toolbar）。
- * 预期结果：不存在设备或运行控件以及关联资源，Format 保留原生选择信息和焦点样式。
- * 判据：模板、样式及脚本断言全部通过。
+ * 测试范围：设备选择、Format、过滤区顺序，以及构建运行控件仍不存在；浏览器用例覆盖实际弹窗。
+ * 执行入口：node --test tests/logcat-style.test.js。
+ * 预期结果：设备选择器与共享脚本存在，Format 紧随其后，运行控件与构建脚本不进入 Logcat。
+ * 判据：模板、资源和脚本断言全部通过。
  */
-test('Logcat format starts the toolbar without device or run controls', () => {
+test('Logcat reuses the device selector before Format without run controls', () => {
   const source = fs.readFileSync(path.join(__dirname, '../src/logcat.ts'), 'utf8');
-  assert.match(source, /<div id="header">\s*<select id="fmt"[^>]*><button type="button"><selectedcontent><\/selectedcontent><\/button>.*<\/select>\s*<div id="filter-controls">/);
-  assert.doesNotMatch(source, /id="(?:dev|logcat-build|build-run[^\"]*)"|build-panel\.js/);
+  assert.match(source, /<div id="header">\s*\$\{deviceSelector\}\s*<select id="fmt"[^>]*><button type="button"><selectedcontent><\/selectedcontent><\/button>.*<\/select>\s*<div id="filter-controls">/);
+  assert.ok(source.includes("u('device-selector.js')"));
+  assert.doesNotMatch(source, /id="(?:logcat-build|build-run[^\"]*)"|build-panel\.js/);
   assert.doesNotMatch(css, /\.device-select|#logcat-build|#build-run/);
-  assert.doesNotMatch(js, /initBuildPanel|discoverDevices|\$\('dev'\)/);
+  assert.ok(js.includes("initDeviceSelector($('tab')"));
+  assert.doesNotMatch(js, /initBuildPanel/);
   const shared = fs.readFileSync(path.join(__dirname, '../media/dropdowns.css'), 'utf8');
   assert.ok(shared.includes('body #header #fmt{display:flex;align-items:center;gap:8px;padding-inline-end:8px}'));
   assert.ok(shared.includes('#header select::picker-icon{position:static;flex:0 0 16px;margin-inline-start:0;pointer-events:none}'));

@@ -5,6 +5,9 @@ import { ChildProcess, spawn } from 'child_process';
 import { adb, adbPath, sdkRoot } from './sdk';
 import { DeviceExplorerProcesses, ExplorerProcess } from './deviceExplorerProcesses';
 import { BinaryLogcatParser } from './logcatParser';
+import type { RunningDeviceView } from './runningDevices';
+
+type DeviceSource = Pick<RunningDeviceView, 'deviceCatalog' | 'onDeviceCatalogChanged' | 'refreshDeviceCatalog'>;
 
 const PRIORITIES = ['', '', 'V', 'D', 'I', 'W', 'E', 'A'];
 
@@ -37,10 +40,11 @@ export class LogcatView implements vscode.WebviewViewProvider {
   private processWatch?: { owner: DeviceExplorerProcesses; stop?: () => Promise<void> };
   private processRows = new Map<number, { pkg: string; started: boolean }>();
 
-  // 功能：初始化独立日志提供方；输入扩展资源根路径与可选设备同步回调；输出可接收 Device Tools 选择的提供方。
-  // 验证：node --test tests/device-selection-sync.test.js 覆盖晚打开、切换及清空。
+  // 功能：初始化独立日志提供方。
+  // 输入：扩展资源根、共享目录的选择入口与设备目录来源；输出同步选择但独立管理采集的提供方。
+  // 验证：node --test tests/device-selection-sync.test.js tests/logcat-visibility.test.js。
   constructor(private extPath: string, private selectionChanged: (serial?: string) => Promise<void> | void,
-    private selectedDevice: () => string | undefined) {}
+    private deviceSource: DeviceSource) {}
 
   /**
    * 读取 android-ide.logcat.maxBytes 并校验 Logcat 内存上限；输入为 VS Code 配置，输出为 64 KiB 至 64 MiB 的整数。
@@ -53,17 +57,20 @@ export class LogcatView implements vscode.WebviewViewProvider {
     return Math.min(MAX_LOGCAT_MAX_BYTES, Math.max(MIN_LOGCAT_MAX_BYTES, value));
   }
 
+  // 功能：读取 Logcat Webview 实际使用的内嵌图标；输入扩展根目录，输出图标 SVG 字符串映射。
+  // 结果：只读取当前 media/logcat/main.js 使用的资源；Logcat 标题图标由 package.json 的主题资源负责，不在 Webview 内重复读取。
+  // 验证：tests/logcat-style.test.js、tests/device-manager-ui.test.js 和 tests/device-tools-title-actions.test.js。
   private icons() {
     const out: Record<string, string> = {};
-    for (const n of ['logcat', 'wrap-text', 'filter-history', 'favorite', 'favorite-filled', 'screenshot', 'record', ...['delete', 'pause', 'refresh', 'scroll-end', 'up', 'down', 'softwrap'].map((x) => `lc-${x}`)]) {
+    for (const n of ['wrap-text', 'filter-history', 'favorite', 'favorite-filled', 'screenshot', 'record', ...['delete', 'pause', 'refresh', 'scroll-end', 'up', 'down', 'softwrap'].map((x) => `lc-${x}`)]) {
       out[n] = fs.readFileSync(path.join(this.extPath, 'media', 'icons', `${n}.svg`), 'utf8');
     }
     return out;
   }
 
-  // 功能：初始化 Logcat Webview 的结构、资源和生命周期，头部从 Format 开始，搜索栏留在日志内容区。
-  // 输入：VS Code 提供的视图和真实可见性；输出：独立日志面板，隐藏释放采集，旧视图事件不操作新视图。
-  // 验证：npm test 的 logcat-style 和 logcat-visibility，以及 LOGCAT_BROWSER=1 的 Logcat format toolbar 与 dropdown 用例。
+  // 功能：挂载共享设备选择器和独立日志面板。
+  // 输入：VS Code 视图与真实可见性；输出：仅向已就绪的可见视图发布目录，隐藏时停止采集。
+  // 验证：tests/device-selection-sync.test.js、tests/logcat-visibility.test.js 和 Edge 的 Logcat format toolbar 用例。
   resolveWebviewView(view: vscode.WebviewView) {
     this.view = view;
     this.displayedSerial = undefined;
@@ -73,25 +80,52 @@ export class LogcatView implements vscode.WebviewViewProvider {
     w.options = { enableScripts: true, localResourceRoots: [media, codicons] };
     const u = (...p: string[]) => w.asWebviewUri(vscode.Uri.joinPath(media, ...p));
     const csp = `default-src 'none'; style-src ${w.cspSource} 'unsafe-inline'; script-src ${w.cspSource}; font-src ${w.cspSource};`;
+    const deviceSelector = fs.readFileSync(path.join(this.extPath, 'media', 'device-selector.html'), 'utf8')
+      .replace(/\{\{([\w-]+)\}\}/g, (_, name) => fs.readFileSync(path.join(this.extPath, 'media', 'icons', `${name}.svg`), 'utf8'));
+    let ready = false;
+    let previous: ReturnType<DeviceSource['deviceCatalog']> | undefined;
+    // 功能：向已就绪的可见视图同步共享目录，将加载变化与选项变化分开发送，不因加载状态重建弹窗。
+    // 输入：可选的强制回显请求；输出：当前目录和加载状态。验证：tests/device-selection-sync.test.js。
+    const publishCatalog = (force = false) => {
+      if (!ready || this.view !== view || !view.visible) return;
+      const current = this.deviceSource.deviceCatalog();
+      if (force || !previous || previous.devices !== current.devices || previous.serial !== current.serial) {
+        this.post({ type: 'deviceCatalog', devices: current.devices, serial: current.serial });
+      }
+      if (previous?.loading !== current.loading) this.post({ type: 'deviceLoading', loading: current.loading });
+      previous = current;
+    };
+    const catalogSubscription = this.deviceSource.onDeviceCatalogChanged(publishCatalog);
     w.html = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}">
 <link rel="stylesheet" href="${w.asWebviewUri(vscode.Uri.joinPath(codicons, 'codicon.css'))}">
 <link rel="stylesheet" href="${u('logcat', 'main.css')}"><link rel="stylesheet" href="${u('dropdowns.css')}"></head><body>
 <div id="header">
+${deviceSelector}
 <select id="fmt" title="Format"><button type="button"><selectedcontent></selectedcontent></button><option value="standard">Standard</option><option value="compact">Compact</option></select>
 <div id="filter-controls"><div id="filterbox"><button class="ib" id="hist-btn" title="Filter history"></button><div id="editor"><div id="hl"></div><input id="q" spellcheck="false" placeholder="Filter, e.g. tag:foo level:warn -message:bar"></div><button class="ib" id="fav" title="Favorite"></button></div>
 <span id="count"></span></div></div>
 <div id="main"><div id="side"></div><div id="log-content"><div id="sc" tabindex="0" aria-label="Log messages"><div id="win"><div id="row-viewport" contenteditable="plaintext-only" role="textbox" aria-label="Log messages editor" aria-multiline="true" spellcheck="false"><div id="row-window"></div></div></div><div id="spacer"></div><div id="empty"></div><div id="status"></div></div></div></div>
-<script src="${u('logcat', 'filter.js')}"></script><script src="${u('logcat', 'buffer.js')}"></script><script src="${u('logcat', 'main.js')}"></script></body></html>`;
-    w.onDidReceiveMessage((m) => {
+<script src="${u('device-selector.js')}"></script><script src="${u('logcat', 'filter.js')}"></script><script src="${u('logcat', 'buffer.js')}"></script><script src="${u('logcat', 'main.js')}"></script></body></html>`;
+    w.onDidReceiveMessage(async (m) => {
       if (this.view !== view) { return; }
-      return this.onMessage(m).catch((error) => vscode.window.showErrorMessage(String(error)));
+      try {
+        await this.onMessage(m);
+        if (m.type === 'ready' && this.view === view) {
+          ready = true;
+          publishCatalog(true);
+        }
+      } catch (error) {
+        if (m.type === 'select') publishCatalog(true);
+        vscode.window.showErrorMessage(String(error));
+      }
     });
     view.onDidChangeVisibility(() => {
       if (this.view !== view) { return; }
       this.post({ type: 'visibility', visible: view.visible });
-      if (view.visible) { this.startPolling(); } else { this.stopPolling(); void this.stopStream().catch(error => vscode.window.showErrorMessage(String(error))); }
+      if (view.visible) { publishCatalog(); this.startPolling(); } else { this.stopPolling(); void this.stopStream().catch(error => vscode.window.showErrorMessage(String(error))); }
     });
     view.onDidDispose(() => {
+      catalogSubscription.dispose();
       if (this.view !== view) { return; }
       this.view = undefined;
       this.stopPolling(); void this.stopStream().catch(error => vscode.window.showErrorMessage(String(error)));
@@ -141,6 +175,15 @@ export class LogcatView implements vscode.WebviewViewProvider {
         this.startPolling();
         break;
       }
+      case 'discoverDevices': await this.deviceSource.refreshDeviceCatalog(); break;
+      case 'select': {
+        if (typeof m.serial !== 'string') break;
+        if (m.serial && !this.deviceSource.deviceCatalog().devices.some(device => device.serial === m.serial && device.state === 'device')) {
+          throw new Error('Select a connected device.');
+        }
+        await this.selectionChanged(m.serial || undefined);
+        break;
+      }
       case 'clear': if (this.serial) { await adb(this.serial, 'logcat', '-c').catch(() => {}); } break;
       case 'restart': this.start(true); break;
       case 'screenshot': if (this.serial) { vscode.commands.executeCommand('android-ide.screenshot', { serial: this.serial }); } break;
@@ -171,7 +214,7 @@ export class LogcatView implements vscode.WebviewViewProvider {
   private async refreshDevices() {
     const view = this.view;
     if (!view?.visible) { return; }
-    if (this.selectedDevice() !== this.serial) { return; }
+    if (this.deviceSource.deviceCatalog().serial !== this.serial) { return; }
     this.post({ type: 'devices', serial: this.serial });
     if (this.serial && !this.proc) { this.start(); }
   }

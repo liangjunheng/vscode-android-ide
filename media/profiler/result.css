@@ -1,0 +1,53 @@
+/* CPU 结果页对齐 Android Studio Profiler 的紧凑标题、时间轴、调用表和右侧详情布局。 */
+.result-page { position: relative; display: flex; flex: 1 1 0; flex-direction: column; min-width: 0; min-height: 100%; color: var(--vscode-foreground); background: var(--vscode-editor-background); }
+.result-header, .result-toolbar, .result-summary { display: flex; align-items: center; gap: 8px; min-height: 32px; box-sizing: border-box; padding: 3px 8px; border-bottom: 1px solid var(--vscode-panel-border); }
+.result-header { flex-wrap: wrap; min-height: 38px; background: var(--vscode-editorGroupHeader-tabsBackground); }
+.result-home, .result-tab, .result-tool, .result-search-button, .result-jump-source { min-height: 24px; padding: 2px 7px; border: 0; border-radius: 3px; background: transparent; color: inherit; cursor: pointer; }
+.result-home:hover, .result-tab:hover, .result-tool:hover, .result-search-button:hover { background: var(--vscode-toolbar-hoverBackground); }
+.result-title { margin-right: 4px; font-weight: 600; }
+.result-meta, .result-search-status, .result-summary { color: var(--vscode-descriptionForeground); font-size: .92em; }
+.result-search { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-left: auto; }
+.result-search-input { width: 190px; min-height: 25px; box-sizing: border-box; padding: 2px 6px; border: 1px solid var(--vscode-input-border, var(--vscode-panel-border)); outline: none; background: var(--vscode-input-background); color: var(--vscode-input-foreground); }
+.result-search-input:focus { border-color: var(--vscode-focusBorder); }
+.result-check { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+.result-summary { flex: 0 0 28px; gap: 16px; min-height: 28px; }
+.result-toolbar { flex: 0 0 34px; padding-bottom: 0; background: var(--vscode-editorGroupHeader-tabsBackground); }
+.result-tab { align-self: stretch; border-bottom: 2px solid transparent; border-radius: 0; }
+.result-tab[aria-pressed="true"] { color: var(--vscode-foreground); border-bottom-color: var(--vscode-focusBorder); background: var(--vscode-tab-activeBackground); }
+.result-toolbar-spacer { flex: 1; }
+.result-content { display: grid; grid-template-columns: minmax(0, 1fr) minmax(230px, 28%); flex: 1 1 0; min-width: 0; min-height: 0; }
+.result-chart-panel { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; border-inline-end: 1px solid var(--vscode-panel-border); }
+.result-ruler { position: relative; z-index: 2; flex: 0 0 28px; background: var(--vscode-editor-background); border-bottom: 1px solid var(--vscode-panel-border); }
+.result-ruler svg { display: block; width: 100%; height: 28px; }
+.result-ruler text { fill: var(--vscode-descriptionForeground); font: 10px var(--vscode-font-family); }
+.ruler-tick { stroke: var(--vscode-panel-border); }
+.result-thread-separator { stroke: var(--vscode-panel-border); stroke-width: 1; }
+.result-chart-area { position: relative; flex: 1 1 0; min-width: 0; min-height: 160px; overflow: auto; background: var(--vscode-editor-background); touch-action: none; }
+.result-chart-area > svg { display: block; width: 100%; min-width: 520px; height: 100%; overflow: visible; }
+.result-lane-label { position: absolute; left: 4px; z-index: 1; max-width: 150px; overflow: hidden; color: var(--vscode-descriptionForeground); font-size: .85em; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
+.result-node { cursor: default; }
+.result-node rect { fill: var(--vscode-charts-blue, #4b8bbd); fill-opacity: .82; stroke: color-mix(in srgb, var(--vscode-charts-blue, #4b8bbd) 72%, white); stroke-width: .5; }
+.result-node:nth-child(3n) rect { fill: var(--vscode-charts-green, #4f9d69); }
+.result-node:nth-child(4n) rect { fill: var(--vscode-charts-orange, #c78b3c); }
+.result-node text { fill: var(--vscode-editor-background); font: 11px var(--vscode-font-family); pointer-events: none; }
+.result-node.search-hit rect { fill: var(--vscode-editor-findMatchHighlightBackground, #f2cc60); stroke: var(--vscode-editor-findMatchBorder, #f2cc60); }
+.result-node.selected rect { stroke: var(--vscode-focusBorder); stroke-width: 2; }
+.result-node:hover rect, .result-node:focus rect { filter: brightness(1.14); stroke: var(--vscode-focusBorder); }
+.result-details { min-width: 0; min-height: 0; padding: 8px 10px 12px; overflow: auto; background: var(--vscode-sideBar-background, var(--vscode-editor-background)); }
+.result-details h2 { margin: 0 0 9px; font-size: 1em; font-weight: 600; }
+.result-details-body { display: flex; flex-direction: column; gap: 1px; }
+.result-detail-row { display: grid; grid-template-columns: minmax(58px, auto) minmax(0, 1fr); gap: 10px; padding: 4px 0; border-bottom: 1px solid var(--vscode-panel-border); }
+.result-detail-row span { color: var(--vscode-descriptionForeground); }
+.result-detail-row strong { overflow-wrap: anywhere; font-weight: normal; text-align: end; }
+.result-jump-source { align-self: flex-start; margin-top: 9px; background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); }
+.result-jump-source:hover { background: var(--vscode-button-secondaryHoverBackground); }
+.result-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.result-table th, .result-table td { height: 25px; box-sizing: border-box; padding: 3px 8px; overflow: hidden; border-bottom: 1px solid var(--vscode-panel-border); text-align: end; text-overflow: ellipsis; white-space: nowrap; }
+.result-table th { position: sticky; top: 0; z-index: 1; background: var(--vscode-editor-background); color: var(--vscode-descriptionForeground); font-weight: normal; }
+.result-table th:first-child, .result-table td:first-child { width: 58%; text-align: start; }
+.result-table tbody tr:hover { background: var(--vscode-list-hoverBackground); }
+.result-table tbody tr.selected { background: var(--vscode-list-activeSelectionBackground); color: var(--vscode-list-activeSelectionForeground); }
+.result-method-cell { padding-inline-start: calc(8px + var(--tree-depth, 0) * 14px) !important; }
+.result-tooltip { position: absolute; z-index: 20; display: flex; flex-direction: column; gap: 3px; max-width: 420px; padding: 6px 8px; border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border)); box-shadow: 0 3px 12px var(--vscode-widget-shadow, rgba(0,0,0,.35)); background: var(--vscode-editorHoverWidget-background); color: var(--vscode-editorHoverWidget-foreground); pointer-events: none; }
+.result-tooltip span { color: var(--vscode-descriptionForeground); }
+@media (max-width: 760px) { .result-search { margin-left: 0; width: 100%; } .result-search-input { flex: 1; width: auto; } .result-meta { display: none; } .result-content { grid-template-columns: 1fr; grid-template-rows: minmax(260px, 1fr) auto; } .result-chart-panel { border-inline-end: 0; border-bottom: 1px solid var(--vscode-panel-border); } .result-details { max-height: 180px; } }

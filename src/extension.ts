@@ -63,8 +63,8 @@ export async function activate(ctx: vscode.ExtensionContext) {
   });
   const running = new RunningDeviceView(ctx.extensionPath, handlePanelBuild, preference, serial => logcat.select(serial, false), explorer, nativeMirror);
   const build = new AndroidBuildController(message => running.publishBuildState(message), ctx.extensionPath, ctx.workspaceState);
-  const logcat = new LogcatView(ctx.extensionPath, serial => running.select(serial ? { serial } : undefined), () => running.deviceCatalog().serial);
-  registerProfiler(ctx);
+  const logcat = new LogcatView(ctx.extensionPath, serial => running.select(serial ? { serial } : undefined), running);
+  registerProfiler(ctx, running);
   /**
    * 功能：将设置相关失败送到 Device Tools 状态栏，其他激活和命令错误保持原提示。
    * 输入：异常；Gradle 模型自身的 JDK 诊断已写入构建快照。

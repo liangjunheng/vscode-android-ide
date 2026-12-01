@@ -9,6 +9,7 @@ export type DeviceViewMode = 'mirror' | 'explorer' | 'processes' | 'hidden';
 export interface DeviceCatalog {
   devices: { serial: string; label: string; state: string; physical: boolean }[];
   serial?: string;
+  loading: boolean;
 }
 // 独立文件/进程视图共用宿主区域，view决定唯一活动资源；device-view-mode及controller回归验证切换关闭。
 interface ExplorerSurface { setContext(serial: string | undefined, visible: boolean, view?: 'files' | 'processes'): Promise<void>; handle(message: any): Promise<void>; }
@@ -25,6 +26,7 @@ export class RunningDeviceView implements vscode.WebviewViewProvider {
   private catalogDevices: DeviceCatalog['devices'] = [];
   private catalogTransition: Promise<void> = Promise.resolve();
   private trackedDevices?: TrackedDevice[];
+  private readonly catalogListeners = new Set<() => void>();
 
   // 输入路径、构建处理器、可选偏好及选择回调；恢复投屏状态并保留同步入口。
   // 回归：npm test mirror preference / device selection sync 断言重建隐藏、ready 回传和双向接线。
@@ -48,7 +50,7 @@ export class RunningDeviceView implements vscode.WebviewViewProvider {
     this.trackedDevices = devices;
     if (this.deviceCatalogOwner) {
       this.deviceCatalogOwner = undefined;
-      this.post({ type: 'deviceLoading', loading: false });
+      this.publishDeviceLoading();
     }
     const online = devices.filter(device => device.state === 'device');
     if (online.length) {
@@ -94,6 +96,7 @@ export class RunningDeviceView implements vscode.WebviewViewProvider {
   /** 功能：向页面和公共目录订阅者发布当前设备状态。输入：宿主目录和串号；输出：真实在线串号及目录。验证：tests/device-selection-sync.test.js。 */
   private publishCatalog(): void {
     this.post({ type: 'devices', ...this.deviceCatalog() });
+    this.notifyCatalog();
   }
 
   /** 功能：停止旧设备并同步新选择。输入：目标串号或空值；输出：投屏停止、设备快照、文件和进程连接清理以及 Logcat 同步。验证：tests/device-selection-sync.test.js。 */
@@ -150,8 +153,26 @@ export class RunningDeviceView implements vscode.WebviewViewProvider {
   deviceCatalog(): DeviceCatalog {
     const devices = this.catalogDevices;
     const serial = devices.some(device => device.serial === this.serial && device.state === 'device') ? this.serial : undefined;
-    return { devices, serial };
+    return { devices, serial, loading: !!this.deviceCatalogOwner };
   }
+
+  /** 功能：订阅目录或选择变化；输入监听器；输出可释放订阅；验证：device-selection-sync.test.js。 */
+  onDeviceCatalogChanged(listener: () => void): vscode.Disposable {
+    this.catalogListeners.add(listener);
+    return { dispose: () => { this.catalogListeners.delete(listener); } };
+  }
+
+  /** 功能：从其他面板手动刷新公用目录；输入无；输出设备状态和当前活动视图同步。验证：tests/device-selection-sync.test.js。 */
+  async refreshDeviceCatalog(): Promise<void> { await this.refreshDevices(); await this.resumeView(); }
+
+  /** 功能：向两套页面发布同一个宿主目录的加载状态；验证：tests/device-selection-sync.test.js、tests/profiler-ui.test.js。 */
+  private publishDeviceLoading(): void {
+    this.post({ type: 'deviceLoading', loading: !!this.deviceCatalogOwner });
+    this.notifyCatalog();
+  }
+
+  /** 功能：发布目录变化；输入当前宿主目录状态；输出各视图通知；验证：device-selection-sync.test.js。 */
+  private notifyCatalog(): void { for (const listener of this.catalogListeners) listener(); }
 
   // 输入设备或空值同步选择并通知 Logcat，不抢焦点；相同串号不重复启动。
   // 回归：npm test，tests/device-selection-sync.test.js 断言双向切换、空选择、隐藏及无回传循环。
@@ -264,7 +285,7 @@ export class RunningDeviceView implements vscode.WebviewViewProvider {
   private async refreshDevices(valid: () => boolean = () => true) {
     const catalog = {};
     this.deviceCatalogOwner = catalog;
-    this.post({ type: 'deviceLoading', loading: true });
+    this.publishDeviceLoading();
     try {
       const devs = await listDevices();
       await this.transitionCatalog(async () => {
@@ -277,7 +298,7 @@ export class RunningDeviceView implements vscode.WebviewViewProvider {
     } finally {
       if (this.deviceCatalogOwner === catalog) {
         this.deviceCatalogOwner = undefined;
-        this.post({ type: 'deviceLoading', loading: false });
+        this.publishDeviceLoading();
       }
     }
   }

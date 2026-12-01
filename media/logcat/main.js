@@ -10,6 +10,7 @@
   const sc = $('sc'), win = $('row-window'), viewport = $('row-viewport'), spacer = $('spacer'), q = $('q'), hl = $('hl');
   let H = parseFloat(getComputedStyle(sc).lineHeight);
   let icons = {}, statusText = '', statusTimer = 0;
+  const deviceSelector = initDeviceSelector($('tab'), message => vs.postMessage(message));
   let offsets = [0], offsetRows = [], rowHeights = new WeakMap(), layoutKey = '';
   let viewportAnchor = null, requestedRow = null, requestedMatch = null;
   const renderedRows = new WeakMap();
@@ -999,6 +1000,8 @@
     switch (m.type) {
       case 'visibility': syncVisibility(m.visible); break;
       case 'init': hostVisible = m.visible !== false; icons = m.icons; mine = m.mine || []; maxBytes = Number.isFinite(m.maxBytes) ? m.maxBytes : 1024 * 1024; buildToolbar(); q.value = st.filter; applyWrap(); recompile(); break;
+      case 'deviceCatalog': deviceSelector.render(m); break;
+      case 'deviceLoading': deviceSelector.setLoading(m.loading); break;
       case 'devices': serial = m.serial || ''; render(); break;
       case 'reset': resetEditor(); if (logSelection()) { getSelection().removeAllRanges(); } entries = []; rows = []; entriesBytes = 0; S.dirty = true; pending = []; pendingBytes = 0; pkgMap = {}; viewportAnchor = null; requestedMatch = null; setFollowing(true); render(); break;
       case 'batch': {

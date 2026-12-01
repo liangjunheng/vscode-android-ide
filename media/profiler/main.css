@@ -1,45 +1,118 @@
-/* 图 2 的 1140px 参考区：卡片 243×167，横向间距 30，图标 60×60。 */
-:root {
-  color-scheme: dark;
-  background: #191a1c;
-  color: #ced0d6;
-  font: 15px "Segoe UI", sans-serif;
-}
-body { margin: 0; }
-.tasks {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 30px;
-  max-width: 1062px;
-  margin-inline: auto;
-  padding: 10px 16px 25px;
-  box-sizing: content-box;
-}
-.task {
-  box-sizing: border-box;
+/* 左栏设备和表头、右栏任务标题和录制栏各自固定；只有进程列表和任务内容占用剩余高度。 */
+html, body { height: 100%; overflow: hidden; }
+body {
   display: flex;
   flex-direction: column;
-  align-items: center;
+  margin: 0;
+  padding: 0;
+  background: var(--vscode-editor-background);
+  color: var(--vscode-foreground);
+  font-family: var(--vscode-font-family);
+  font-size: var(--vscode-font-size);
+  font-weight: var(--vscode-font-weight);
+}
+[hidden] { display: none !important; }
+button, select { font: inherit; color: inherit; }
+button { border: 0; border-radius: 4px; background: transparent; cursor: pointer; }
+button:not(:disabled, [aria-disabled="true"]):hover { background: var(--vscode-toolbar-hoverBackground); }
+button:disabled, button[aria-disabled="true"] { cursor: default; color: var(--vscode-disabledForeground); }
+button:disabled { opacity: .4; }
+:is(button, select, .task-scroll):focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+.profiler-header,
+.device-toolbar,
+.task-heading { box-sizing: border-box; display: flex; align-items: center; min-width: 0; border-bottom: 1px solid var(--vscode-panel-border); }
+.profiler-header { flex: 0 0 38px; gap: 18px; padding: 0 8px; }
+.nav-item { display: inline-flex; align-items: center; height: 28px; padding: 0 8px; border-radius: 4px; }
+.nav-item.active, .task[aria-pressed="true"] { background: var(--vscode-toolbar-activeBackground, var(--vscode-list-inactiveSelectionBackground)); }
+.profiler-home {
+  display: grid;
+  grid-template-columns: min(30%, 460px) minmax(0, 1fr);
+  flex: 1 1 0;
+  min-height: 0;
   min-width: 0;
-  min-height: 167px;
-  padding: 25px 8px 0;
-  border: 0;
-  border-radius: 5px;
+}
+.process-panel, .task-panel { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+.process-panel { border-inline-end: 1px solid var(--vscode-panel-border); }
+.device-toolbar, .task-heading { flex: 0 0 36px; gap: 4px; padding: 0 6px; }
+#recording-origin {
+  display: flex;
+  align-items: center;
+  height: 29px;
+  padding: 0 6px;
+  min-width: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--vscode-dropdown-border, var(--vscode-panel-border));
+  border-radius: 4px;
+  background: var(--vscode-dropdown-background);
+  color: var(--vscode-dropdown-foreground);
+}
+.device-toolbar > #tab { flex: 1 1 0; }
+.icon-action { flex: 0 0 26px; width: 26px; height: 26px; padding: 0; color: var(--vscode-icon-foreground); }
+.process-table { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.process-heading, .process-row {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 5ch) minmax(0, 23ch);
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px;
+}
+.process-heading { flex: 0 0 26px; color: var(--vscode-descriptionForeground); border-bottom: 1px solid var(--vscode-panel-border); }
+.process-list, .task-scroll { flex: 1 1 0; min-height: 0; min-width: 0; overflow: auto; overscroll-behavior: contain; }
+.process-list { scrollbar-gutter: stable; }
+.process-heading { scrollbar-gutter: stable; overflow-y: hidden; }
+.process-row { min-height: 26px; cursor: pointer; }
+.process-row > span, .process-heading > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.process-row > span:not(:first-child), .process-heading > span:not(:first-child) { text-align: end; }
+.process-row button {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  padding: 2px 0;
   background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: center;
-  cursor: pointer;
+  text-align: start;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.task:hover { background: #24262a; }
-.task.selected { background: #233558; }
-.task:focus-visible { outline: 2px solid var(--vscode-focusBorder, #6eabff); outline-offset: -2px; }
-.task-icon { display: block; width: 60px; height: 60px; margin-bottom: 12px; }
-.task-title { font-weight: 700; line-height: 21px; }
-.task-subtitle { margin-top: 4px; color: #8c8f95; line-height: 22px; }
-@media (max-width: 820px) {
+.process-row:hover { background: var(--vscode-list-hoverBackground); }
+/* 选中色由整行统一绘制，包名按钮保持透明；悬停不覆盖选中态。 */
+.process-row[aria-selected="true"], .process-row[aria-selected="true"]:hover { background: var(--vscode-list-activeSelectionBackground); color: var(--vscode-list-activeSelectionForeground); }
+.process-row button:not(:disabled):hover { background: transparent; }
+.tasks { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 24px; max-width: 1062px; margin: 16px auto; padding: 0 12px; }
+.task { display: flex; flex-direction: column; align-items: center; min-width: 0; min-height: 148px; padding: 20px 6px 8px; text-align: center; overflow-wrap: anywhere; }
+.task-icon { display: block; width: 60px; max-width: 100%; height: 60px; object-fit: contain; margin-bottom: 10px; }
+.task-title { font-weight: 600; }
+.task-subtitle { margin-top: 4px; color: var(--vscode-descriptionForeground); }
+.task[aria-disabled="true"] .task-subtitle { color: inherit; }
+.controls { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px 6px; border-top: 1px solid var(--vscode-panel-border); }
+.controls label { color: var(--vscode-descriptionForeground); }
+#recording-origin { max-width: 100%; }
+#recording-origin:hover, #recording-origin:open { border-color: var(--vscode-focusBorder); }
+.feedback { flex: 1; min-width: 0; color: var(--vscode-descriptionForeground); overflow-wrap: anywhere; text-align: end; }
+#error { color: var(--vscode-errorForeground); }
+#error:empty { display: none; }
+.recording-actions { display: flex; gap: 4px; margin-inline-start: auto; }
+.recording-actions button, .result button { min-height: 26px; padding: 0 8px; background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); }
+.recording-actions button:not(:disabled):hover, .result button:not(:disabled):hover { background: var(--vscode-toolbar-hoverBackground); }
+.recording-actions button:disabled { color: var(--vscode-disabledForeground); }
+.result-panel { flex: 1 1 auto; min-height: 0; overflow: auto; overflow-wrap: anywhere; }
+.result { margin: 12px; overflow-wrap: anywhere; }
+.result ul { padding-inline-start: 22px; }
+.result h3 { font-size: inherit; }
+.result small { font-size: inherit; color: var(--vscode-descriptionForeground); }
+@supports (appearance: base-select) {
+  body #recording-origin::picker(select) { font: inherit; }
+  #recording-origin > button { display: flex; align-items: center; flex: 1; padding: 0; background: transparent; text-align: start; }
+  #recording-origin > button:hover { background: transparent; }
+  #recording-origin option::before, #recording-origin option::checkmark { display: none; content: none; }
+}
+@media (max-width: 1020px) {
   .tasks { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .process-heading, .process-row { grid-template-columns: minmax(0, 1fr) minmax(0, 4ch) minmax(0, 12ch); }
 }
-@media (max-width: 360px) {
-  .tasks { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 580px) {
+  .profiler-home { grid-template-columns: min(36%, 210px) minmax(0, 1fr); }
+  .process-heading, .process-row { grid-template-columns: minmax(0, 1fr) minmax(0, 4ch) minmax(0, 8ch); gap: 3px; }
+  .task { min-height: 118px; padding-top: 10px; }
+  .task-icon { width: 48px; height: 48px; }
 }

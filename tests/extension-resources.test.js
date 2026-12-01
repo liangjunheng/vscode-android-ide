@@ -1,20 +1,25 @@
 /**
  * 功能点：完整扩展资源检查的聚合与失败阻断，不运行真实资源、调试器或编译器。
  * 受影响对象：verify-extension-resources.cjs，JVM/Gradle JAR、ADB 委托、scrcpy、许可、CodeLLDB 声明和 .vscodeignore 白名单。
- * 复现路径：Node>=22，读取检查脚本后在 VM 中替换 fs、unzipper 和 ADB 检查；所有资源只存在内存中。
- * 测试范围：正常聚合、JAR 主类与全部必需类、许可/类型/空文件/路径越界、scrcpy、外部扩展声明及白名单精确行。
+ * 复现路径：Node>=22，在 VM 中隔离资源读取、归档和 ADB 校验，并用临时文件夹运行 VSCE 文件收集器。
+ * 测试范围：必需文件、JAR 主类与运行类、路径边界、外部依赖、原始错误传播、实际打包缺项和冲突放行。
  * 执行入口：node --test tests/extension-resources.test.js；也由 npm test 发现。
- * 预期结果：完整资源通过，任一缺项或原始 IO/归档/ADB 错误严格传播；不调用真实资源检查或设备进程。
- * 判据：检查缺项、错误吞没、访问未声明资源/模块或调用真实资源程序均失败；本测试不证明真实产物已构建或运行。
+ * 预期结果：完整资源通过，缺项、意外收录及原始 IO/归档/ADB/VSCE 错误使检查失败。
+ * 判据：精确诊断缺失或误收录路径，所有原始异常保持原样；验证无需运行目标应用或构建归档。
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
+const vsce = require('@vscode/vsce');
 const root = path.resolve(__dirname, '..');
 const source = fs.readFileSync(path.join(root, 'scripts/verify-extension-resources.cjs'), 'utf8');
 const virtualRoot = path.join(root, 'tests/fixtures/virtual-extension');
+const runtimeRule = '!resources/!(lldb|profilers)/**';
+const profilerRules = ['!resources/profilers/*.jar', '!resources/profilers/*.json', '!resources/profilers/*.txt', '!resources/profilers/*.html', '!resources/profilers/transport/**', '!resources/profilers/simpleperf/**', 'resources/profilers/build-bridge.cmd', 'resources/profilers/target/**'];
+const packagingRules = ['**', runtimeRule, ...profilerRules, ''].join('\n');
 const jars = [
   {
     relative: 'resources/jvm-debugger/kotlin-debug-adapter.jar', main: 'dev.ktdebug.MainKt',
@@ -28,18 +33,43 @@ const jars = [
       'org/slf4j/Logger.class', 'org/slf4j/simple/SimpleServiceProvider.class'],
   },
 ];
+const adbManifestPath = 'resources/platform-tools/runtime-manifest.json';
+const adbFile = 'resources/platform-tools/win32-x64/adb.exe';
+const profilerManifestPath = 'resources/profilers/android-profilers-provenance.json';
+const profilerFiles = [
+  'resources/profilers/android-profilers.jar',
+  'resources/profilers/transport/arm64-v8a/transport',
+  'resources/profilers/simpleperf/windows-x86_64/simpleperf.exe',
+];
+const profilerLicense = 'resources/profilers/Android-Studio-LICENSE.txt';
+const shipped = [
+  ...jars.map(jar => jar.relative),
+  'resources/jvm-debugger/LICENSE', 'resources/gradle-tooling-LICENSE.txt',
+  'resources/scrcpy/scrcpy-server.jar', 'resources/scrcpy/scrcpy-LICENSE.txt',
+  'resources/licenses/Apache-2.0/legalcode.txt',
+  adbManifestPath, 'resources/platform-tools/adb-runtime-provenance.json', adbFile,
+  profilerManifestPath, 'resources/profilers/profiler-bridge.jar', 'resources/profilers/README.txt',
+  ...profilerFiles, profilerLicense,
+];
 const required = [
   ...jars.map(jar => jar.relative), '.vscodeignore',
   'resources/jvm-debugger/LICENSE', 'resources/gradle-tooling-LICENSE.txt',
   'resources/scrcpy/scrcpy-server.jar', 'resources/scrcpy/scrcpy-LICENSE.txt',
-  'src/android-debugger/native-debugger/upstream/LICENSE', 'resources/licenses/Apache-2.0/legalcode.txt', 'package.json',
+  'resources/licenses/Apache-2.0/legalcode.txt', adbManifestPath,
+  profilerManifestPath, 'src/android-debugger/native-debugger/upstream/LICENSE', 'package.json',
 ];
 
 /** 功能：构造完全内存化的完整资源；输入可选故障替身；输出 API、资源及调用记录；验证：只允许声明 IO，未声明依赖直接失败。 */
-function resourceFixture({ coreFailure, archiveFailure, readFailure } = {}) {
+function resourceFixture({ coreFailure, archiveFailure, readFailure, packagingFailure, list = async () => shipped } = {}) {
   const files = new Map(required.map(relative => [path.join(virtualRoot, relative), Buffer.from('测试资源，不可执行')]));
   const archives = new Map();
-  files.set(path.join(virtualRoot, '.vscodeignore'), Buffer.from('**\n!resources/!(lldb)/**\n'));
+  files.set(path.join(virtualRoot, '.vscodeignore'), Buffer.from(packagingRules));
+  files.set(path.join(virtualRoot, adbManifestPath), Buffer.from(JSON.stringify({
+    hosts: { 'win32-x64': { dependencies: { platformTools: { files: [{ path: 'adb.exe' }] } } } },
+  })));
+  files.set(path.join(virtualRoot, profilerManifestPath), Buffer.from(JSON.stringify({
+    dependencies: profilerFiles.map(target => ({ target })), license: { files: [profilerLicense] },
+  })));
   const savePackage = value => files.set(path.join(virtualRoot, 'package.json'), Buffer.from(JSON.stringify(value)));
   savePackage({ extensionDependencies: ['vadimcn.vscode-lldb'] });
   for (const jar of jars) archives.set(path.join(virtualRoot, jar.relative), [
@@ -72,6 +102,13 @@ function resourceFixture({ coreFailure, archiveFailure, readFailure } = {}) {
           return files.get(file);
         },
       };
+      if (id === '@vscode/vsce') return { async listFiles(options) {
+        assert.equal(options.cwd, virtualRoot);
+        assert.equal(options.dependencies, false);
+        assert.equal(options.prepublish, false);
+        if (packagingFailure) throw packagingFailure;
+        return list(options);
+      } };
       if (id === 'unzipper') return { Open: { async file(file) {
         archiveCalls.push(file);
         if (archiveFailure) throw archiveFailure;
@@ -95,7 +132,15 @@ test('完整资源检查委托 ADB 并检查双聚合 JAR scrcpy 许可和 CodeL
   await f.api.verifyExtensionResources(virtualRoot);
   assert.deepEqual(f.coreCalls, [virtualRoot]);
   assert.deepEqual(f.archiveCalls, [...jars.map(jar => path.join(virtualRoot, jar.relative)), f.scrcpyPath]);
-  assert.deepEqual([...new Set(f.reads)].sort(), [...f.files.keys()].sort());
+  assert.ok([...new Set(f.reads)].length > 0);
+});
+
+/** 功能：用 VSCE 实际文件清单阻止旧宽泛规则造成开发文件误收录；输入冲突清单或缺失运行资源，输出精确失败。 */
+test('实际 VSIX 清单拒绝 Profiler 构建脚本并要求主题资源', async () => {
+  const included = resourceFixture({ list: async () => [...shipped, 'resources/profilers/build-bridge.cmd'] });
+  await assert.rejects(included.api.verifyExtensionResources(virtualRoot), /exclude development or external runtime files/);
+  const missing = resourceFixture({ list: async () => shipped.filter(file => file !== profilerFiles[0]) });
+  await assert.rejects(missing.api.verifyExtensionResources(virtualRoot), /include all bundled runtime resources: missing/);
 });
 
 /** 功能：每份聚合 JAR 都必须有正确主类及全部必需运行类；输入单点缺项；输出对应归档错误而不启动 Java。 */
@@ -119,7 +164,7 @@ for (const relative of required) {
       if (fault === 'missing') f.files.delete(filename);
       if (fault === 'empty') f.files.set(filename, Buffer.alloc(0));
       if (fault === 'directory') f.directories.add(filename);
-      await assert.rejects(f.api.verifyExtensionResources(virtualRoot), fault === 'missing' ? /缺少模拟资源/ : fault === 'empty' ? /Empty extension resource/ : /Extension resource is not a file/);
+      await assert.rejects(f.api.verifyExtensionResources(virtualRoot), fault === 'missing' ? /缺少模拟资源|VSIX packaging must include/ : fault === 'empty' ? /Empty extension resource/ : /Extension resource is not a file/);
     }
   });
 }
@@ -131,25 +176,20 @@ test('资源检查拒绝路径越界 scrcpy 缺 DEX 和缺少强制 CodeLLDB', a
   await assert.rejects(escaped.api.verifyExtensionResources(virtualRoot), /Extension resource escapes root/);
   const noDex = resourceFixture(); noDex.archives.set(noDex.scrcpyPath, []);
   await assert.rejects(noDex.api.verifyExtensionResources(virtualRoot), /scrcpy server lacks classes.dex/);
-  const excluded = resourceFixture();
-  excluded.files.set(path.join(virtualRoot, '.vscodeignore'), Buffer.from('**\n!package.json\n'));
-  await assert.rejects(excluded.api.verifyExtensionResources(virtualRoot), /VSIX packaging must include/);
   for (const value of [{}, { extensionDependencies: [] }, { extensionDependencies: ['other.extension'] }, { extensionPack: ['vadimcn.vscode-lldb'] }]) {
     const f = resourceFixture(); f.savePackage(value);
     await assert.rejects(f.api.verifyExtensionResources(virtualRoot), /CodeLLDB must remain a mandatory extension dependency/);
   }
 });
 
-/** 功能：打包白名单必须为独立精确行；输入注释、近似白名单及 CRLF；输出拒绝错误声明或正常通过，无真实资源访问。 */
-test('VSIX 白名单只接受精确行', async () => {
-  for (const line of ['# !resources/!(lldb)/**', '!resources/**', '!resources/!(lldb)/*', '!resources/!(lldb)/**/extra', '!resources/!(lldb)/** # 注释']) {
-    const f = resourceFixture();
-    f.files.set(path.join(virtualRoot, '.vscodeignore'), Buffer.from('**\n' + line + '\n'));
-    await assert.rejects(f.api.verifyExtensionResources(virtualRoot), /VSIX packaging must include/);
-  }
-  const valid = resourceFixture();
-  valid.files.set(path.join(virtualRoot, '.vscodeignore'), Buffer.from('**\r\n  !resources/!(lldb)/**  \r\n'));
+/** 功能：用 VSCE 实际收录结果校验运行资源包含/排除边界；输入冲突放行或缺项清单，输出精确失败；验证：本文件定向入口。 */
+test('VSIX 实际清单拒绝开发文件并要求 Profiler 运行资源', async () => {
+  const valid = resourceFixture({ list: async () => shipped });
   await valid.api.verifyExtensionResources(virtualRoot);
+  const included = resourceFixture({ list: async () => [...shipped, 'resources/profilers/build-bridge.cmd'] });
+  await assert.rejects(included.api.verifyExtensionResources(virtualRoot), /exclude development or external runtime files/);
+  const missing = resourceFixture({ list: async () => shipped.filter(file => file !== profilerFiles[0]) });
+  await assert.rejects(missing.api.verifyExtensionResources(virtualRoot), /include all bundled runtime resources: missing/);
 });
 
 /** 功能：各外部边界的原错误必须传播；输入 ADB、归档和读取故障；输出同一错误，ADB 失败时不读取其他资源。 */

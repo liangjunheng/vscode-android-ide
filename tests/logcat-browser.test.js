@@ -60,17 +60,18 @@ async function fixture() {
   const source = await fs.readFile(path.join(root, 'src/logcat.ts'), 'utf8');
   const start = source.indexOf('w.html = `'), end = source.indexOf('`;', start);
   assert.ok(start >= 0 && end > start, 'real w.html template found');
-  const html = source.slice(start + 'w.html = `'.length, end)
-    .replace(/<meta\b[^>]*http-equiv="Content-Security-Policy"[^>]*>/gi, '')
-    .replace(/<link\b[^>]*>/gi, '').replace(/<script\b[^>]*src=[^>]*><\/script>/gi, '');
-  assert.ok(!html.includes('${'), 'dynamic resources removed');
   const icons = {};
   for (const name of await fs.readdir(path.join(root, 'media/icons'))) {
     if (name.endsWith('.svg')) icons[name.slice(0, -4)] = await fs.readFile(path.join(root, 'media/icons', name), 'utf8');
   }
+  const html = source.slice(start + 'w.html = `'.length, end)
+    .replace('${deviceSelector}', await deviceSelectorMarkup(icons))
+    .replace(/<meta\b[^>]*http-equiv="Content-Security-Policy"[^>]*>/gi, '')
+    .replace(/<link\b[^>]*>/gi, '').replace(/<script\b[^>]*src=[^>]*><\/script>/gi, '');
+  assert.ok(!html.includes('${'), 'dynamic resources removed');
   const css = await fs.readFile(path.join(root, 'media/logcat/main.css'), 'utf8') + await fs.readFile(path.join(root, 'media/dropdowns.css'), 'utf8')
     + (await fs.readFile(path.join(root, 'media/codicons/codicon.css'), 'utf8')).replace(/url\([^)]*\)/g, 'url(data:font/ttf;base64,' + (await fs.readFile(path.join(root, 'media/codicons/codicon.ttf'))).toString('base64') + ')');
-  const scripts = await Promise.all(['filter.js', 'buffer.js', 'main.js'].map(name => fs.readFile(path.join(root, 'media/logcat', name), 'utf8')));
+  const scripts = [await fs.readFile(path.join(root, 'media/device-selector.js'), 'utf8'), ...await Promise.all(['filter.js', 'buffer.js', 'main.js'].map(name => fs.readFile(path.join(root, 'media/logcat', name), 'utf8')))];
   return { html, icons, css, scripts };
 }
 
@@ -303,6 +304,7 @@ async function browser(t, data, signal) {
   const page = await browserBase(t, data, signal);
   assert.equal(await page.evaluate('window.__hostMessages[0].type'), 'ready');
   await page.post({type:'init',icons:data.icons,mine:['com.browser.fixture'],maxBytes:1048576});
+  await page.post({type:'deviceCatalog',devices:[{serial:'browser-fixture',label:'Browser fixture',state:'device',physical:true}],serial:'browser-fixture'});
   await page.post({type:'devices',serial:'browser-fixture'});
   await page.post({type:'reset'});
   return page;
@@ -1219,17 +1221,18 @@ test('variant capabilities', { skip: !enabled, timeout: 60000 }, async t => {
 });
 
 /**
- * 功能点：Logcat 工具栏从 Format 开始，无设备、变体、Run 或组尾留白。
- * 受影响对象：生产 Logcat 模板、样式、Format、过滤区、计数和设备空态。
- * 复现路径：用 Edge 加载生产资源，切换两种格式和主题、240/283/800/1440px 宽度，模拟设备断开。
- * 测试范围：头部子项、正常内边距、窄屏换行、标签完整、计数对齐、设备空态和宿主消息。
- * 执行入口：LOGCAT_BROWSER=1 node --test --test-name-pattern="Logcat format toolbar" tests/logcat-browser.test.js。
- * 预期结果：Format 紧贴头部原有内边距，过滤区和计数保留，设备状态可更新且不触发构建同步。
- * 判据：结构、几何、空态和零异常断言通过，800px 输出深浅截图。
+ * 功能点：Logcat 在 Format 左侧复用 Device Tools 的设备选择器。
+ * 受影响对象：生产模板、共享设备脚本、下拉样式、Format、过滤区和设备空态。
+ * 复现路径：用 Edge 加载生产资源，投递在线/离线目录，切换格式、主题及 240/283/800/1440px 宽度，并用键盘选择设备。
+ * 测试范围：头部顺序、选择器与 Format 几何、设备名称/状态/图标、原生弹窗、discover/select 单消息和日志空态。
+ * 执行入口：LOGCAT_BROWSER=1 node --test --test-name-pattern="Logcat shared device selector" tests/logcat-browser.test.js。
+ * 预期结果：Logcat 选择器与 Device Tools 使用同一标记、脚本和下拉样式；选择消息准确，运行控件仍不存在。
+ * 判据：DOM、几何、弹窗、主题、消息、空态及页面异常断言全部通过。
  */
-test('Logcat format toolbar starts at the left without removed controls', { skip: !enabled, timeout: 60000 }, async t => {
+test('Logcat shared device selector precedes the format toolbar', { skip: !enabled, timeout: 60000 }, async t => {
   const page = await browser(t, await fixture(), AbortSignal.timeout(45000));
-  assert.deepEqual(await page.evaluate('Array.from(document.querySelector("#header").children, e => e.id)'), ['fmt', 'filter-controls']);
+  assert.deepEqual(await page.evaluate('Array.from(document.querySelector("#header").children, e => e.id)'), ['tab', 'fmt', 'filter-controls']);
+  assert.equal(await page.evaluate("document.querySelector('#dev selectedcontent').textContent"), 'Browser fixture (browser-fixture)');
   assert.equal(await page.evaluate('document.querySelector("#empty").textContent'), 'Waiting for logs...');
   for (const theme of ['dark', 'light']) for (const width of [240, 283, 800, 1440]) {
     await page.viewport(width);
@@ -1242,11 +1245,12 @@ test('Logcat format toolbar starts at the left without removed controls', { skip
         const label = document.querySelector('#fmt selectedcontent');
         return { header: box('header'), inset: parseFloat(getComputedStyle(header).paddingLeft), label: label.textContent,
           fits: label.clientWidth > 0 && label.scrollWidth <= label.clientWidth + 1,
-          format: box('fmt'), filter: box('filterbox'), count: box('count') };
+          device: box('tab'), format: box('fmt'), filter: box('filterbox'), count: box('count') };
       })()`);
-      const { header, inset, label, fits, format, filter, count } = layout;
+      const { header, inset, label, fits, device, format, filter, count } = layout;
       assert.equal(label, value === 'standard' ? 'Standard' : 'Compact');
-      assert.ok(fits && Math.abs(format.left - header.left - inset) < 1, JSON.stringify(layout));
+      assert.ok(Math.abs(device.left - header.left - inset) < 1 && device.height === 28, JSON.stringify(layout));
+      assert.ok(fits && (format.top === device.top ? Math.abs(format.left - device.right - 6) < 1 : format.top >= device.bottom), JSON.stringify(layout));
       assert.equal(format.height, 28);
       assert.equal(filter.height, 28);
       for (const bounds of [format, filter, count]) assert.ok(bounds.width > 0 && bounds.left >= 0 && bounds.right <= width + 1);
@@ -1256,9 +1260,20 @@ test('Logcat format toolbar starts at the left without removed controls', { skip
     }
     if (width === 800) await page.screenshot('logcat-format-toolbar-' + theme);
   }
+  await page.post({ type: 'deviceCatalog', devices: [{ serial: 'browser-fixture', label: 'Browser fixture', state: 'device', physical: true }, { serial: 'offline', label: 'Old phone', state: 'offline', physical: true }, { serial: 'next', label: 'Pixel', state: 'device', physical: false }], serial: 'browser-fixture' });
+  assert.deepEqual(await page.evaluate("[...document.getElementById('dev').options].map(option=>[option.value,option.textContent,option.disabled])"), [
+    ['browser-fixture','Browser fixture (browser-fixture)',false], ['offline','Old phone (offline) (offline)',true], ['next','Pixel (next)',false],
+  ]);
+  const beforeDiscover = await page.evaluate('window.__hostMessages.length');
+  await page.evaluate("document.getElementById('dev').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0}))");
+  assert.deepEqual(await page.evaluate('window.__hostMessages.slice(' + beforeDiscover + ')'), [{ type: 'discoverDevices' }]);
+  await page.evaluate("(()=>{const dev=document.getElementById('dev');dev.value='next';dev.dispatchEvent(new Event('change',{bubbles:true}))})()");
+  assert.deepEqual(await page.evaluate("window.__hostMessages.filter(message=>message.type==='select').at(-1)"), { type: 'select', serial: 'next' });
+  await page.post({ type: 'deviceCatalog', devices: [], serial: '' });
   await page.post({ type: 'devices', serial: '' });
+  assert.equal(await page.evaluate("document.querySelector('#dev selectedcontent').textContent"), 'No devices');
   assert.equal(await page.evaluate('document.querySelector("#empty").textContent'), 'No device connected');
-  assert.deepEqual(await page.evaluate('window.__hostMessages'), [{ type: 'ready' }]);
+  assert.deepEqual(await page.evaluate("window.__hostMessages.filter(message=>!['discoverDevices','select'].includes(message.type))"), [{ type: 'ready' }]);
   assert.deepEqual(await page.evaluate('window.__pageErrors'), []);
 });
 

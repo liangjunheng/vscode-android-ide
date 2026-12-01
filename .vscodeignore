@@ -12,5 +12,13 @@
 !media/*.*
 !media/!(screenshots)/**
 !resources/*.*
-!resources/!(lldb)/**
+!resources/!(lldb|profilers)/**
+!resources/profilers/*.jar
+!resources/profilers/*.json
+!resources/profilers/*.txt
+!resources/profilers/*.html
+!resources/profilers/transport/**
+!resources/profilers/simpleperf/**
+resources/profilers/build-bridge.cmd
+resources/profilers/target/**
 !schemas/**

@@ -62,6 +62,7 @@ the extension MIT license does not replace upstream component terms.
 | `media/codicons/` | [@vscode/codicons](https://github.com/microsoft/vscode-codicons), Copyright Microsoft | Icons CC-BY-4.0, code MIT (see `media/codicons/LICENSE*`) |
 | `media/logcat/fonts/` | [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) | SIL OFL 1.1 (see `media/logcat/fonts/OFL.txt`) |
 | `resources/scrcpy/scrcpy-server.jar` | [scrcpy](https://github.com/Genymobile/scrcpy) 3.3.3, Copyright (C) Genymobile | Apache-2.0 (see `resources/scrcpy/scrcpy-LICENSE.txt`) |
+| `resources/profilers/*` | Android Studio `AI-261.26222.65.2614.16379836` official Profiler JARs, transport/simpleperf binaries and report libraries, Copyright notices retained from the Android Studio distribution | **Restricted pending component-level license review; do not label the standalone payload set Apache-2.0.** See `resources/profilers/README.txt` and `android-profilers-provenance.json` for exact source, SHA-256 and preserved Android Studio license materials. |
 
 Apache-2.0 text: https://www.apache.org/licenses/LICENSE-2.0
 

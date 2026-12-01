@@ -53,12 +53,20 @@ function fixture() {
     setInterval: (fn, ms) => { const id = ++timerId; f.intervals.set(id, { fn, ms }); return id; },
     clearInterval: id => f.intervals.delete(id),
   });
+  const deviceSource = {
+    devices: [], loading: false, listeners: new Set(),
+    deviceCatalog() { return { devices: this.devices, serial: f.selected, loading: this.loading }; },
+    onDeviceCatalogChanged(listener) { this.listeners.add(listener); return { dispose: () => this.listeners.delete(listener) }; },
+    async refreshDeviceCatalog() { for (const listener of this.listeners) listener(); },
+    publish() { for (const listener of this.listeners) listener(); },
+  };
+  f.deviceSource = deviceSource;
   f.provider = new module.exports.LogcatView(path.join(__dirname, '..'), serial => {
     f.selected = serial;
     f.selections.push(serial); return f.selectionPending?.promise;
-  }, () => f.selected);
+  }, deviceSource);
   // 模拟共享目录推送；与生产接线一致，不反向通知目录。
-  f.publishSelection = serial => { f.selected = serial; return f.provider.select(serial, false); };
+  f.publishSelection = async serial => { f.selected = serial; await f.provider.select(serial, false); deviceSource.publish(); };
   // 输入初始宿主可见性，输出真实 resolve 绑定的事件入口；测试直接发事件且不复制生产生命周期逻辑。
   f.resolve = (visible = true) => {
     const messages = [];
