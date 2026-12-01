@@ -6,7 +6,7 @@ import type { Disposable } from 'vscode';
 import type { GradleJavaRuntime } from './gradleJavaHome';
 
 export interface AndroidVariant { modulePath: string; name: string; debuggable: boolean; kind: 'application' | 'library'; buildable: boolean; installable: boolean; }
-export interface VariantTask { path: string; modulePath: string; variant: string; action: 'build' | 'install'; debuggable: boolean; }
+export interface VariantTask { path: string; modulePath: string; variant: string; action: 'assemble' | 'bundle' | 'install'; debuggable: boolean; }
 export interface GradleProjectModel { tasks: string[]; variants: AndroidVariant[]; variantTasks: VariantTask[]; }
 
 /// 功能：为服务响应和持久化缓存提供同一严格变体校验，不推断或转换能力。
@@ -36,46 +36,41 @@ export function validateAndroidVariants(input: unknown): AndroidVariant[] {
   });
 }
 
-/// 功能：为服务与缓存严格校验完整任务身份及 AGP 能力，不从任务名称推断 debuggable。
-/// 输入：未知任务数组和已校验的同次 AGP 变体；空 variant 表示没有唯一关联。
-/// 输出：完整任务数组；缺字段、非法路径/枚举/布尔、重复路径、模块错配及不实能力均抛错。
-/// 验证：tests/gradle-tooling.test.js 的任务共享校验、签名安装、库任务和坏协议用例。
+/// 功能：校验 AGP 提供者上报的任务身份和能力，不解析任务名称。
+/// 输入：任务数组及同次已经校验的变体。
+/// 输出：严格校验后的任务；拒绝未知关联、路径冲突、重复角色和能力矛盾。
+/// 验证：tests/gradle-tooling.test.js 的协议、提供者和非法模型用例。
 export function validateVariantTasks(input: unknown, variants: AndroidVariant[]): VariantTask[] {
   if (!Array.isArray(input)) throw new Error('Invalid Android variant tasks array');
+  const identities = new Map(variants.map(row => [row.modulePath + ':' + row.name, row]));
   const seen = new Set<string>();
-  return Array.from(input, value => {
+  const roles = new Set<string>();
+  const result = Array.from(input, value => {
     const fields = ['path', 'modulePath', 'variant', 'action', 'debuggable'];
     if (value === null || typeof value !== 'object' || Array.isArray(value)
-      || Object.keys(value).some(field => !fields.includes(field))
-      || !fields.every(field => Object.hasOwn(value, field))) throw new Error('Invalid Android variant task');
+      || Object.keys(value).length !== fields.length || !fields.every(field => Object.hasOwn(value, field))) throw new Error('Invalid Android variant task');
     const { path: taskPath, modulePath, variant, action, debuggable } = value;
-    if (typeof modulePath !== 'string' || !modulePath.startsWith(':')
-      || /[/\\<>"?*|\x00-\x1f\x7f]/.test(modulePath)
-      || (modulePath !== ':' && modulePath.slice(1).split(':').some(segment => !segment.trim() || segment === '.' || segment === '..'))
-      || typeof taskPath !== 'string' || /[/\\<>"?*|\x00-\x1f\x7f]/.test(taskPath)
-      || typeof variant !== 'string' || (variant !== '' && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(variant))
-      || (action !== 'build' && action !== 'install') || typeof debuggable !== 'boolean') throw new Error('Invalid Android variant task fields');
+    if (typeof modulePath !== 'string' || typeof taskPath !== 'string' || typeof variant !== 'string'
+      || (action !== 'assemble' && action !== 'bundle' && action !== 'install') || typeof debuggable !== 'boolean') throw new Error('Invalid Android variant task fields');
+    const key = modulePath + ':' + variant;
+    const row = identities.get(key);
+    if (!row || row.modulePath !== modulePath || row.name !== variant) throw new Error('Invalid Android variant task association');
     const prefix = modulePath === ':' ? ':' : modulePath + ':';
     const name = taskPath.slice(prefix.length);
-    if (!taskPath.startsWith(prefix) || !name.trim() || name.includes(':')
-      || name.includes('AndroidTest')
-      || !(action === 'build' ? /^(assemble|bundle).+$/ : /^(install.+|sign2install.*)$/).test(name)) throw new Error('Invalid Android variant task path or action');
-    const moduleVariants = variants.filter(row => row.modulePath === modulePath);
-    if (!name.startsWith('sign2install')) {
-      const matched = moduleVariants.filter(row => {
-        const suffix = row.name.charAt(0).toUpperCase() + row.name.slice(1);
-        return name === 'assemble' + suffix || name === 'bundle' + suffix || (row.kind === 'application' && name === 'install' + suffix);
-      });
-      if (!matched.length || variant !== (matched.length === 1 ? matched[0].name : '')) throw new Error('Invalid Android variant task association');
-    }
-    const associated = moduleVariants.filter(row => row.name === variant);
-    if (!moduleVariants.length || (variant !== '' && associated.length !== 1)
-      || debuggable !== (associated.length === 1 && associated[0].kind === 'application' && associated[0].debuggable)
-      || (action === 'install' && (associated.length ? associated[0].kind !== 'application' : !moduleVariants.some(row => row.kind === 'application')))) throw new Error('Invalid Android variant task capability');
-    if (seen.has(taskPath)) throw new Error('Invalid duplicate Android variant task: ' + taskPath);
+    if (!taskPath.startsWith(prefix) || !name.trim() || name.includes(':') || /[/\<>"?*|\x00-\x1f\x7f]/.test(name)) throw new Error('Invalid Android variant task path');
+    if (debuggable !== (row.kind === 'application' && row.debuggable)
+      || (action !== 'assemble' && row.kind !== 'application')) throw new Error('Invalid Android variant task capability');
+    const role = key + ':' + action;
+    if (seen.has(taskPath) || roles.has(role)) throw new Error('Invalid duplicate Android variant task: ' + taskPath);
     seen.add(taskPath);
+    roles.add(role);
     return { path: taskPath, modulePath, variant, action, debuggable };
   });
+  for (const [key, variant] of identities) {
+    if (variant.buildable !== roles.has(key + ':assemble')) throw new Error('Invalid Android variant build capability does not match task provider: ' + key);
+    if (variant.installable !== roles.has(key + ':install')) throw new Error('Invalid Android variant installation capability does not match task provider: ' + key);
+  }
+  return result;
 }
 
 /// 功能：严格解码协议字段，拒绝 Node.js 宽松 Base64 解码可接受的非法字符或非规范编码。
@@ -109,7 +104,7 @@ export class GradleToolingClient implements Disposable {
   constructor(private readonly extensionPath: string) {}
 
   /// 功能：以共享 JDK 查询真实任务、应用/库变体与独立完整变体任务；更换 JDK 时先关闭旧服务。
-  /// 输入：现有项目根、操作信号、项目 JDK 与 SDK；任一路径变化先关闭旧服务，以规范根核对四字段响应。
+  /// 输入：现有项目根、操作信号、项目 JDK 与 SDK；任一路径变化先关闭旧服务，以规范根核对三字段响应。
   /// 输出：严格校验的 GradleProjectModel；拒绝旧数组协议，取消等待所属请求或旧服务完成，不启动额外进程。
   /// 验证：node --test tests/gradle-tooling.test.js，覆盖复用、JDK 切换、取消、异常及实际工程。
   async query(root: string, signal: AbortSignal, { java }: GradleJavaRuntime, sdk?: string): Promise<GradleProjectModel> {
@@ -135,19 +130,15 @@ export class GradleToolingClient implements Disposable {
             signal.throwIfAborted();
             const parts = line.split('\t');
             if (parts[0] === 'E' && parts.length === 2) throw new Error(decodeField(parts[1]));
-            if (parts[0] !== 'S' || parts.length !== 4 || decodeField(parts[1]) !== canonicalRoot) throw new Error('Invalid Gradle Tooling API response');
-            const tasks = decodeField(parts[2]).split('\n').filter(Boolean);
-            if (tasks.some(task => !/^:(?:[^:\r\n]+:)*[^:\r\n]+$/.test(task))) throw new Error('Invalid Gradle task path');
-            const metadata: unknown = JSON.parse(decodeField(parts[3]));
+            if (parts[0] !== 'S' || parts.length !== 3 || decodeField(parts[1]) !== canonicalRoot) throw new Error('Invalid Gradle Tooling API response');
+            const metadata: unknown = JSON.parse(decodeField(parts[2]));
             if (metadata === null || typeof metadata !== 'object' || Array.isArray(metadata)
               || Object.keys(metadata).length !== 2 || !Object.hasOwn(metadata, 'variants')
               || !Object.hasOwn(metadata, 'variantTasks')) throw new Error('Invalid Gradle variant metadata');
             const { variants: rawVariants, variantTasks: rawVariantTasks } = metadata as { variants: unknown; variantTasks: unknown };
             const variants = validateAndroidVariants(rawVariants);
             const variantTasks = validateVariantTasks(rawVariantTasks, variants);
-            const taskPaths = new Set(tasks);
-            if (variantTasks.some(task => !taskPaths.has(task.path))) throw new Error('Invalid Android variant task missing from Gradle tasks');
-            resolve({ tasks, variants, variantTasks });
+            resolve({ tasks: variantTasks.map(task => task.path), variants, variantTasks });
           } catch (error) { reject(error); }
         },
         reject: error => { finish(); reject(error); },

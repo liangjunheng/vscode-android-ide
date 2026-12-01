@@ -16,6 +16,18 @@ const autoModule = { exports: {} };
 vm.runInNewContext(transformSync(fs.readFileSync(path.join(__dirname, '../src/android-debugger/autoConfig.ts'), 'utf8'), { loader: 'ts', format: 'cjs' }).code, { module: autoModule, exports: autoModule.exports });
 const autoApi = autoModule.exports;
 const tasks = 'app:assembleDebug - APK\n:app:installDebug - install\napp:assembleRelease\napp:installRelease\nassemble - aggregate\napp:test - tests\n';
+// 功能：仅解析测试用的 Gradle tasks 文本夹具，不代表生产协议或推断 AGP 能力。
+// 输入：Gradle tasks 输出文本；输出：去重排序的惯用变体任务路径，不含聚合任务。
+// 验证：node --test tests/android-build.test.js 的文本格式和构建任务回归。
+function parseGradleTasks(text) {
+  const paths = new Set();
+  for (const line of text.split(/\r?\n/)) {
+    const match = /^\s*(:?[\w.-]+(?::[\w.-]+)*)(?:\s+-.*)?\s*$/.exec(line);
+    const task = match && ':' + match[1].replace(/^:/, '');
+    if (task && /:(?:assemble|bundle|install)[\w.-]+$/.test(task)) paths.add(task);
+  }
+  return [...paths].sort();
+}
 // 功能：构造明确的 AGP 能力输入，不从名称推断布尔值。
 // 输入：模块、变体名和真实能力的测试设定；输出：生产协议结构；验证：本文件反名称能力用例。
 function variant(modulePath, name, debuggable, installable = true, kind = 'application', buildable = true) { return { modulePath, name, kind, buildable, debuggable, installable }; }
@@ -24,14 +36,14 @@ const defaultTaskVariants = [variant(':app', 'debug', true), variant(':app', 're
 
 // 功能：仅为测试夹具将显式 AGP 变体与实际标准任务配对，生产控制器不得使用此构造器推导模型。
 // 输入：真实格式任务数组和测试明确指定的 AGP 能力。
-// 输出：存在于输入任务中的独立 assemble/install 元数据，保留 AGP 原名，库调试资格固定为假。
-// 验证：本文件标准任务回归；自定义及无关联任务用例显式提供 variantTasks。
+// 输出：已有任务的 assemble/bundle/install 元数据，不修改变体能力；库调试资格固定为假。
+// 验证：本文件标准任务及能力冲突回归；非典型路径用例显式提供 variantTasks。
 function taskMetadata(tasks, variants) {
   return variants.flatMap(model => {
     const prefix = model.modulePath === ':' ? ':' : model.modulePath + ':';
     const suffix = model.name[0].toUpperCase() + model.name.slice(1);
-    return [['assemble', 'build'], ['install', 'install']].flatMap(([name, action]) => {
-      const taskPath = prefix + name + suffix;
+    return ['assemble', 'bundle', 'install'].flatMap(action => {
+      const taskPath = prefix + action + suffix;
       return tasks.includes(taskPath) ? [{ path: taskPath, modulePath: model.modulePath, variant: model.name, action,
         debuggable: model.kind === 'application' && model.debuggable }] : [];
     });
@@ -291,7 +303,7 @@ function fixture(t, platform = 'linux') {
     // 验证：本文件一次读取、信任边界与重启恢复用例。
     get(key) {
       f.storageReads.push(key);
-      if (key === 'android-ide.gradleProjects.v1') return f.cache;
+      if (key === 'android-ide.agpTaskProviders') return f.cache;
       if (key === 'android-ide.buildSelection') return f.selection;
       throw new Error('Unexpected workspace storage key: ' + key);
     },
@@ -307,7 +319,7 @@ function fixture(t, platform = 'linux') {
         f.selectionWrites.push({ key, value }); f.selection = value;
         return;
       }
-      if (key !== 'android-ide.gradleProjects.v1') throw new Error('Unexpected workspace storage key: ' + key);
+      if (key !== 'android-ide.agpTaskProviders') throw new Error('Unexpected workspace storage key: ' + key);
       if (f.cacheFailure) throw f.cacheFailure;
       f.cacheWrites.push({ key, value }); f.cache = value;
     },
@@ -315,7 +327,7 @@ function fixture(t, platform = 'linux') {
   vscode.workspace.workspaceFolders = [{ uri: { fsPath: root } }];
   f.Cancelled = module.exports.Cancelled;
   f.controller = new module.exports.AndroidBuildController(m => f.messages.push(m), '', f.storage);
-  f.parse = module.exports.parseGradleTasks;
+  f.parse = parseGradleTasks;
   f.action = (action, value, serial) => f.controller.handle({ type: 'buildPanel', action, value }, serial);
   f.last = () => f.messages.at(-1);
   // 功能：销毁旧控制器后以同一工作区存储重建，模拟扩展重启而非复用内存选择。
@@ -649,85 +661,91 @@ test('android-build real task formats and refresh selections', async t => {
   await f.controller.dispose();
 });
 
-// 功能点：真实任务独立显示及执行；受影响对象：buildTargets、execute、metadata、选择和缓存。
-// 复现路径：同一 debug 关联 assemble/install/sign2install，显式选择签名安装，再构建、安装、Run、Debug Launch 和重启。
-// 测试范围：完整名称不裁剪、同变体多个安装不合并、精确安装路径、Build 关联 assemble、原始 AGP 身份和 loading 回显。
+// 功能点：标准 AGP provider 的任意任务路径按元数据角色显示和执行。
+// 受影响对象：buildTargets、Build/Install/Run/Debug Launch、APK 复用、源码查询及选择缓存。
+// 复现路径：显式提供名称与角色相反的任务，选择安装和 bundle 目标，执行各入口后重启。
+// 测试范围：关联 assemble、独立 bundle、标准安装的构建跟踪和 APK 复用、源码原名、加载回显。
 // 执行入口：node --test --test-name-pattern="independent task" tests/android-build.test.js。
-// 预期结果：三条任务各有唯一 ID，所有安装入口执行所选原路径，源码仍读取 debug，持久化重启不改选标准 install。
-// 判据：目标、命令、metadata、选择及快照断言全部匹配；不替代真机验收。
-// 功能：验证签名安装任务不会被标准安装任务替代；输入显式任务元数据；输出完整执行和重启断言。
-// 验证：上述独立任务入口。
-test('android-build independent task targets preserve sign2install path for install run debug and restart', async t => {
+// 预期结果：动作按角色执行原始路径，源码仍使用 debug，重启保留已选 provider。
+// 判据：目标、命令、变体、缓存和快照精确匹配；不替代真机验收。
+test('android-build independent task providers execute by metadata role regardless of their paths', async t => {
   const f = fixture(t);
-  const signed = ':app:sign2installDebug';
-  f.tasks += '\n' + signed;
-  f.variantTasks = [...taskMetadata(f.parse(f.tasks), f.variants), { path: signed, modulePath: ':app', variant: 'debug', action: 'install', debuggable: true }];
+  const assemble = ':app:installArtifact', bundle = ':app:publishArtifact', install = ':app:assembleOnDevice';
+  f.variants = [variant(':app', 'debug', true)];
+  f.toolingTasks = [assemble, bundle, install];
+  f.variantTasks = [
+    { path: assemble, modulePath: ':app', variant: 'debug', action: 'assemble', debuggable: true },
+    { path: bundle, modulePath: ':app', variant: 'debug', action: 'bundle', debuggable: true },
+    { path: install, modulePath: ':app', variant: 'debug', action: 'install', debuggable: true },
+  ];
   await f.controller.initialize();
-  assert.deepEqual(Array.from(f.last().targets, item => item.id), [':app:installDebug', signed, ':app:installRelease', ':app:assembleDebug', ':app:assembleRelease']);
-  assert.deepEqual(Array.from(f.last().targets, item => item.label), ['installDebugApp', 'sign2installDebugApp', 'installReleaseApp', 'assembleDebugApp', 'assembleReleaseApp']);
-  assert.equal(f.last().targets.filter(item => item.variant === 'debug').length, 3);
-  await f.action('target', ':app:installDebug'); await f.action('build');
-  assert.equal(f.calls.at(-1).args[0], ':app:assembleDebug');
-  await f.action('target', signed);
+  assert.deepEqual(Array.from(f.last().targets, ({ id, label, buildable, installable, debuggable }) => [id, label, buildable, installable, debuggable]), [
+    [install, 'assembleOnDeviceApp', true, true, true],
+    [assemble, 'installArtifactApp', true, false, false],
+    [bundle, 'publishArtifactApp', true, false, false],
+  ]);
   const tracked = [];
-  f.controller.inputTracker.isCurrent = () => true;
-  f.controller.inputTracker.runBuild = (root, key, run) => { tracked.push(key); return run(); };
-  fs.writeFileSync(path.join(path.dirname(f.metadata), 'app.apk'), 'debug');
-  fs.writeFileSync(f.metadata, JSON.stringify({ variantName: 'debug', applicationId: 'com.example.app', elements: [{ outputFile: 'app.apk', filters: [] }] }));
+  f.controller.inputTracker.runBuild = (root, key, run) => { tracked.push([root, key]); return run(); };
+  await f.action('target', bundle);
+  await f.action('build'); assert.equal(f.calls.at(-1).args[0], bundle);
+  await f.action('target', install);
   assert.equal(f.last().targetVariant, 'debug');
   assert.equal(f.last().targetBuildable, true); assert.equal(f.last().targetInstallable, true); assert.equal(f.last().targetDebuggable, true);
-  const before = f.calls.length;
-  await f.action('build'); assert.equal(f.calls.at(-1).args[0], ':app:assembleDebug');
-  await f.action('install', undefined, 'phone'); assert.equal(f.calls.at(-1).args[0], signed);
-  await f.action('runApp', undefined, 'phone'); assert.equal(f.calls.at(-2).args[0], signed); await f.action('stop');
-  await f.action('run', undefined, 'phone'); assert.equal(f.calls.at(-2).args[0], signed); await f.action('stop');
+  await f.action('build'); assert.equal(f.calls.at(-1).args[0], assemble);
+  await f.action('install', undefined, 'phone'); assert.equal(f.calls.at(-1).args[0], install);
+  await f.action('runApp', undefined, 'phone'); assert.equal(f.calls.at(-2).args[0], install); await f.action('stop');
+  await f.action('run', undefined, 'phone'); assert.equal(f.calls.at(-2).args[0], install); await f.action('stop');
   await f.action('debugLaunch', undefined, 'phone');
-  assert.equal(f.calls.filter(call => call.args?.[0] === signed).length, 4);
-  assert.deepEqual(tracked, ['app:debug'], '只有显式 assemble 登记标准 APK；自定义安装不登记');
-  assert.equal(f.calls.slice(before).some(call => call.args?.includes(':app:installDebug')), false);
+  assert.equal(f.calls.filter(call => call.args?.[0] === install).length, 4);
+  assert.deepEqual(tracked, Array.from({ length: 6 }, () => [f.root, 'app:debug']));
   await f.action('stop');
+  const apk = path.join(path.dirname(f.metadata), 'app.apk');
+  fs.writeFileSync(apk, 'debug');
+  fs.writeFileSync(f.metadata, JSON.stringify({ variantName: 'debug', applicationId: 'com.example.app', elements: [{ outputFile: 'app.apk', filters: [] }] }));
+  f.controller.inputTracker.isCurrent = () => true;
+  await f.action('install', undefined, 'phone');
+  assert.deepEqual(Array.from(f.calls.at(-1).args), ['-s', 'phone', 'install', '-r', apk]);
   const debugProject = await f.controller.resolveCurrentDebugProject('com.example.app', f.root, new AbortController().signal);
   assert.equal(debugProject.androidVariant, 'debug'); assert.equal(f.modelCalls.at(-1).selection.variant, 'debug');
-  assert.equal(f.selection.targets[0].target, signed);
-  assert.ok(f.cache.projects[0].tasks.includes(signed));
-  assert.ok(f.cache.projects[0].variantTasks.some(item => item.path === signed));
+  assert.equal(f.selection.targets[0].target, install);
+  assert.deepEqual(f.cache.projects[0].tasks, f.toolingTasks);
+  assert.deepEqual(f.cache.projects[0].variantTasks, f.variantTasks);
   await f.reopen();
   const restart = f.controller.initialize();
-  assert.equal(f.last().target, signed); assert.equal(f.last().busy, true);
-  await restart; assert.equal(f.last().target, signed);
+  assert.equal(f.last().target, install); assert.equal(f.last().busy, true);
+  await restart; assert.equal(f.last().target, install);
   await f.controller.dispose();
 });
 
 // 功能点：任务标签无分隔符拼接所属模块或根项目。
 // 受影响对象：buildTargets、runModes 显示标签；实际任务身份、执行与持久化不变。
 // 复现路径：加载 app、嵌套模块及根项目任务，读取目标和运行标签。
-// 测试范围：install/sign2install完整名、嵌套模块、根项目名称、无空格或竖线、实际任务id不变。
+// 测试范围：assemble/install 完整名、嵌套模块、根项目名称、无空格或竖线、实际任务 ID 不变。
 // 执行入口：node --test --test-name-pattern="task display labels" tests/android-build.test.js。
-// 预期结果：installDebugApp、sign2installDebugApp、assembleDebugFeatureDeep，根任务拼接项目名。
+// 预期结果：installDebugApp、assembleDebugApp、assembleDebugFeatureDeep，根任务拼接项目名。
 // 判据：完整标签、任务id和runModes标签逐字符合预期。
 test('android-build task display labels concatenate the owner after the full task name', async t => {
   const f = fixture(t);
   f.variants = [variant(':app', 'debug', true), variant(':feature:deep', 'debug', false, false, 'library'), variant(':', 'debug', true)];
-  f.tasks = ':app:assembleDebug\n:app:installDebug\n:app:sign2installDebug\n:feature:deep:assembleDebug\n:assembleDebug\n:installDebug';
-  f.variantTasks = [...taskMetadata(f.parse(f.tasks), f.variants), { path: ':app:sign2installDebug', modulePath: ':app', variant: 'debug', action: 'install', debuggable: true }];
+  f.tasks = ':app:assembleDebug\n:app:installDebug\n:feature:deep:assembleDebug\n:assembleDebug\n:installDebug';
+  f.variantTasks = taskMetadata(f.parse(f.tasks), f.variants);
   await f.controller.initialize();
   const labels = new Map(Array.from(f.last().targets, target => [target.id, target.label]));
   assert.equal(labels.get(':app:installDebug'), 'installDebugApp');
-  assert.equal(labels.get(':app:sign2installDebug'), 'sign2installDebugApp');
   assert.equal(labels.get(':feature:deep:assembleDebug'), 'assembleDebugFeatureDeep');
   const projectName = path.basename(f.root);
   assert.equal(labels.get(':installDebug'), 'installDebug' + projectName[0].toUpperCase() + projectName.slice(1));
   assert.ok([...labels.values()].every(label => !/[\s|]/.test(label)));
-  await f.action('target', ':app:sign2installDebug');
-  assert.equal(f.last().runModes[0].label, 'sign2installDebugApp');
-  assert.equal(f.selection.targets[0].target, ':app:sign2installDebug');
+  await f.action('target', ':app:assembleDebug');
+  assert.equal(f.last().runModes[0].label, 'assembleDebugApp');
+  assert.equal(f.selection.targets[0].target, ':app:assembleDebug');
   await f.controller.dispose();
 });
 
 // 功能点：按完整 Debug、Installable、Build 和根模块到子模块排列 Variants 选项。
 // 受影响对象：buildTargets、variantCapabilityRank、buildState.targets、默认目标选择和面板原生 select 的选项顺序。
 // 复现路径：提供同一可调试应用的 assemble、bundle、install，及非调试安装和多层模块构建任务，初始化、选择后再刷新。
-// 测试范围：构建任务不借用关联安装/调试徽标，安装任务不借用构建徽标；能力优先、根项目优先、父子模块路径和默认选择保持原规则。
+// 测试范围：构建任务不借用关联安装/调试徽标，安装任务保留已验证的构建能力；能力优先、根项目优先、父子模块路径和默认选择保持原规则。
 // 执行入口：node --test --test-name-pattern="target ordering" tests/android-build.test.js；npm test。
 // 预期结果：先按完整能力，再按根项目、子模块路径和任务 ID 排列，刷新不改变已选择的任务。
 // 判据：初始化及刷新快照的原始任务 ID 顺序和当前选择逐项匹配。
@@ -745,8 +763,6 @@ test('android-build target ordering groups capabilities and root modules before 
     ':installInspect', ':app:assembleRelease', ':app:installDebug', ':assembleInspect',
     ':installRelease', ':assembleBuildOnly', ':alpha:aaa:assembleRelease', ':alpha:assembleRelease', ':app:bundleDebug',
   ].join('\n');
-  f.variantTasks = [...taskMetadata(f.parse(f.tasks), f.variants),
-    { path: ':app:bundleDebug', modulePath: ':app', variant: 'debug', action: 'build', debuggable: true }];
   const expected = [
     ':installInspect', ':app:installDebug', ':installRelease', ':app:installRelease',
     ':assembleBuildOnly', ':assembleInspect', ':assembleRelease', ':alpha:assembleRelease',
@@ -754,7 +770,7 @@ test('android-build target ordering groups capabilities and root modules before 
   ];
   await f.controller.initialize();
   const capabilities = Array.from(f.last().targets, ({ id, debuggable, installable, buildable }) => [id, debuggable, installable, buildable]);
-  assert.deepEqual(capabilities, expected.map((id, index) => [id, index < 2, index < 4, index >= 4]));
+  assert.deepEqual(capabilities, expected.map((id, index) => [id, index < 2, index < 4, true]));
   assert.equal(f.last().target, ':app:assembleDebug');
   assert.equal(f.last().targetDebuggable, true);
   assert.equal(f.last().targetInstallable, true);
@@ -768,62 +784,65 @@ test('android-build target ordering groups capabilities and root modules before 
   await f.controller.dispose();
 });
 
-// 功能点：无唯一 AGP 关联的任务保留独立能力；受影响对象：buildTargets、Build/Install/Run/Debug 和包名读取。
-// 复现路径：应用模块增加无关联 sign2install 任务，选择并调用各操作；不混入未确认的任意自定义构建任务。
-// 测试范围：无关联安装目标 Build 拒绝、Install 精确执行、Run 包名诊断、所有 Debug 拒绝和旧选择失效。
+// 功能点：排除没有 AGP provider 元数据的旧选择；受影响对象：buildTargets、chooseDefault 和 saveSelection。
+// 复现路径：把旧安装路径留在任务全集中但不声明 provider，并用该路径或旧变体 ID 重启。
+// 测试范围：缓存回显、正式发现、显式选择拒绝和标准安装执行。
 // 执行入口：node --test --test-name-pattern="independent task" tests/android-build.test.js。
-// 预期结果：不猜变体和 debuggable，安装不是 Build，旧 variant ID 不被映射成任务 ID。
-// 判据：布尔能力、任务参数、零调试副作用和明确错误断言通过。
-// 功能：验证无关联任务不会获得虚假 AGP 身份；输入真实任务及空 variant；输出能力与执行断言。
-// 验证：上述独立任务入口。
-test('android-build independent task without unique variant builds or installs but never guesses debug metadata', async t => {
-  const f = fixture(t), install = ':app:sign2install';
-  f.tasks += '\n' + install;
-  f.variantTasks = [...taskMetadata(f.parse(f.tasks), f.variants),
-    { path: install, modulePath: ':app', variant: '', action: 'install', debuggable: false }];
-  f.selection = { project: f.root, targets: [{ project: f.root, target: ':app:Debug' }] };
-  await f.controller.initialize(); assert.equal(f.last().target, ':app:assembleDebug');
-  await f.action('target', install);
-  assert.equal(f.last().targetBuildable, false); assert.equal(f.last().targetInstallable, true); assert.equal(f.last().targetDebuggable, false);
-  assert.equal(f.last().targetVariant, ''); assert.equal(f.controller.currentApplicationId(), undefined);
-  const before = f.calls.length;
-  await assert.rejects(f.action('build'), /no associated assemble task/);
-  for (const action of ['debug', 'debugLaunch', 'debugAttach']) await assert.rejects(f.action(action, undefined, 'phone'), /not debuggable according to AGP/);
-  assert.equal(f.calls.length, before); assert.equal(f.debugCalls.length, 0);
-  await f.action('install', undefined, 'phone'); assert.equal(f.calls.at(-1).args[0], install);
-  await assert.rejects(f.action('run', undefined, 'phone'), /no unique AGP variant/);
-  assert.equal(f.calls.at(-1).args[0], install); assert.equal(f.calls.some(call => call.args?.includes('start')), false);
-  assert.equal(f.selection.targets[0].target, install);
-  await f.reopen(); await f.controller.initialize(); assert.equal(f.last().target, install);
+// 预期结果：不回显或执行旧路径；默认目标的安装仍执行标准 provider。
+// 判据：选项目标、任务参数、选择写入次数及拒绝结果符合断言。
+test('android-build independent task excludes saved legacy paths without provider metadata', async t => {
+  const f = fixture(t), legacy = ':app:sign2installDebug';
+  f.variantTasks = taskMetadata(f.parse(tasks), f.variants);
+  f.toolingTasks = [...f.variantTasks.map(item => item.path), legacy];
+  f.cache = { projects: [{ root: f.root, tasks: f.toolingTasks, variants: f.variants, variantTasks: f.variantTasks }] };
+  for (const target of [legacy, ':app:Debug']) {
+    f.selection = { project: f.root, targets: [{ project: f.root, target }] };
+    const loading = f.controller.initialize();
+    assert.equal(f.last().busy, true);
+    assert.equal(f.last().target, ':app:assembleDebug');
+    assert.equal(f.last().targets.some(item => item.id === legacy), false);
+    await loading;
+    assert.equal(f.last().target, ':app:assembleDebug');
+    assert.equal(f.last().targets.some(item => item.id === legacy), false);
+    const before = f.calls.length;
+    await assert.rejects(f.action('target', target), /Invalid target selection/);
+    assert.equal(f.calls.length, before);
+    assert.equal(f.selectionWrites.length, 0);
+    await f.action('install', undefined, 'phone');
+    assert.equal(f.calls.at(-1).args[0], ':app:installDebug');
+    await f.reopen();
+  }
   await f.controller.dispose();
 });
 
 // 功能点：AGP 原名和仅安装目标；受影响对象：metadata、discoverDebugProject、buildTargets 和执行能力。
-// 复现路径：声明以大写开头且包含 Install 的 AGP 原名，只提供两个关联安装任务，写对应 metadata 后查询源码和安装。
-// 测试范围：两个 install 目标不合并、签名任务原名、无 assemble 的 Build 禁止、源码及 metadata 原始身份不删词不改大小写。
+// 复现路径：声明以大写开头且包含 Install 的 AGP 原名，只提供一个安装 provider，写入对应 metadata 后查询源码和安装。
+// 测试范围：无 assemble 时不显示 Build 徽标且禁止 Build，源码及 metadata 使用完整的原始变体名。
 // 执行入口：node --test --test-name-pattern="independent task" tests/android-build.test.js。
 // 预期结果：真实安装任务保持可安装及 AGP 调试资格，无真实 assemble 不能 Build，源码收到完全相同的 AGP name。
 // 判据：目标身份、能力、元数据和精确源码输入全部匹配。
 // 功能：验证只有安装任务时仍可选择且不伪造 Build；输入显式仅安装模型；输出任务身份和源码断言。
 // 验证：上述独立任务入口。
-test('android-build independent task keeps original AGP name and both install targets without inventing assemble', async t => {
-  const f = fixture(t), name = 'QAInstallDebug';
+test('android-build independent task keeps the original AGP name for install without assemble', async t => {
+  const f = fixture(t), name = 'QAInstallDebug', install = ':app:installQAInstallDebug';
   f.variants = [variant(':app', name, true, true, 'application', false)];
-  f.tasks = ':app:installQAInstallDebug\n:app:sign2installQAInstallDebug';
-  f.variantTasks = f.parse(f.tasks).map(task => ({ path: task, modulePath: ':app', variant: name, action: 'install', debuggable: true }));
+  f.tasks = install;
   fs.writeFileSync(f.metadata, JSON.stringify({ variantName: name, applicationId: 'com.example.qa' }));
   await f.controller.initialize();
-  assert.equal(f.last().targets.length, 2);
-  for (const target of f.last().targets) {
-    await f.action('target', target.id);
-    assert.equal(f.last().targetVariant, name); assert.equal(f.last().targetBuildable, false);
-    assert.equal(f.last().targetInstallable, true); assert.equal(f.last().targetDebuggable, true);
-    const before = f.calls.length;
-    await assert.rejects(f.action('build'), /no associated assemble task/); assert.equal(f.calls.length, before);
-    await f.action('install', undefined, 'phone'); assert.equal(f.calls.at(-1).args[0], target.id);
-    const sources = await f.controller.resolveCurrentDebugProject('com.example.qa', f.root, new AbortController().signal);
-    assert.equal(sources.androidVariant, name); assert.equal(f.modelCalls.at(-1).selection.variant, name);
-  }
+  assert.equal(f.last().targets.length, 1);
+  const target = f.last().targets[0];
+  assert.equal(target.id, install);
+  assert.equal(target.buildable, false, '无关联构建任务时不显示 Build 徽标');
+  assert.equal(target.installable, true);
+  assert.equal(target.debuggable, true);
+  await f.action('target', install);
+  assert.equal(f.last().targetVariant, name); assert.equal(f.last().targetBuildable, false);
+  assert.equal(f.last().targetInstallable, true); assert.equal(f.last().targetDebuggable, true);
+  const before = f.calls.length;
+  await assert.rejects(f.action('build'), /no associated assemble task/); assert.equal(f.calls.length, before);
+  await f.action('install', undefined, 'phone'); assert.equal(f.calls.at(-1).args[0], install);
+  const sources = await f.controller.resolveCurrentDebugProject('com.example.qa', f.root, new AbortController().signal);
+  assert.equal(sources.androidVariant, name); assert.equal(f.modelCalls.at(-1).selection.variant, name);
   await f.controller.dispose();
 });
 
@@ -841,10 +860,12 @@ test('android-build independent task cache invalidates missing metadata and reje
   const loading = old.controller.initialize();
   assert.equal(old.last().targets.length, 0); assert.equal(old.last().busy, true);
   await loading; assert.equal(old.last().target, ':app:assembleDebug'); await old.controller.dispose();
-  const row = { path: ':app:assembleDebug', modulePath: ':app', variant: 'debug', action: 'build', debuggable: true };
+  const rows = taskMetadata(parseGradleTasks(tasks), appVariants);
+  const [row, ...rest] = rows;
   for (const malformed of [undefined, null, {}, [null], [row, null], [{ ...row, variant: 'missing' }],
-    [{ ...row, action: 'other' }], [{ ...row, debuggable: false }], [{ ...row, extra: true }], [row, row],
-    [{ ...row, path: ':app:assembleGhost', variant: '' , debuggable: false }]]) {
+    [{ ...row, action: 'build' }], [{ ...row, action: 'other' }], [{ ...row, debuggable: false }], [{ ...row, extra: true }], [row, row],
+    [...rows, { ...row, path: ':app:prepareDebug' }], [{ ...row, path: ':app:assembleGhost' }, ...rest],
+    [{ ...row, path: ':app:assembleGhost', variant: '', debuggable: false }]]) {
     const f = fixture(t);
     f.cache = { projects: [{ ...cachedProject(f.root, f.parse(tasks), appVariants), variantTasks: malformed }] };
     await assert.rejects(f.controller.initialize(), /Invalid .*variant task|missing from Gradle tasks/);
@@ -1011,7 +1032,7 @@ test('android-build initialization without cache loads once and cache read error
   f.hold = false; f.held.stdout.emit('data', Buffer.from(tasks)); f.variants = [variant(':app', 'debug', true)]; f.held.finish();
   await startup;
   assert.equal(f.last().status, 'Ready');
-  assert.equal(f.cacheWrites[0].key, 'android-ide.gradleProjects.v1');
+  assert.equal(f.cacheWrites[0].key, 'android-ide.agpTaskProviders');
   await f.controller.dispose();
   const g = fixture(t);
   g.storage.get = () => { throw new Error('cache read failed'); };

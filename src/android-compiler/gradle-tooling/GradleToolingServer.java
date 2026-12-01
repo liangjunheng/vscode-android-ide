@@ -9,12 +9,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.io.Serializable;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.gradle.tooling.BuildAction;
 import org.gradle.tooling.BuildController;
-import java.util.TreeSet;
 import java.util.LinkedHashMap;
 import java.util.Base64;
 import java.util.concurrent.ExecutorService;
@@ -23,15 +21,14 @@ import java.util.concurrent.TimeUnit;
 import org.gradle.tooling.CancellationTokenSource;
 import org.gradle.tooling.GradleConnector;
 import org.gradle.tooling.ProjectConnection;
-import org.gradle.tooling.model.GradleProject;
-import org.gradle.tooling.model.GradleTask;
+import org.gradle.tooling.model.gradle.BasicGradleProject;
 
 public final class GradleToolingServer {
     private static final String VARIANTS_MARKER = "ANDROID_TOOLS_VARIANTS\t";
-    /// 功能：通过公开构造注入注册逐项目模型，在 Gradle 持有项目状态锁的 buildAll 中读取真实能力和依赖。
-    /// 输入：配置完成后的应用/库 onVariants 记录和任务容器；仅签名安装候选读取真实依赖闭包。
-    /// 输出：按 canonical root 隔离的 {variants, variantTasks}；依赖解析异常直接中止模型请求。
-    /// 验证：tests/gradle-tooling.test.js 的服务夹具、签名安装依赖闭包及可选真实 AGP 入口。
+    /// 功能：通过逐项目模型读取 AGP 变体实际注册的任务。
+    /// 输入：配置完成后的 onVariants 对象及其 AGP 内部任务容器。
+    /// 输出：仅返回 Android 变体及关联任务，不读取依赖图。
+    /// 验证：tests/gradle-tooling.test.js 的任务提供者夹具与真实工程入口。
     private static final String INIT_SCRIPT = """
             import groovy.json.JsonOutput
             import org.gradle.api.Plugin
@@ -52,76 +49,59 @@ public final class GradleToolingServer {
                     registry.register(new ToolingModelBuilder() {
                         boolean canBuild(String name) { name == 'android.tools.gradle.GradleToolingServer$AndroidProjectMetadata' }
                         Object buildAll(String name, Project project) {
-                            def metadata = collectMetadata(project, project.extensions.extraProperties.get('androidToolsVariantRows'))
-                            new AndroidToolsMetadata(JsonOutput.toJson(metadata.variants), JsonOutput.toJson(metadata.variantTasks))
+                            def variants = []
+                            def variantTasks = []
+                            project.rootProject.allprojects.each { owner ->
+                                def ownerRows = owner.extensions.extraProperties.has('androidToolsVariantRows')
+                                    ? owner.extensions.extraProperties.get('androidToolsVariantRows') : []
+                                def metadata = collectMetadata(owner, ownerRows)
+                                variants.addAll(metadata.variants)
+                                variantTasks.addAll(metadata.variantTasks)
+                            }
+                            new AndroidToolsMetadata(JsonOutput.toJson(variants), JsonOutput.toJson(variantTasks))
                         }
                     })
                 p.pluginManager.withPlugin('com.android.application') {
                     def components = p.extensions.getByName('androidComponents')
                     components.onVariants(components.selector().all()) { v ->
-                        rows.add([project: p, modulePath: p.path, name: v.name, debuggable: v.debuggable, kind: 'application'])
+                        rows.add([variant: v, kind: 'application'])
                     }
                 }
                 p.pluginManager.withPlugin('com.android.library') {
                     def components = p.extensions.getByName('androidComponents')
                     components.onVariants(components.selector().all()) { v ->
-                        rows.add([project: p, modulePath: p.path, name: v.name, debuggable: v.debuggable, kind: 'library'])
+                        rows.add([variant: v, kind: 'library'])
                     }
                 }
                 }
-                // 功能：在目标项目的模型构建上下文读取依赖；异常直接向客户端传播，不执行任何任务。
+                // 功能：读取 AGP 已注册的任务提供者，不求值任务、不按名称匹配。
+                // 输入：已完成配置的项目和 AGP 主变体；库的打包任务属于 assemble 流程。
+                // 输出：变体能力、准确任务路径和任务用途；接口异常直接传播。
+                // 验证：tests/gradle-tooling.test.js 的任务提供者夹具与真实工程入口。
                 static Map collectMetadata(Project project, List rows) {
                     def variants = []
                     def variantTasks = new TreeMap()
                     def modulePath = project.path
-                    def moduleRows = rows
-                    def taskNames = project.tasks.names
                     def prefix = modulePath == ':' ? ':' : modulePath + ':'
-                    def producers = [:]
-                    moduleRows.each { row ->
-                        def suffix = row.name.substring(0, 1).toUpperCase() + row.name.substring(1)
-                        variants.add([modulePath: modulePath, name: row.name, debuggable: row.debuggable, kind: row.kind,
-                                      buildable: taskNames.contains('assemble' + suffix),
-                                      installable: row.kind == 'application' && taskNames.contains('install' + suffix)])
-                        // 精确路径索引同时保留碰撞身份；不读取常规任务实例或序列化 Project/Variant。
-                        ['package', 'assemble', 'bundle', 'install'].each { verb ->
-                            def name = verb + suffix
-                            if (taskNames.contains(name) && !name.contains('AndroidTest')) {
-                                def taskPath = prefix + name
-                                if (!producers.containsKey(taskPath)) producers[taskPath] = []
-                                producers[taskPath].add(row)
+                    rows.each { row ->
+                        def variant = row.variant
+                        def container = variant.taskContainer
+                        def application = row.kind == 'application'
+                        def assemble = container.assembleTask
+                        def bundle = application ? container.bundleTask : null
+                        def install = application ? container.installTask : null
+                        variants.add([modulePath: modulePath, name: variant.name, debuggable: variant.debuggable,
+                                      kind: row.kind, buildable: assemble != null, installable: install != null])
+                        [assemble: assemble, bundle: bundle, install: install].each { role, provider ->
+                            if (provider != null) {
+                                def taskPath = prefix + provider.name
+                                def task = [path: taskPath, modulePath: modulePath, variant: variant.name,
+                                            action: role, debuggable: application && variant.debuggable]
+                                if (variantTasks.putIfAbsent(taskPath, task) != null) {
+                                    throw new IllegalStateException('Duplicate Android variant task provider: ' + taskPath)
+                                }
                             }
                         }
-                    }
-                    // 功能：仅将唯一关联的应用 raw debuggable 转为任务能力；完整原任务名不裁剪。
-                    def addTask = { name, action, associated ->
-                        def unique = associated.size() == 1 ? associated.first() : null
-                        variantTasks[prefix + name] = [path: prefix + name, modulePath: modulePath,
-                            variant: unique == null ? '' : unique.name, action: action,
-                            debuggable: unique != null && unique.kind == 'application' && unique.debuggable]
-                    }
-                    producers.each { taskPath, associated ->
-                        def name = taskPath.substring(prefix.length())
-                        if (name.startsWith('assemble') || name.startsWith('bundle')) addTask(name, 'build', associated)
-                        if (name.startsWith('install') && associated.every { it.kind == 'application' }) addTask(name, 'install', associated)
-                    }
-                    taskNames.findAll { name -> moduleRows.any { it.kind == 'application' } &&
-                            name.startsWith('sign2install') && !name.contains('AndroidTest') }.each { name ->
-                        // 仅签名链中间节点需要读取依赖；真实 AGP producer 是关联终点，不再进入其编译/资源图，也不读取其他项目依赖。按实例 visited 防止循环。
-                        def pending = [project.tasks.named(name).get()]
-                        def visited = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap())
-                        def associated = [:]
-                        while (!pending.isEmpty()) {
-                            def task = pending.remove(pending.size() - 1)
-                            if (!visited.add(task) || task.project != project) continue
-                            def identities = producers[task.path]
-                            if (identities != null) {
-                                identities.each { row -> associated[row.name] = row }
-                                continue
-                            }
-                            pending.addAll(task.taskDependencies.getDependencies(task))
-                        }
-                        addTask(name, 'install', associated.values().toList())
                     }
                     return [variants: variants, variantTasks: variantTasks.values().toList()]
                 }
@@ -150,44 +130,23 @@ public final class GradleToolingServer {
 
     /// 功能：同次 BuildAction 顺序请求通用模型及各项目自定义模型，由 Gradle 管理每次 buildAll 的项目锁。
     /// 输入：同一构建的控制器；输出仅可序列化路径和 JSON，不携带 Project、Variant 或任务实例。
-    /// 验证：tests/gradle-tooling.test.js 的真实签名依赖、失败传播和 Android 工程入口。
+    /// 验证：tests/gradle-tooling.test.js 的任务提供者、失败传播和 Android 工程入口。
     private static final class QueryAction implements BuildAction<QueryResult> {
         @Override public QueryResult execute(BuildController controller) {
-            GradleProject project = controller.getModel(GradleProject.class);
-            QueryResult result = new QueryResult();
-            collect(project, result.tasks);
-            collectMetadata(controller, project, result);
-            return result;
-        }
-
-        /// 功能：按通用项目树逐一请求目标项目模型，合并 JSON 数组内容，保留完整模块身份。
-        private static void collectMetadata(BuildController controller, GradleProject project, QueryResult result) {
-            AndroidProjectMetadata metadata = controller.getModel(project, AndroidProjectMetadata.class);
-            result.variants.add(metadata.getVariantsJson());
-            result.variantTasks.add(metadata.getVariantTasksJson());
-            for (GradleProject child : project.getChildren()) collectMetadata(controller, child, result);
+            BasicGradleProject root = controller.getBuildModel().getRootProject();
+            AndroidProjectMetadata metadata = controller.getModel(root, AndroidProjectMetadata.class);
+            return new QueryResult(metadata.getVariantsJson(), metadata.getVariantTasksJson());
         }
     }
 
     private static final class QueryResult implements Serializable {
-        final TreeSet<String> tasks = new TreeSet<>();
-        final List<String> variants = new ArrayList<>();
-        final List<String> variantTasks = new ArrayList<>();
-
-        /// 功能：合并各项目已序列化的 JSON 数组；输入不经过字符串名称推断，输出四字段协议元数据。
-        String metadataJson() {
-            return "{\"variants\":" + mergeArrays(variants) + ",\"variantTasks\":" + mergeArrays(variantTasks) + "}";
+        final String variantsJson;
+        final String variantTasksJson;
+        QueryResult(String variantsJson, String variantTasksJson) {
+            this.variantsJson = variantsJson;
+            this.variantTasksJson = variantTasksJson;
         }
-
-        private static String mergeArrays(List<String> arrays) {
-            List<String> contents = new ArrayList<>();
-            for (String array : arrays) {
-                if (!array.startsWith("[") || !array.endsWith("]")) throw new IllegalStateException("Invalid project metadata array");
-                String content = array.substring(1, array.length() - 1);
-                if (!content.isEmpty()) contents.add(content);
-            }
-            return "[" + String.join(",", contents) + "]";
-        }
+        String metadataJson() { return "{\"variants\":" + variantsJson + ",\"variantTasks\":" + variantTasksJson + "}"; }
     }
     private final Map<String, ProjectConnection> connections = new LinkedHashMap<>();
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -236,7 +195,7 @@ public final class GradleToolingServer {
 
     /// 功能：复用 canonical root 连接，在同一次模型请求中取得通用任务、应用/库变体及独立完整变体任务，结束后删除临时脚本。
     /// 输入：含 Wrapper 的项目目录、本次取消源及用于启动此服务的 JDK/项目 SDK 环境。
-    /// 输出：用同一 JDK 与显式进程环境请求模型，返回四字段成功协议或异常协议；原始异常及清理错误写入日志。
+    /// 输出：用同一 JDK 与显式进程环境请求模型，返回三字段成功协议或异常协议；原始异常及清理错误写入日志。
     /// 验证：tests/gradle-tooling.test.js 的真实模型刷新、buildSrc 隔离、取消、失败恢复及 Android 工程入口。
     private void query(String root, CancellationTokenSource source) {
         String response;
@@ -265,7 +224,7 @@ public final class GradleToolingServer {
                     System.err.writeBytes(captured.toByteArray());
                 }
                 readVariants(captured.toString(StandardCharsets.UTF_8), canonicalRoot);
-                response = "S\t" + encode(canonicalRoot) + "\t" + encode(String.join("\n", model.tasks)) + "\t" + encode(model.metadataJson());
+                response = "S\t" + encode(canonicalRoot) + "\t" + encode(model.metadataJson());
             }
         } catch (Throwable error) {
             error.printStackTrace(System.err);
@@ -301,12 +260,6 @@ public final class GradleToolingServer {
 
     // 取消当前模型操作但保留服务所有权；下一次查询必须等待当前响应完成。
     private synchronized void cancel() { if (cancellation != null) cancellation.cancel(); }
-
-    // 只读取Gradle通用任务路径，递归保留模块身份；不访问AGP类或推测未注册任务。
-    private static void collect(GradleProject project, TreeSet<String> tasks) {
-        for (GradleTask task : project.getTasks()) tasks.add(task.getPath());
-        for (GradleProject child : project.getChildren()) collect(child, tasks);
-    }
 
     private static String encode(String value) { return Base64.getUrlEncoder().withoutPadding().encodeToString(value.getBytes(StandardCharsets.UTF_8)); }
     private static String decode(String value) { return new String(Base64.getUrlDecoder().decode(value), StandardCharsets.UTF_8); }

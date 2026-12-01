@@ -30,7 +30,7 @@ interface LaunchedApp { serial: string; packageName: string; cwd: string; }
 interface Operation { controller: AbortController; done: Promise<void>; action?: string; debugCleanup?: Promise<void>; stopDebugSession?: (destroy: boolean) => Promise<void>; app?: LaunchedApp; appStart?: Promise<void>; }
 interface OwnedProcess { child: ChildProcess; closed: Promise<void>; termination?: Promise<void>; }
 interface GradleProjectCache { projects: { root: string; tasks: string[]; variants: AndroidVariant[]; variantTasks: VariantTask[] }[]; }
-const GRADLE_CACHE_KEY = 'android-ide.gradleProjects.v1';
+const GRADLE_CACHE_KEY = 'android-ide.agpTaskProviders';
 interface BuildSelection { project: string; targets: { project: string; target: string }[]; }
 const BUILD_SELECTION_KEY = 'android-ide.buildSelection';
 
@@ -91,49 +91,32 @@ export class Cancelled extends Error {
   constructor() { super('Operation cancelled'); }
 }
 
-// 功能：解析真实任务输出并规范化模块路径。
-// 输入：Gradle tasks 的文本输出；输出：去重排序后的 assemble/bundle/install/sign2install 任务路径，不构造不存在的任务。
-// 验证：node --test tests/android-build.test.js，覆盖任务格式和默认变体选择。
-export function parseGradleTasks(text: string): string[] {
-  const tasks = new Set<string>();
-  for (const line of text.split(/\r?\n/)) {
-    const match = /^\s*(:?[\w.-]+(?::[\w.-]+)*)(?:\s+-.*)?\s*$/.exec(line);
-    const task = match && ':' + match[1].replace(/^:/, '');
-    if (task && /:(?:(?:assemble|bundle|install)[\w.-]+|sign2install[\w.-]*)$/.test(task)) tasks.add(task);
-  }
-  return [...tasks].sort();
-}
-
-// 功能：按完整真实任务建立独立目标，AGP 变体只提供唯一关联身份和能力，不合并 assemble/install/sign2install。
-// 输入：同次任务、AGP 变体及 variantTasks；所有关联任务必须存在于任务全集。
-// 输出：每任务一个目标；标签为完整任务名拼接首字母大写的模块/根项目名，无空格及竖线；执行始终保留原任务路径。
-// 验证：node --test tests/android-build.test.js，覆盖签名安装、任务不合并、库、无关联、缓存一致性和选择重启。
+// 功能：按 AGP 提供者的用途构造独立目标，不从变体名生成任务路径。
+// 输入：同次变体与已注册的关联任务；所有任务必须存在于模型路径集合。
+// 输出：原始任务 ID、显示名称及工具栏动作所用的真实关联路径。
+// 验证：node --test tests/android-build.test.js，覆盖任务不合并、库、缓存和选择重启。
 function buildTargets(project?: Project): Target[] {
   if (!project) return [];
   const variants = validateAndroidVariants(project.variants);
   const tasks = validateVariantTasks(project.variantTasks, variants);
   const paths = new Set(project.tasks);
   if (tasks.some(task => !paths.has(task.path))) throw new Error('Android variant task missing from Gradle tasks');
-  const associations = new Map<string, { model: AndroidVariant; assemble: string; install: string }>();
-  for (const model of variants) {
-    const suffix = model.name[0].toUpperCase() + model.name.slice(1);
-    const prefix = model.modulePath === ':' ? ':' : model.modulePath + ':';
-    const assemble = prefix + 'assemble' + suffix;
-    const install = prefix + 'install' + suffix;
-    if (model.buildable !== paths.has(assemble)) throw new Error('Android variant build capability does not match Gradle tasks: ' + assemble);
-    if (model.installable !== (model.kind === 'application' && paths.has(install))) throw new Error('Android variant installation capability does not match Gradle tasks: ' + install);
-    associations.set(prefix + model.name, { model, assemble: model.buildable ? assemble : '', install: model.installable ? install : '' });
+  const associations = new Map(variants.map(model => [model.modulePath + ':' + model.name, { model, assemble: '', install: '' }]));
+  for (const task of tasks) {
+    const row = associations.get(task.modulePath + ':' + task.variant)!;
+    if (task.action === 'assemble') row.assemble = task.path;
+    if (task.action === 'install') row.install = task.path;
   }
   return tasks.map(task => {
     const module = task.modulePath === ':' ? '' : task.modulePath.slice(1);
     const prefix = task.modulePath === ':' ? ':' : task.modulePath + ':';
-    const associated = task.variant ? associations.get(prefix + task.variant) : undefined;
-    const assemble = task.action === 'build' ? task.path : associated?.assemble || '';
-    const install = task.action === 'install' ? task.path : associated?.install || '';
+    const associated = associations.get(task.modulePath + ':' + task.variant)!;
+    const assemble = task.action === 'bundle' ? task.path : associated.assemble;
+    const install = associated.install;
     const owner = module || project.label;
     const ownerSuffix = owner.split(/[:\s]+/).filter(Boolean).map(part => part[0].toUpperCase() + part.slice(1)).join('');
     return { id: task.path, label: task.path.slice(prefix.length) + ownerSuffix, module, variant: task.variant,
-      task: task.path, action: task.action, kind: associated?.model.kind, buildable: !!assemble,
+      task: task.path, action: task.action, kind: associated.model.kind, buildable: !!assemble,
       debuggable: task.debuggable, installable: !!install, assemble, install };
   }).sort((a, b) => a.id.localeCompare(b.id));
 }
@@ -141,21 +124,20 @@ function buildTargets(project?: Project): Target[] {
 type VariantOption = Pick<Target, 'id' | 'label' | 'module' | 'task' | 'variant' | 'kind' | 'buildable' | 'debuggable' | 'installable'>;
 
 // 功能：按选项本身的能力分组，依次为 Debug、Installable、Build。
-// 输入：已投影为任务自身能力的选项，不包含工具栏借用关联任务的能力。
+// 输入：已经生成弹窗徽标属性的选项。
 // 输出：用于弹窗排序的优先级。
 // 验证：node --test --test-name-pattern="target ordering|installation capability" tests/android-build.test.js。
 function variantCapabilityRank(option: VariantOption): number {
   return option.debuggable ? 0 : option.installable ? 1 : 2;
 }
 
-// 功能：按选项自身任务类型生成徽标和筛选数据，再按能力、根项目、模块路径排序。
-// 输入：已按任务 ID 排序的正式目标；AGP 调试能力仅用于安装任务的 Debug 标记。
-// 输出：构建任务仅标记 Build，安装任务标记 Installable，可调试的安装任务同时标记 Debug；不修改工具栏和执行所用目标。
+// 功能：生成弹窗徽标和筛选数据，再按能力、根项目、模块路径排序。
+// 输入：已按任务 ID 排序的正式目标及其已校验的构建能力、任务类型和 AGP 调试属性。
+// 输出：保留 Build 属性；只有安装任务标记 Installable，且仅在可调试时标记 Debug；不修改执行目标。
 // 验证：node --test --test-name-pattern="target ordering|installation capability|independent task" tests/android-build.test.js；node --test --test-name-pattern="variant capabilities" tests/build-panel-ui.test.js。
 function orderVariantOptions(targets: Target[]): VariantOption[] {
-  return targets.map(({ id, label, module, task, variant, kind, action, debuggable }) => ({
-    id, label, module, task, variant, kind,
-    buildable: action === 'build',
+  return targets.map(({ id, label, module, task, variant, kind, action, buildable, debuggable }) => ({
+    id, label, module, task, variant, kind, buildable,
     installable: action === 'install',
     debuggable: action === 'install' && debuggable,
   })).sort((a, b) => variantCapabilityRank(a) - variantCapabilityRank(b)
@@ -688,10 +670,10 @@ export class AndroidBuildController implements vscode.Disposable {
   // 功能：按明确的任务和产物条件选择安装通道，不在安装失败后重试另一通道。
   // 输入：已验证在线设备、项目和可安装目标；只有标准 AGP 安装任务可用单一通用 APK 直接安装。
   // 输出：完成一次 ADB 或原 Gradle 任务安装，保留自定义安装任务语义。
-  // 验证：node --test --test-name-pattern="APK reuse|sign2install|operation output" tests/android-build.test.js。
+  // 验证：node --test --test-name-pattern="APK reuse|operation output" tests/android-build.test.js。
   private async installTarget(operation: Operation, project: Project, target: Target, serial: string): Promise<void> {
     const variantKey = target.module + ':' + target.variant;
-    const standard = target.kind === 'application' && target.variant && target.install === (target.module ? ':' + target.module : '') + ':install' + target.variant[0].toUpperCase() + target.variant.slice(1);
+    const standard = target.kind === 'application';
     const file = standard && this.inputTracker.isCurrent(project.root, variantKey) ? reusableApk(apkMetadataFor(project, target)) : undefined;
     if (file) {
       this.log('[阶段] 复用所选变体 APK：' + file + '\n');
