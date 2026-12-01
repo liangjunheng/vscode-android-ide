@@ -442,8 +442,8 @@ test('variant full names', () => {
 /**
  * 功能点：变体能力决定尾图标、交集筛选及运行调试状态，不按名称猜测。
  * 受影响对象：initBuildPanel、变体元数据、能力按钮、原生 option、Run/Launch/Attach 及共享 CSS。
- * 复现路径：Node>=22 执行真实脚本，投递四种调试/安装组合、库原始能力冲突和缺失字段，输入关键词、切换按钮并更新快照。
- * 测试范围：严格 true、尾图标顺序和固定列标识、无文本图标、能力 AND 文本、完整 keydown/keyup、重复键、Tab/Escape、零消息、生命周期和无设备运行状态。
+ * 复现路径：Node>=22 执行真实脚本，投递任务名与能力相反的 assembleRelease、installDebug，以及其他能力组合、库冲突和缺失字段，再操作筛选。
+ * 测试范围：徽标与筛选只看属性而非任务名前缀或后缀、严格 true、图标固定列、能力 AND 文本、键盘隔离、零消息、生命周期和无设备运行状态。
  * 执行入口：node --test --test-name-pattern="variant capabilities" tests/build-panel-ui.test.js。
  * 预期结果：仅支持能力显示图标，三个能力各占与搜索按钮对应的固定列，库禁调试安装，筛选不提交选择；页面不产生 Build/Install 动作，Run 不借用停止语义。
  * 判据：结构、列标识、能力组合、事件与精确消息全部匹配；原生克隆、中心对齐、命中区和鼠标行为由浏览器同名单功能入口覆盖。
@@ -451,10 +451,10 @@ test('variant full names', () => {
 test('variant capabilities', () => {
   const f = fixture(), target = f.get('build-target'), input = f.get('build-target-search');
   const targets = [
-    { id: ':app:BothRelease', label: '应用 | Both Release', kind: 'application', buildable: true, debuggable: true, installable: true },
+    { id: ':app:assembleRelease', label: '应用 | assembleRelease', kind: 'application', buildable: true, debuggable: true, installable: true },
     { id: ':app:DebugOnly', label: '应用 | Debug only', kind: 'application', buildable: true, debuggable: true, installable: false },
     { id: ':app:InstallOnly', label: '应用 | Install only', kind: 'application', buildable: true, debuggable: false, installable: true },
-    { id: ':app:NeitherDebug', label: '应用 | Neither Debug', kind: 'application', buildable: true, debuggable: false, installable: false },
+    { id: ':app:installDebug', label: '应用 | installDebug', kind: 'application', buildable: true, debuggable: false, installable: false },
     { id: ':lib:RawDebug', label: '库 | Raw Debug', kind: 'library', buildable: true, debuggable: true, installable: true },
     { id: ':app:None', label: '应用 | None', kind: 'application', buildable: false, debuggable: false, installable: false },
     { id: ':app:MissingDebug', label: '应用 | Missing Debug', kind: 'application' },

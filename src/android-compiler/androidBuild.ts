@@ -138,20 +138,27 @@ function buildTargets(project?: Project): Target[] {
   }).sort((a, b) => a.id.localeCompare(b.id));
 }
 
-// 功能：按最高能力归类 Variants 选项，依次为可调试、可安装、仅可构建。
-// 输入：已校验的目标；目标至少可构建或可安装。
-// 输出：用于展示排序的能力优先级，不改变目标能力。
-// 验证：node --test --test-name-pattern="target ordering" tests/android-build.test.js。
-function variantCapabilityRank(target: Target): number {
-  return target.debuggable ? 0 : target.installable ? 1 : 2;
+type VariantOption = Pick<Target, 'id' | 'label' | 'module' | 'task' | 'variant' | 'kind' | 'buildable' | 'debuggable' | 'installable'>;
+
+// 功能：按选项本身的能力分组，依次为 Debug、Installable、Build。
+// 输入：已投影为任务自身能力的选项，不包含工具栏借用关联任务的能力。
+// 输出：用于弹窗排序的优先级。
+// 验证：node --test --test-name-pattern="target ordering|installation capability" tests/android-build.test.js。
+function variantCapabilityRank(option: VariantOption): number {
+  return option.debuggable ? 0 : option.installable ? 1 : 2;
 }
 
-// 功能：先按能力排列 Variants 选项，同组根项目在前，子模块按 Gradle 路径字典序排列。
-// 输入：由 buildTargets 生成的选项；空模块表示根项目，已有任务 ID 顺序用作同模块的次序。
-// 输出：排序后的副本；默认目标和执行路径仍使用原始目标列表。
-// 验证：node --test --test-name-pattern="target ordering" tests/android-build.test.js。
-function orderVariantOptions(targets: Target[]): Target[] {
-  return [...targets].sort((a, b) => variantCapabilityRank(a) - variantCapabilityRank(b)
+// 功能：按选项自身任务类型生成徽标和筛选数据，再按能力、根项目、模块路径排序。
+// 输入：已按任务 ID 排序的正式目标；AGP 调试能力仅用于安装任务的 Debug 标记。
+// 输出：构建任务仅标记 Build，安装任务标记 Installable，可调试的安装任务同时标记 Debug；不修改工具栏和执行所用目标。
+// 验证：node --test --test-name-pattern="target ordering|installation capability|independent task" tests/android-build.test.js；node --test --test-name-pattern="variant capabilities" tests/build-panel-ui.test.js。
+function orderVariantOptions(targets: Target[]): VariantOption[] {
+  return targets.map(({ id, label, module, task, variant, kind, action, debuggable }) => ({
+    id, label, module, task, variant, kind,
+    buildable: action === 'build',
+    installable: action === 'install',
+    debuggable: action === 'install' && debuggable,
+  })).sort((a, b) => variantCapabilityRank(a) - variantCapabilityRank(b)
     || Number(a.module !== '') - Number(b.module !== '')
     || a.module.localeCompare(b.module));
 }
@@ -389,19 +396,19 @@ export class AndroidBuildController implements vscode.Disposable {
 
   // 功能：发布并保存两侧共用的项目、变体及操作能力快照。
   // 输入：已校验模型和操作状态；仅 JDK 失败允许修改配置。
-  // 输出：快照保留原始诊断和可操作标记，并按弹窗规则输出目标；不改变当前目标或用错误文字推断按钮显示。
+  // 输出：targets 按选项自身任务能力排序和标记；target* 保留当前目标的组合执行能力，诊断原样发布。
   // 验证：node --test tests/android-build.test.js tests/build-panel-ui.test.js。
   private state(status: string, error?: string, canEditGradleJavaHome = false): void {
     const projects = this.cachedProjects ?? this.projects;
     const project = projects.find(p => p.id === this.projectId);
-    const targets = orderVariantOptions(buildTargets(project));
+    const targets = buildTargets(project);
     const target = targets.find(item => item.id === this.targetId);
     const applicationLabel = target?.label || project?.label || 'Application';
     const runModes = getAndroidDebugConfigurations().map((config, index) => ({ id: 'debug-' + index, label: config.name, action: 'debug' as const }));
     const busy = !this.stopping && !!this.operation && !this.operation.controller.signal.aborted;
     const gradleLoading = busy && this.operation?.action === 'refresh';
     this.snapshot = { type: 'buildState', projects: projects.map(p => ({ id: p.id, label: p.label })), project: this.projectId,
-      targets, target: this.targetId, targetVariant: target?.variant, targetBuildable: target?.buildable === true, targetDebuggable: target?.debuggable === true, targetInstallable: target?.installable === true, runMode: this.runModeId, runModes: [{ id: 'run', label: applicationLabel, action: 'run' as const }, ...runModes], activeAction: this.activeAction === 'runApp' ? 'run' : this.activeAction, toolbarAction: this.activeAction === 'run' ? undefined : this.activeAction, operationAction: this.operation?.action, busy, stopping: !!this.stopping || this.cleanupPending, cleanupFailed: this.cleanupPending, gradleLoading, running: !this.stopping && (!!this.debugSession || (!busy && !!this.launched)), status, ...(error ? { error, ...(canEditGradleJavaHome ? { canEditGradleJavaHome: true } : {}) } : {}) };
+      targets: orderVariantOptions(targets), target: this.targetId, targetVariant: target?.variant, targetBuildable: target?.buildable === true, targetDebuggable: target?.debuggable === true, targetInstallable: target?.installable === true, runMode: this.runModeId, runModes: [{ id: 'run', label: applicationLabel, action: 'run' as const }, ...runModes], activeAction: this.activeAction === 'runApp' ? 'run' : this.activeAction, toolbarAction: this.activeAction === 'run' ? undefined : this.activeAction, operationAction: this.operation?.action, busy, stopping: !!this.stopping || this.cleanupPending, cleanupFailed: this.cleanupPending, gradleLoading, running: !this.stopping && (!!this.debugSession || (!busy && !!this.launched)), status, ...(error ? { error, ...(canEditGradleJavaHome ? { canEditGradleJavaHome: true } : {}) } : {}) };
     this.post(this.snapshot);
   }
 
