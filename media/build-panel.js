@@ -10,7 +10,7 @@ function initBuildPanel(send) {
   const deviceTools = !!get('build-mirror');
   const capabilities = [
     { key: 'debuggable', label: 'Debuggable', icon: 'debug' },
-    { key: 'installable', label: 'Installable', icon: 'archive' },
+    { key: 'installable', label: 'Installable', icon: 'desktop-download' },
     { key: 'buildable', label: 'Buildable', icon: 'tools' },
   ];
   const variantMetadata = new WeakMap();
