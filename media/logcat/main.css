@@ -60,7 +60,7 @@ body:not(.vscode-light) #hl .kv{color:transparent}
 .row.compact>.lvb,.compact-thread{padding-inline:1ch}
 .compact-thread{min-width:7ch;width:max-content;text-align:center;white-space:nowrap;font-variant-numeric:tabular-nums}
 .compact-thread[data-thread-size]::before{content:attr(data-thread-size);visibility:hidden}
-.compact-main-thread{color:var(--vscode-editor-foreground,var(--vscode-foreground));font-weight:bolder}
+.main-thread{color:var(--vscode-editor-foreground,var(--vscode-foreground));font-weight:bolder}
 .m{overflow:visible!important;flex:1 1 auto!important}
 /* 系统分隔行使用普通编辑器正文色；回归覆盖级别色隔离与窄屏换行。 */
 .row.system,.row.local{color:var(--vscode-editor-foreground,var(--vscode-foreground))}

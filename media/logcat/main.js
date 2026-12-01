@@ -183,8 +183,8 @@
   // 功能：将指定日志行渲染为 HTML。
   // 输入：rows 中有效的行索引和当前 Standard/Compact 格式；前置条件是日志项已完成解析。
   // 输出：独立记录首行显示元数据，续行仅显示消息；Compact 各列以单空格分隔，Standard 保留原分隔符。
-  // Compact 的 Tag 与 Standard 共享基础宽度；普通线程号与时间同色，主线程号使用主题编辑器前景色并加粗。线程号无底色，续行按相同线程号和字重保留占位。Standard 显示 pid-tid。
-  // 验证：tests/logcat-style.test.js、tests/logcat-buffer.test.js 的字段和续行断言，以及 tests/logcat-browser.test.js 的 Compact message columns、Compact thread column 和 Level badge spacing 用例。
+  // 两种格式均按 pid 与 tid 是否相等识别主线程，使用主题编辑器前景色并加粗；Standard 显示 pid-tid，续行不加粗；Compact 仅显示 tid，续行按与首行相同的字重保留线程占位。
+  // 验证：tests/logcat-style.test.js、tests/logcat-buffer.test.js 的字段与续行断言，以及 tests/logcat-browser.test.js 的 Standard main thread、Compact thread column、Compact message columns 和 Level badge spacing 用例。
   function rowHtml(i) {
     const { e, i: li } = rows[i];
     const first = li === 0 && !e.local;
@@ -193,9 +193,8 @@
     // system/local 各保留身份且只输出消息字段，无 Tab/元数据；buffer/browser 回归覆盖系统过滤、两格式、复用、换行及 local 原生光标左缘。
     if (e.system) { return `<div class="row system${cur}" data-i="${i}" style="height:${st.wrap ? 'auto' : H + 'px'}"><span class="m">${msg}</span></div>`; }
     if (e.local) { return `<div class="row local${cur}" data-i="${i}" style="height:${st.wrap ? 'auto' : H + 'px'}"><span class="m">${msg}</span></div>`; }
+    const threadClass = e.tid === e.pid ? ' main-thread' : '';
     if (st.fmt === 'compact') {
-      const mainThread = e.tid === e.pid;
-      const threadClass = mainThread ? ' compact-main-thread' : '';
       const thread = first ? hx(String(e.tid)) : '';
       const threadSize = first ? '' : ` data-thread-size="${Number(e.tid)}"`;
       const head = `<span class="ctime">${first ? hx(e.ts.slice(11)) : ''}</span> <span class="compact-thread${threadClass}"${threadSize}>${thread}</span> <span class="lvb">${first ? e.lv : ''}</span>`;
@@ -203,7 +202,8 @@
       return `<div class="row compact lv-${e.lv}${cur}" data-i="${i}" style="height:${st.wrap ? 'auto' : H + 'px'}">${head} ${tg} <span class="m">${msg}</span></div>`;
     }
     const lv = `<span class="lvb">${first ? e.lv : ''}</span>`;
-    return `<div class="row lv-${e.lv}${cur}" data-i="${i}" style="height:${st.wrap ? 'auto' : H + 'px'}"><span class="ts">${first ? hx(e.ts) : ''}</span>\t<span class="pt">${first ? hx(e.pid + '-' + e.tid) : ''}</span>\t<span class="tg" style="color:${tagColor(e.tag)}" title="${esc(e.tag)}">${first ? hx(e.tag) : ''}</span>\t<span class="pk" title="${esc(e.pkg)}">${first ? hx(e.pkg) : ''}</span> ${lv} <span class="m">${msg}</span></div>`;
+    const processThreadClass = first ? threadClass : '';
+    return `<div class="row lv-${e.lv}${cur}" data-i="${i}" style="height:${st.wrap ? 'auto' : H + 'px'}"><span class="ts">${first ? hx(e.ts) : ''}</span>\t<span class="pt${processThreadClass}">${first ? hx(e.pid + '-' + e.tid) : ''}</span>\t<span class="tg" style="color:${tagColor(e.tag)}" title="${esc(e.tag)}">${first ? hx(e.tag) : ''}</span>\t<span class="pk" title="${esc(e.pkg)}">${first ? hx(e.pkg) : ''}</span> ${lv} <span class="m">${msg}</span></div>`;
   }
 
   // ---- search in the log (find bar) ----

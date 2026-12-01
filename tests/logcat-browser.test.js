@@ -1441,6 +1441,35 @@ test('Compact thread column follows the theme and emphasizes main threads', { sk
   assert.deepEqual(await page.evaluate('window.__pageErrors'), []);
 });
 
+/**
+ * 功能点：Standard 只突出主线程的进程号-线程号。
+ * 受影响对象：rowHtml 的 Standard 线程列及共用主线程样式。
+ * 复现路径：Edge 加载生产资源，发送主线程的多行日志与普通线程日志，切换深浅主题。
+ * 测试范围：完整 PID-TID、主题前景、字重、普通线程与时间同色、空续行及透明背景。
+ * 执行入口：LOGCAT_BROWSER=1 node --test --test-name-pattern="Standard main thread" tests/logcat-browser.test.js。
+ * 预期结果：仅主线程首行使用主题编辑器前景色并加粗；续行仍无元数据。
+ * 判据：两种主题的 DOM 文本、计算样式与页面异常断言全部通过。
+ */
+test('Standard main thread uses themed foreground and bold weight', { skip: !enabled, timeout: 60000 }, async t => {
+  const page = await browser(t, await fixture(), AbortSignal.timeout(45000));
+  await page.format('standard');
+  await page.post({ type: 'batch', items: [{ ...item('first\ncontinued'), pid: 100, tid: 100 }, item('worker')] });
+  for (const [theme, foreground] of [['vscode-light', 'rgb(34, 34, 34)'], ['vscode-dark', 'rgb(221, 221, 221)']]) {
+    await page.evaluate(`document.body.className = '${theme}'; document.body.style.setProperty('--vscode-editor-foreground', '${foreground}');`);
+    const threads = await page.evaluate(`Array.from(document.querySelectorAll('#win .row'), row => {
+      const field = row.querySelector('.pt'), style = getComputedStyle(field);
+      return { text: field.textContent, main: field.classList.contains('main-thread'), color: style.color,
+        weight: Number(style.fontWeight), background: style.backgroundColor, timeColor: getComputedStyle(row.querySelector('.ts')).color };
+    })`);
+    assert.deepEqual(threads.map(({text, main}) => [text, main]), [['100-100', true], ['', false], ['123-456', false]]);
+    assert.equal(threads[0].color, foreground);
+    assert.ok(threads[0].weight > threads[2].weight);
+    assert.equal(threads[2].color, threads[2].timeColor);
+    assert.ok(threads.every(thread => thread.background === 'rgba(0, 0, 0, 0)'));
+  }
+  assert.deepEqual(await page.evaluate('window.__pageErrors'), []);
+});
+
 // 构造真实 batch 记录；同毫秒元数据复现独立首行与 msg 内换行边界。
 function item(msg) { return {ts:'2026-11-16 18:00:00.001',pid:123,tid:456,lv:'I',tag:'SharedTag',pkg:'com.browser.fixture',rx:1,msg}; }
 

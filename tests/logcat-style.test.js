@@ -130,7 +130,7 @@ test('Logcat integer line height requires VS Code 1.95 consistently', () => {
  * 复现路径：Node >=22，注入主线程 tid===pid、工作线程 tid!==pid 和多行日志，分别渲染 Standard/Compact。
  * 测试范围：首行字段顺序、续行占位、普通线程与时间同色、主线程主题前景色与字重、与 Level 共用内边距及字段映射。
  * 执行入口：node --test tests/logcat-style.test.js tests/logcat-buffer.test.js。
- * 预期结果：Compact 顺序为时间、线程号、级别、Tag、消息；普通线程与时间共用颜色声明，主线程保持主题前景色及粗体，Standard 保持原字段。
+ * 预期结果：Compact 顺序为时间、线程号、级别、Tag、消息；普通线程与时间共用颜色声明，两种格式的主线程均使用主题前景色及粗体，Standard 保持原字段。
  * 判据：Compact 各列使用单空格且 Standard 分隔符不变；字段、样式、主线程首行及续行的字重类和占位断言全部通过。
  */
 test('Logcat row fields preserve separators and themed Compact threads', () => {
@@ -150,14 +150,18 @@ test('Logcat row fields preserve separators and themed Compact threads', () => {
   assert.match(css, /\.row\.compact>\.lvb,\.compact-thread\{padding-inline:1ch\}/);
   assert.equal(rule('.ctime,.compact-thread'), 'color:var(--muted)');
   assert.doesNotMatch(rule('.compact-thread'), /background/);
-  assert.equal(rule('.compact-main-thread'), 'color:var(--vscode-editor-foreground,var(--vscode-foreground));font-weight:bolder');
+  assert.equal(rule('.main-thread'), 'color:var(--vscode-editor-foreground,var(--vscode-foreground));font-weight:bolder');
   assert.match(css, /\.row\{white-space:pre;display:block/);
   assert.match(css, /tab-size:4/);
   assert.match(vm.runInContext('rowHtml(0)', ctx), /<\/span> <span class="compact-thread">34<\/span> <span class="lvb">/);
   const main = { ...entry, tid: 1234567, pid: 1234567 };
   ctx.rows = [{ e: main, i: 0 }, { e: main, i: 1 }];
-  assert.match(vm.runInContext('rowHtml(0)', ctx), /class="compact-thread compact-main-thread">1234567<\/span>/);
-  assert.match(vm.runInContext('rowHtml(1)', ctx), /class="compact-thread compact-main-thread" data-thread-size="1234567"><\/span>/);
+  assert.match(vm.runInContext('rowHtml(0)', ctx), /class="compact-thread main-thread">1234567<\/span>/);
+  assert.match(vm.runInContext('rowHtml(1)', ctx), /class="compact-thread main-thread" data-thread-size="1234567"><\/span>/);
+  ctx.st.fmt = 'standard';
+  assert.match(vm.runInContext('rowHtml(0)', ctx), /class="pt main-thread">1234567-1234567<\/span>/);
+  assert.match(vm.runInContext('rowHtml(1)', ctx), /class="pt"><\/span>/);
+  ctx.st.fmt = 'compact';
   ctx.rows = [{ e: entry, i: 0 }, { e: entry, i: 1 }];
   assert.deepEqual(Array.from(vm.runInContext('rowFields(0)', ctx)), ['17:00:00.000', '34', 'I', 'Tag', 'message']);
   assert.deepEqual(Array.from(vm.runInContext('rowFields(1)', ctx)), ['continued']);
