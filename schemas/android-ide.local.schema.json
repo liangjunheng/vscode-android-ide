@@ -5,13 +5,23 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
-    "gradleJavaHome": {
+    "gradleJdkHome": {
       "type": "string",
       "description": "Gradle 与内置 JVM 调试器共用的 JDK 根；未设置或留空时使用宿主 JAVA_HOME。"
+    },
+    "gradleJdkHomeHistory": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "JDK directories previously selected through the folder browser."
     },
     "sdkPath": {
       "type": "string",
       "description": "Android SDK directory. Relative paths resolve from the project root. Empty uses automatic discovery."
+    },
+    "sdkPathHistory": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "SDK directories previously selected through the folder browser."
     },
     "scrcpyPath": {
       "type": "string",

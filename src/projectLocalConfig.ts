@@ -6,7 +6,9 @@ import { randomUUID } from 'node:crypto';
 /** 项目本机路径配置；仅来自项目内 JSON，不读取或同步 VS Code 设置。 */
 export interface ProjectLocalConfig {
   sdkPath?: string;
-  gradleJavaHome?: string;
+  sdkPathHistory?: string[];
+  gradleJdkHome?: string;
+  gradleJdkHomeHistory?: string[];
   scrcpyPath?: string;
   downloadDirectory?: string;
   debugger?: {
@@ -64,17 +66,18 @@ export async function selectProjectLocalRoot(projectRoot?: string): Promise<stri
  * 输入：明确项目根、受支持字段和绝对路径；输出同步读改写并原子替换，坏配置或写入错误不截断原文件。
  * 验证：project-local-config.test.js 的保留字段、取消、连续更新、坏 JSON 和写入错误用例。
  */
-export async function saveProjectLocalPath(root: string, key: 'sdkPath' | 'gradleJavaHome', value: string): Promise<void> {
-  if (!vscode.workspace.isTrusted) throw new Error('Workspace is not trusted');
-  if (!path.isAbsolute(root) || !path.isAbsolute(value) || /[\x00-\x1f\x7f]/.test(value)) throw new Error('Local tool paths must be absolute');
-  if (key !== 'sdkPath' && key !== 'gradleJavaHome') throw new Error('Unsupported local path field');
-  const current = readProjectLocalConfig(root);
-  if (current[key] === value) return;
+type LocalPathKey = 'sdkPath' | 'gradleJdkHome';
+type LocalHistoryKey = 'sdkPathHistory' | 'gradleJdkHomeHistory';
+
+/** 功能：校验可写本机配置键；输入路径或历史键；输出原样合法键，旧键和未知键直接拒绝；验证：project-local-config.test.js。 */
+function assertLocalKey(key: string, history: boolean): void {
+  const allowed = history ? ['sdkPathHistory', 'gradleJdkHomeHistory'] : ['sdkPath', 'gradleJdkHome'];
+  if (!allowed.includes(key)) throw new Error('Unsupported local path field: ' + key);
+}
+
+/** 功能：原子写入项目本机 JSON；输入项目根和已更新对象；输出完整配置文件更新；验证：project-local-config.test.js。 */
+function writeProjectLocalConfig(root: string, original: Record<string, unknown>): void {
   const filename = path.join(root, '.vscode', 'android-ide.local.json');
-  let original: Record<string, unknown> = {};
-  try { original = JSON.parse(fs.readFileSync(filename, 'utf8')); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-  original[key] = value;
   fs.mkdirSync(path.dirname(filename), { recursive: true });
   const temporary = filename + '.' + randomUUID() + '.tmp';
   let written = false;
@@ -89,6 +92,68 @@ export async function saveProjectLocalPath(root: string, key: 'sdkPath' | 'gradl
     }
     throw error;
   }
+}
+
+/**
+ * 功能：只在用户确认后更新单个本机路径，保留原 JSON 其他字段及相对路径。
+ * 输入：明确项目根、受支持字段和绝对路径；输出同步读改写并原子替换，坏配置或写入错误不截断原文件。
+ * 验证：project-local-config.test.js 的保留字段、取消、连续更新、坏 JSON 和写入错误用例。
+ */
+export async function saveProjectLocalPath(root: string, key: LocalPathKey, value: string): Promise<void> {
+  assertLocalKey(key, false);
+  if (!vscode.workspace.isTrusted) throw new Error('Workspace is not trusted');
+  if (!path.isAbsolute(root) || !path.isAbsolute(value) || /[\x00-\x1f\x7f]/.test(value)) throw new Error('Local tool paths must be absolute');
+  const current = readProjectLocalConfig(root);
+  if (current[key] === value) return;
+  const filename = path.join(root, '.vscode', 'android-ide.local.json');
+  let original: Record<string, unknown> = {};
+  try { original = JSON.parse(fs.readFileSync(filename, 'utf8')); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  original[key] = value;
+  writeProjectLocalConfig(root, original);
+}
+
+/**
+ * 功能：将用户通过文件夹浏览确认的路径加入项目历史并去重。
+ * 输入：明确项目根、SDK/JDK 历史字段和绝对路径；输出原子保存的去重历史，当前配置不变。
+ * 验证：android-sdk-setting.test.js、gradle-java-home.test.js 的历史保存用例。
+ */
+export async function saveProjectLocalHistory(root: string, key: LocalHistoryKey, value: string): Promise<void> {
+  assertLocalKey(key, true);
+  if (!vscode.workspace.isTrusted) throw new Error('Workspace is not trusted');
+  if (!path.isAbsolute(root) || !path.isAbsolute(value) || /[\x00-\x1f\x7f]/.test(value)) throw new Error('Local tool paths must be absolute');
+  const current = readProjectLocalConfig(root);
+  const history = [...(current[key] ?? [])];
+  const compare = (item: string): string => process.platform === 'win32' ? item.toLowerCase() : item;
+  if (!history.some(item => compare(item) === compare(value))) history.push(value);
+  const filename = path.join(root, '.vscode', 'android-ide.local.json');
+  let original: Record<string, unknown> = {};
+  try { original = JSON.parse(fs.readFileSync(filename, 'utf8')); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  original[key] = history;
+  writeProjectLocalConfig(root, original);
+}
+
+/**
+ * 功能：删除项目本机的一条路径历史，不影响当前选择。
+ * 输入：明确项目根、SDK/JDK 历史字段和历史路径；输出原子保存的剩余历史，未找到时不写入。
+ * 验证：android-sdk-setting.test.js、gradle-java-home.test.js 的历史删除用例。
+ */
+export async function removeProjectLocalHistory(root: string, key: LocalHistoryKey, value: string): Promise<void> {
+  assertLocalKey(key, true);
+  if (!vscode.workspace.isTrusted) throw new Error('Workspace is not trusted');
+  if (!path.isAbsolute(root) || !path.isAbsolute(value) || /[\x00-\x1f\x7f]/.test(value)) throw new Error('Local tool paths must be absolute');
+  const current = readProjectLocalConfig(root);
+  const history = current[key] ?? [];
+  const compare = (item: string): string => process.platform === 'win32' ? item.toLowerCase() : item;
+  const remaining = history.filter(item => compare(item) !== compare(value));
+  if (remaining.length === history.length) return;
+  const filename = path.join(root, '.vscode', 'android-ide.local.json');
+  let original: Record<string, unknown> = {};
+  try { original = JSON.parse(fs.readFileSync(filename, 'utf8')); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  original[key] = remaining;
+  writeProjectLocalConfig(root, original);
 }
 
 /**
@@ -117,12 +182,19 @@ export function readProjectLocalConfig(projectRoot?: string): ProjectLocalConfig
   } catch (error) {
     throw new Error(`${filename}: invalid JSON: ${String(error)}`, { cause: error });
   }
-  const config = configObject(parsed, ['sdkPath', 'gradleJavaHome', 'scrcpyPath', 'downloadDirectory', 'debugger'], filename, 'config');
+  const config = configObject(parsed, ['sdkPath', 'sdkPathHistory', 'gradleJdkHome', 'gradleJdkHomeHistory', 'scrcpyPath', 'downloadDirectory', 'debugger'], filename, 'config');
   const result: ProjectLocalConfig = {};
-  for (const key of ['sdkPath', 'gradleJavaHome', 'scrcpyPath', 'downloadDirectory'] as const) {
+  for (const key of ['sdkPath', 'gradleJdkHome', 'scrcpyPath', 'downloadDirectory'] as const) {
     if (Object.hasOwn(config, key)) {
       const value = configPath(config[key], root, filename, key);
       if (value !== undefined) result[key] = value;
+    }
+  }
+  for (const key of ['sdkPathHistory', 'gradleJdkHomeHistory'] as const) {
+    if (Object.hasOwn(config, key)) {
+      const history = config[key];
+      if (!Array.isArray(history) || history.some(value => typeof value !== 'string')) throw new Error(`${filename}: ${key} must be a string array`);
+      result[key] = history.map(value => configPath(value, root, filename, key)).filter((value): value is string => value !== undefined);
     }
   }
   if (Object.hasOwn(config, 'debugger')) {

@@ -41,7 +41,7 @@ VSCode Android IDE brings Android development tools into VS Code. Manage emulato
 
 - `android-debug` 是唯一公开 Android 调试入口，提供 Native/JVM/Dual 的 Launch/Attach。JVM 使用内置 JDI/JDWP 适配器；Dual 由 JVM 主会话与 CodeLLDB（`type: "lldb"`）Native 子会话组成，扩展不代理断点、变量或单步协议。
 - Native, JVM, and Dual Launch/Attach open Run and Debug without implicitly running Gradle or installing an APK. Processes can attach to the selected PID through a session-owned ADB forward. External configurations retain their original adapters.
-- The JVM adapter needs a full JDK 17+ with `jdk.jdi`. It uses project-local `gradleJavaHome` in `.vscode/android-ide.local.json` (or `JAVA_HOME` when unset), the same JDK as the Gradle Tooling service and the Gradle Wrapper launched by Device Tools. `adapterJvmArgs`, `logLevel`, and `traceProtocol` are still under `android-ide.jvmDebugger`.
+- The JVM adapter needs a full JDK 17+ with `jdk.jdi`. It uses project-local `gradleJdkHome` in `.vscode/android-ide.local.json` (or `JAVA_HOME` when unset), the same JDK as the Gradle Tooling service and the Gradle Wrapper launched by Device Tools. `adapterJvmArgs`, `logLevel`, and `traceProtocol` are still under `android-ide.jvmDebugger`.
 - 包名由明确配置、选定 Gradle 变体/APK 元数据或真实进程选择确定。Native ABI 只读取目标 PID 的 ELF；显式 ABI 与支持列表仅作一致性断言，不以设备默认架构、安装包候选或历史选择代替。查询失败直接报错。
 - Requires a trusted workspace, a debuggable app, CodeLLDB, an installed Android SDK/NDK, and matching unstripped symbols. Native sessions do not start Maven or the JVM adapter; the extension's complete development build also builds the bundled JVM JAR.
 - Native sources and upstream provenance live under `src/android-debugger/native-debugger`. See [Native design and verification](docs/android-native-debugger.md) for tested scope and remaining device validation.
@@ -176,7 +176,7 @@ Settings, commands, and view IDs use the android-ide.* namespace exclusively. Th
 
 | Setting | Default | Purpose |
 |---|---:|---|
-| `gradleJavaHome` in project-local JSON | VS Code’s `JAVA_HOME` | Gradle Tooling、Wrapper 与内置 JVM 调试器共用的 JDK；通过 Device Tools → More → Gradle JDK Setting 确认后保存，取消不写。路径变更在当前操作结束后刷新模型。 |
+| `gradleJdkHome` in project-local JSON | VS Code’s `JAVA_HOME` | Gradle Tooling、Wrapper 与内置 JVM 调试器共用的 JDK；通过 Device Tools → More → Gradle JDK Setting 确认后保存，取消不写。路径变更在当前操作结束后刷新模型。 |
 | android-ide.embeddedEmulator | true | Start emulators without their own window and show them in Running Devices. |
 | android-ide.mirrorVisible | true | Enable the device mirror surface. |
 | android-ide.deviceViewMode | mirror | Select mirror, explorer, processes, or hidden. |
@@ -189,7 +189,7 @@ Settings, commands, and view IDs use the android-ide.* namespace exclusively. Th
 
 Machine-specific paths belong in .vscode/android-ide.local.json at the project root. The extension validates this file with its bundled schema. The file is ignored by source control and is not synchronized by VS Code Settings Sync.
 
-字段包括 `sdkPath`、`gradleJavaHome`、`downloadDirectory`、`debugger.adbPath`、`debugger.ndkPath`。Device Tools → More 中的 Android SDK Setting 位于 Gradle JDK Setting 下方；SDK 列表首项标记当前路径，列出环境变量、标准目录及项目 sdk.dir 的可用来源，重复路径合并来源。只有确认选择才保存，自动发现与取消不写配置。SDK 未配置时继续自动发现；JDK 未配置时使用 JAVA_HOME。相对路径以项目根解析。
+字段包括 `sdkPath`、`gradleJdkHome`、`downloadDirectory`、`debugger.adbPath`、`debugger.ndkPath`。Device Tools → More 中的 Android SDK Setting 位于 Gradle JDK Setting 下方；SDK 列表首项标记当前路径，列出环境变量、标准目录及项目 sdk.dir 的可用来源，重复路径合并来源。只有确认选择才保存，自动发现与取消不写配置。SDK 未配置时继续自动发现；JDK 未配置时使用 JAVA_HOME。相对路径以项目根解析。
 
 ## Commands
 

@@ -52,7 +52,7 @@ const lifecycleAdaptations = {
       "import kotlin.system.exitProcess\n\n/**\n * Entry point of the Kotlin debug adapter.\n *\n *   java -jar kotlin-debug-adapter.jar                  # DAP over stdin/stdout (used by VS Code)\n *   java -jar kotlin-debug-adapter.jar --port 4711      # DAP over TCP, one session per connection\n *   java -jar kotlin-debug-adapter.jar --log-file /tmp/kda.log --log-level DEBUG\n */\nfun main(args: Array<String>) {\n"
     ],
     [
-      "        System.err.println(\n            \"The Kotlin debug adapter needs a full JDK (module jdk.jdi), but it is running on \" +\n                \"'${System.getProperty(\"java.home\")}' which does not provide it. Point \" +\n                \"'gradleJavaHome' in .vscode/android-ide.local.json (or JAVA_HOME if unset) at a JDK 17+ installation.\"\n        )\n        exitProcess(2)\n    }\n",
+      "        System.err.println(\n            \"The Kotlin debug adapter needs a full JDK (module jdk.jdi), but it is running on \" +\n                \"'${System.getProperty(\"java.home\")}' which does not provide it. Point \" +\n                \"'gradleJdkHome' in .vscode/android-ide.local.json (or JAVA_HOME if unset) at a JDK 17+ installation.\"\n        )\n        exitProcess(2)\n    }\n",
       "        System.err.println(\n            \"The Kotlin debug adapter needs a full JDK (module jdk.jdi), but it is running on \" +\n                \"'${System.getProperty(\"java.home\")}' which does not provide it. Point \" +\n                \"'kotlinDebugger.javaHome' (or JAVA_HOME) at a JDK 17+ installation.\"\n        )\n        exitProcess(2)\n    }\n"
     ],
     [

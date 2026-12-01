@@ -73,10 +73,10 @@
     {
       "path": "adapter/src/main/kotlin/dev/ktdebug/Main.kt",
       "sourcePath": "adapter/src/main/kotlin/dev/ktdebug/Main.kt",
-      "bytes": 3477,
-      "sha256": "a95f4a657961a21a4776997aafb5f8f3da41f918d70b1c192cf1c4d867bc5d8b",
+      "bytes": 3476,
+      "sha256": "a1f3475049cf0f4431dec84c24eec221d8c0284a35520990b2ea021f5c4f9a16",
       "upstreamSha256": "4c7cc0824e724b20500af0e5590fffa93b03565aa770dd8125826b1355fc9037",
-      "adaptation": "共享JDK诊断指向项目本机JSON的gradleJavaHome，缺省JAVA_HOME；DAP启动失败、EOF和传输错误统一关闭服务器及协议执行器，TCP连接由调用方关闭"
+      "adaptation": "共享JDK诊断指向项目本机JSON的gradleJdkHome，缺省JAVA_HOME；DAP启动失败、EOF和传输错误统一关闭服务器及协议执行器，TCP连接由调用方关闭"
     },
     {
       "path": "adapter/src/main/kotlin/dev/ktdebug/dap/KotlinDebugServer.kt",

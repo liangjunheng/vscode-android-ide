@@ -88,7 +88,7 @@ test('machine specific paths are absent from VSCode settings', () => {
   assert.ok(validation.some(item => item.fileMatch.includes('/.vscode/android-ide.local.json') && item.url === './schemas/android-ide.local.schema.json'));
   const schema = require('../schemas/android-ide.local.schema.json');
   assert.equal(schema.additionalProperties, false);
-  assert.deepEqual(Object.keys(schema.properties).sort(), ['debugger', 'downloadDirectory', 'gradleJavaHome', 'scrcpyPath', 'sdkPath']);
+  assert.deepEqual(Object.keys(schema.properties).sort(), ['debugger', 'downloadDirectory', 'gradleJdkHome', 'gradleJdkHomeHistory', 'scrcpyPath', 'sdkPath', 'sdkPathHistory']);
   assert.deepEqual(Object.keys(schema.properties.debugger.properties).sort(), ['adbPath', 'ndkPath', 'symbolSearchPaths']);
   for (const document of ['README.md', 'CONTRIBUTING.md']) {
     const text = fs.readFileSync(path.join(__dirname, '..', document), 'utf8');

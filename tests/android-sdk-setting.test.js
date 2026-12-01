@@ -2,10 +2,10 @@
  * 功能点：SDK 弹窗来源全集、去重、当前标记及确认保存。
  * 受影响对象：selectAndroidSdkRoot、sdkRoot、resolveNativeToolchain 及项目路径保存边界。
  * 复现路径：Node>=22，内存加载真实选择器和运行时发现模块，模拟打开 Android SDK Setting，注入项目配置、环境/标准目录、仅 sdk.dir 候选及菜单选择。
- * 测试范围：运行时自动结果与 Native 一致、失效手动路径不标记且不回落、当前项置顶及图标且无额外描述、来源排序及合并、浏览/输入、失焦选项、取消和确认保存。
+ * 测试范围：运行时自动结果与 Native 一致、自动候选与当前项标记、来源排序及合并、文件夹浏览、失焦选项、取消和确认保存、无效路径。
  * 执行入口：node --test tests/android-sdk-setting.test.js。
- * 预期结果：当前项仅展示靶子图标、路径及来源详情；只有确认有效路径才保存，重新打开时标记新路径；不调用设备或修改宿主环境。
- * 判据：顺序、标签、当前项无描述、失焦配置、保存参数与错误逐项匹配；原生鼠标和图标渲染不在模拟测试范围。
+ * 预期结果：当前项仅展示靶子图标、路径及来源详情；菜单不包含手动输入项，只有确认自动候选或浏览目录才保存，重新打开时标记新路径；不调用设备或修改宿主环境。
+ * 判据：顺序、标签、无手动输入项、文件夹对话框参数、失焦配置、保存参数与错误逐项匹配；原生鼠标和图标渲染不在模拟测试范围。
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -18,7 +18,7 @@ const { transformSync } = require('esbuild');
 function fixture() {
   const root = path.resolve('sdk-project'), home = path.resolve('sdk-home'), localApp = path.resolve('sdk-local');
   const manual = path.resolve('manual-sdk'), envSdk = path.resolve('environment-sdk');
-  const state = { root, home, localApp, manual, envSdk, sdkPath: manual, saves: [], directories: new Set(), properties: '', cancelled: false };
+  const state = { root, home, localApp, manual, envSdk, sdkPath: manual, sdkHistory: [], saves: [], historySaves: [], historyRemovals: [], directories: new Set(), properties: '', cancelled: false };
   for (const value of [manual, envSdk, path.join(home, 'Library/Android/sdk'), path.join(home, 'Android/Sdk'), path.join(localApp, 'Android/Sdk')]) {
     state.directories.add(value); state.directories.add(path.join(value, 'platform-tools'));
   }
@@ -48,8 +48,10 @@ function fixture() {
       } };
       if (id === './projectLocalConfig') return {
         selectProjectLocalRoot: async selected => { assert.equal(selected, root); return state.cancelled ? undefined : root; },
-        readProjectLocalConfig: selected => { assert.equal(selected, root); return { sdkPath: state.sdkPath }; },
+        readProjectLocalConfig: selected => { assert.equal(selected, root); return { sdkPath: state.sdkPath, sdkPathHistory: state.sdkHistory }; },
         async saveProjectLocalPath(root, key, value) { state.saves.push([root, key, value]); state.sdkPath = value; },
+        async saveProjectLocalHistory(root, key, value) { state.historySaves.push([root, key, value]); if (!state.sdkHistory.includes(value)) state.sdkHistory.push(value); },
+        async removeProjectLocalHistory(root, key, value) { state.historyRemovals.push([root, key, value]); state.sdkHistory = state.sdkHistory.filter(item => item !== value); },
       };
       throw new Error('未声明依赖：' + id);
     },
@@ -103,7 +105,7 @@ test('同项目的 Native SDK 始终与设置菜单当前项一致', async () =>
   assert.throws(f.nativeSdk, { code: 'ENOENT' });
 });
 
-test('当前路径带靶子置顶，手动输入排第二，每个选项的详情标明来源', async () => {
+test('当前路径带靶子置顶，自动候选和浏览项保留来源详情', async () => {
   const f = fixture(), s = f.state;
   const nativeSdk = path.join(s.root, 'native-sdk'); s.directories.add(nativeSdk);
   s.properties = 'sdk.dir=native-sdk\n';
@@ -111,8 +113,8 @@ test('当前路径带靶子置顶，手动输入排第二，每个选项的详�
   assert.equal(s.items[0].label, `$(target) ${s.manual}`);
   assert.equal(s.items[0].description, undefined);
   assert.equal(s.items[0].detail, 'Source: Project sdkPath');
-  assert.equal(s.items[1].action, 'input');
-  assert.equal(s.items[1].detail, 'Source: Manual input');
+  assert.equal(s.items.some(item => item.action === 'input'), false);
+  assert.equal(s.items[1].action, undefined);
   const env = s.items.filter(item => item.sdkPath === s.envSdk);
   assert.equal(env.length, 1); assert.equal(env[0].label, s.envSdk);
   assert.equal(env[0].detail, 'Source: ANDROID_HOME · ANDROID_SDK_ROOT');
@@ -120,7 +122,7 @@ test('当前路径带靶子置顶，手动输入排第二，每个选项的详�
   const browse = s.items.find(item => item.action === 'browse');
   assert.equal(browse.detail, 'Source: Folder picker');
   assert.equal(s.items.filter(item => item.label.startsWith('$(target) ')).length, 1);
-  assert.equal(s.items.slice(2).map(item => item.detail).join('\n'), [
+  assert.equal(s.items.slice(1).map(item => item.detail).join('\n'), [
     'Source: local.properties: sdk.dir',
     'Source: ANDROID_HOME · ANDROID_SDK_ROOT',
     'Source: macOS standard directory',
@@ -141,7 +143,7 @@ test('未配置 sdkPath 时 local.properties 的 sdk.dir 置顶并标记为当�
   assert.equal(s.items[0].label, `$(target) ${nativeSdk}`);
   assert.equal(s.items[0].description, undefined);
   assert.equal(s.items[0].detail, 'Source: local.properties: sdk.dir');
-  assert.equal(s.items[1].action, 'input');
+  assert.equal(s.items.at(-1).action, 'browse');
   assert.deepEqual(s.saves, []);
 });
 
@@ -162,7 +164,7 @@ test('未配置时标记自动发现路径，确认当前项才保存原始目�
   assert.equal(s.items[0].label, `$(target) ${s.envSdk}`);
   assert.equal(s.items[0].description, undefined);
   assert.equal(s.items[0].detail, 'Source: ANDROID_HOME · ANDROID_SDK_ROOT');
-  assert.equal(s.items.slice(2).map(item => item.detail).join('\n'), [
+  assert.equal(s.items.slice(1).map(item => item.detail).join('\n'), [
     'Source: macOS standard directory',
     'Source: Linux standard directory',
     'Source: Windows standard directory',
@@ -182,33 +184,54 @@ test('环境候选缺失时，标记运行时实际选用的标准目录', async
   await f.open();
   assert.equal(s.items[0].label, `$(target) ${active}`);
   assert.equal(s.items[0].detail, 'Source: Linux standard directory');
-  assert.equal(s.items[1].action, 'input');
+  assert.equal(s.items.at(-1).action, 'browse');
   assert.deepEqual(s.saves, []);
 });
 
-test('失效的手动路径可见但不是当前路径，不把自动候选标为当前', async () => {
+test('失效的项目路径不标记当前，自动候选和浏览项仍可用', async () => {
   const f = fixture(), s = f.state;
   s.directories.delete(s.manual);
   await f.open();
-  assert.equal(s.items[0].action, 'input');
-  assert.equal(s.items.find(item => item.sdkPath === s.manual).detail, 'Source: Project sdkPath');
+  assert.equal(s.items[0].action, undefined);
+  assert.equal(s.items.at(-1).action, 'browse');
   assert.equal(s.items.some(item => item.label.startsWith('$(target) ')), false);
   assert.deepEqual(s.saves, []);
 });
 
-for (const action of ['browse', 'input']) test('手动' + action + '取消零写且确认有效目录才保存', async () => {
-  const f = fixture(), s = f.state; s.choose = items => items.find(item => item.action === action);
+test('文件夹浏览取消零写且确认有效目录才保存', async () => {
+  const f = fixture(), s = f.state; s.choose = items => items.find(item => item.action === 'browse');
   await f.open(); assert.deepEqual(s.saves, []);
-  if (action === 'browse') s.browse = s.envSdk; else s.input = '  ' + s.envSdk + '  ';
+  s.browse = s.envSdk;
   await f.open(); assert.deepEqual(s.saves, [[s.root, 'sdkPath', s.envSdk]]);
+  assert.deepEqual(s.historySaves, [[s.root, 'sdkPathHistory', s.envSdk]]);
   const choose = s.choose;
   s.choose = undefined;
   await f.open();
   assert.equal(s.items[0].label, `$(target) ${s.envSdk}`);
   assert.equal(s.items[0].description, undefined);
   assert.equal(s.items.filter(item => item.label.startsWith('$(target) ')).length, 1);
-  assert.equal(s.items.find(item => item.sdkPath === s.manual), undefined);
+  assert.equal(s.items.find(item => item.action === 'input'), undefined);
   s.choose = choose;
-  if (action === 'browse') s.browse = path.resolve('not-sdk'); else s.input = path.resolve('not-sdk');
+  s.browse = path.resolve('not-sdk');
   await assert.rejects(f.open(), /Invalid Android SDK/); assert.equal(s.saves.length, 1);
+});
+
+test('SDK 历史可再次选择并可删除，删除不改变当前路径', async () => {
+  const f = fixture(), s = f.state;
+  const history = path.resolve('history-sdk');
+  s.directories.add(history); s.directories.add(path.join(history, 'platform-tools'));
+  s.sdkPath = s.envSdk; s.sdkHistory = [history];
+  s.choose = items => items.find(item => item.sdkPath === history);
+  await f.open();
+  assert.deepEqual(s.saves, [[s.root, 'sdkPath', history]]);
+  assert.deepEqual(s.historySaves, []);
+  s.choose = (() => {
+    let step = 0;
+    return items => step++ === 0 ? items.find(item => item.action === 'removeHistory') : step === 2 ? items.find(item => item.historyPath === history) : undefined;
+  })();
+  s.sdkPath = s.envSdk;
+  await f.open();
+  assert.deepEqual(s.historyRemovals, [[s.root, 'sdkPathHistory', history]]);
+  assert.equal(s.sdkPath, s.envSdk);
+  assert.deepEqual(s.sdkHistory, []);
 });

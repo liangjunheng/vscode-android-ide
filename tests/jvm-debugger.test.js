@@ -50,7 +50,7 @@ function fixture(options = {}) {
       },
     },
     // 功能：按会话项目根提供受控 JDK；输入显式根、工作区根或 undefined；输出路径并记录根；验证：项目隔离和 descriptor 全部用例。
-    '../../gradleJavaHome': { GradleJdkError: FixtureJdkError, requireGradleJavaRuntime(projectRoot) {
+    '../../android-compiler/gradleJavaHome': { GradleJdkError: FixtureJdkError, requireGradleJavaRuntime(projectRoot) {
       f.projectRoots.push(projectRoot);
       const home = options.homeForRoot ? options.homeForRoot(projectRoot) : f.home;
       f.homes.push(home);
@@ -289,7 +289,7 @@ test('the selected JDK must provide Java 17 and jdk.jdi without invoking shells'
   for (const [version, jdi, accepted] of [[8, true, false], [17, false, false], [17, true, true], [21, true, true]]) {
     const module = { exports: {} }, calls = [];
     const deps = {
-      '../../gradleJavaHome': { GRADLE_JAVA_HOME_CONFIG: '.vscode/android-ide.local.json: gradle.java.home', GradleJdkError: class extends Error {} },
+      '../../android-compiler/gradleJavaHome': { GRADLE_JDK_HOME_CONFIG: '.vscode/android-ide.local.json: gradleJdkHome', GradleJdkError: class extends Error {} },
       'node:child_process': { execFile(command, args, options, callback) {
         calls.push({ command, args: Array.from(args), shell: options.shell });
         callback(null, args[0] === '-version' ? '' : jdi ? `jdk.jdi@${version}` : 'java.base@17', args[0] === '-version' ? `openjdk version "${version}.0.1"` : '');
@@ -307,7 +307,7 @@ test('the selected JDK must provide Java 17 and jdk.jdi without invoking shells'
       assert.equal(calls.length, 2);
     } else await assert.rejects(verifyDebuggerJava(java), error => {
       assert.match(error.message, version < 17 ? /JDK 17/ : /jdk\.jdi/);
-      assert.ok(error.message.includes(deps['../../gradleJavaHome'].GRADLE_JAVA_HOME_CONFIG));
+      assert.ok(error.message.includes(deps['../../android-compiler/gradleJavaHome'].GRADLE_JDK_HOME_CONFIG));
       assert.ok(error.message.includes(java));
       return true;
     });

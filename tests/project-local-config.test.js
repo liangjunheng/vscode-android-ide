@@ -107,9 +107,9 @@ test('invalid objects and non-string path fields are rejected with field diagnos
   const reader = loadReader();
   const invalid = [null, [], 'sdk', 42, true].map(value => [value, 'config']);
   for (const value of [null, [], 'debugger', 42, false]) invalid.push([{ debugger: value }, 'debugger']);
-  for (const key of ['sdkPath', 'gradleJavaHome', 'scrcpyPath', 'downloadDirectory', 'adbPath', 'ndkPath']) {
+  for (const key of ['sdkPath', 'gradleJdkHome', 'scrcpyPath', 'downloadDirectory', 'adbPath', 'ndkPath']) {
     for (const value of [null, false, 1, [], {}]) {
-      invalid.push([['sdkPath', 'gradleJavaHome', 'scrcpyPath', 'downloadDirectory'].includes(key) ? { [key]: value } : { debugger: { [key]: value } }, key]);
+      invalid.push([['sdkPath', 'gradleJdkHome', 'scrcpyPath', 'downloadDirectory'].includes(key) ? { [key]: value } : { debugger: { [key]: value } }, key]);
     }
   }
   for (const [config, field] of invalid) {
@@ -152,9 +152,9 @@ test('relative and absolute paths preserve Unicode and spaces for every supporte
   const relative = '本机 工具/工具 路径';
   const absolute = path.join(p.root, '绝对 工具', '..', '保留 路径');
   for (const value of [relative, absolute, '../共享 工具']) {
-    writeConfig(p, { sdkPath: value, gradleJavaHome: value, scrcpyPath: value, downloadDirectory: value, debugger: { adbPath: value, ndkPath: value } });
+    writeConfig(p, { sdkPath: value, gradleJdkHome: value, scrcpyPath: value, downloadDirectory: value, debugger: { adbPath: value, ndkPath: value } });
     const expected = path.isAbsolute(value) ? value : path.resolve(p.root, value);
-    assert.deepEqual(reader.read(p.root), { sdkPath: expected, gradleJavaHome: expected, scrcpyPath: expected, downloadDirectory: expected, debugger: { adbPath: expected, ndkPath: expected } });
+    assert.deepEqual(reader.read(p.root), { sdkPath: expected, gradleJdkHome: expected, scrcpyPath: expected, downloadDirectory: expected, debugger: { adbPath: expected, ndkPath: expected } });
   }
   // 不规范化绝对路径中的点段，也不去掉非空路径首尾可能有意义的空格。
   const preserved = p.root + path.sep + '工具' + path.sep + '..' + path.sep + 'adb';
@@ -232,6 +232,22 @@ test('workspace selection supports active, sole, absent, and ambiguous multi-roo
  * 预期结果：只改确认字段，不读取VS Code设置；失败不把原文件改成空配置。
  * 判据：磁盘JSON、原文、根身份与取消结果精确匹配。
  */
+test('历史字段严格读取并拒绝非字符串数组', t => {
+  const p = projectFixture(t);
+  const reader = loadReader();
+  writeConfig(p, { sdkPathHistory: ['sdk/one', '../sdk/two'], gradleJdkHomeHistory: ['jdk/one'] });
+  assert.deepEqual(reader.read(p.root), {
+    sdkPathHistory: [path.resolve(p.root, 'sdk/one'), path.resolve(p.root, '../sdk/two')],
+    gradleJdkHomeHistory: [path.resolve(p.root, 'jdk/one')],
+  });
+  for (const key of ['sdkPathHistory', 'gradleJdkHomeHistory']) {
+    for (const value of [null, 'path', [1], {}]) {
+      writeConfig(p, { [key]: value });
+      assert.throws(() => reader.read(p.root), new RegExp(`${key} must be a string array`));
+    }
+  }
+});
+
 test('confirmed SDK and JDK saves preserve other raw fields and reject invalid existing JSON', async t => {
   const p = projectFixture(t);
   const original = { scrcpyPath: 'relative/scrcpy', downloadDirectory: '../downloads', debugger: { ndkPath: '../ndk', symbolSearchPaths: ['obj'] } };
@@ -241,17 +257,41 @@ test('confirmed SDK and JDK saves preserve other raw fields and reject invalid e
   vm.runInNewContext(code, { module, exports: module.exports, require: id => id === 'vscode' ? vscode : require(id) });
   const api = module.exports;
   await api.saveProjectLocalPath(p.root, 'sdkPath', path.join(p.root, 'sdk'));
-  await api.saveProjectLocalPath(p.root, 'gradleJavaHome', path.join(p.root, 'jdk'));
-  assert.deepEqual(JSON.parse(fs.readFileSync(p.filename, 'utf8')), { ...original, sdkPath: path.join(p.root, 'sdk'), gradleJavaHome: path.join(p.root, 'jdk') });
-  assert.equal(api.readProjectLocalConfig(p.root).gradleJavaHome, path.join(p.root, 'jdk'));
+  await api.saveProjectLocalPath(p.root, 'gradleJdkHome', path.join(p.root, 'jdk'));
+  assert.deepEqual(JSON.parse(fs.readFileSync(p.filename, 'utf8')), { ...original, sdkPath: path.join(p.root, 'sdk'), gradleJdkHome: path.join(p.root, 'jdk') });
+  assert.equal(api.readProjectLocalConfig(p.root).gradleJdkHome, path.join(p.root, 'jdk'));
   const before = fs.readFileSync(p.filename, 'utf8');
   await api.saveProjectLocalPath(p.root, 'sdkPath', path.join(p.root, 'sdk'));
   assert.equal(fs.readFileSync(p.filename, 'utf8'), before);
   fs.writeFileSync(p.filename, '{ broken');
   await assert.rejects(api.saveProjectLocalPath(p.root, 'sdkPath', path.join(p.root, 'other')), /invalid JSON/);
   assert.equal(fs.readFileSync(p.filename, 'utf8'), '{ broken');
+  await assert.rejects(api.saveProjectLocalPath(p.root, 'gradleJavaHome', path.join(p.root, 'other')), /Unsupported local path field/);
+  await assert.rejects(api.saveProjectLocalHistory(p.root, 'gradleJavaHomeHistory', path.join(p.root, 'other')), /Unsupported local path field/);
   vscode.workspace.isTrusted = false;
   await assert.rejects(api.saveProjectLocalPath(p.root, 'sdkPath', path.join(p.root, 'other')), /not trusted/);
+});
+
+test('历史追加去重和删除保持当前路径及并列字段', async t => {
+  const p = projectFixture(t);
+  const original = { sdkPath: path.join(p.root, 'current-sdk'), gradleJdkHome: path.join(p.root, 'current-jdk'), scrcpyPath: 'tools/scrcpy' };
+  writeConfig(p, original);
+  const module = { exports: {} };
+  const vscode = { workspace: { isTrusted: true }, window: {} };
+  vm.runInNewContext(code, { module, exports: module.exports, process, require: id => id === 'vscode' ? vscode : require(id) });
+  const api = module.exports;
+  const first = path.join(p.root, 'history-sdk');
+  const second = path.join(p.root, 'history-jdk');
+  await api.saveProjectLocalHistory(p.root, 'sdkPathHistory', first);
+  await api.saveProjectLocalHistory(p.root, 'sdkPathHistory', first.toUpperCase());
+  await api.saveProjectLocalHistory(p.root, 'gradleJdkHomeHistory', second);
+  assert.deepEqual(JSON.parse(fs.readFileSync(p.filename, 'utf8')), { ...original, sdkPathHistory: [first], gradleJdkHomeHistory: [second] });
+  await api.removeProjectLocalHistory(p.root, 'sdkPathHistory', first);
+  const after = JSON.parse(fs.readFileSync(p.filename, 'utf8'));
+  assert.equal(after.sdkPath, original.sdkPath);
+  assert.equal(after.gradleJdkHome, original.gradleJdkHome);
+  assert.deepEqual(after.sdkPathHistory, []);
+  assert.deepEqual(after.gradleJdkHomeHistory, [second]);
 });
 
 // 使用真实目录读取错误和明确EACCES/EIO替身，验证只有ENOENT被当成缺失，其他错误携带cause。

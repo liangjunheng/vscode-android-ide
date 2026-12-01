@@ -3,12 +3,12 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { projectLocalRoot, readProjectLocalConfig, saveProjectLocalPath, selectProjectLocalRoot } from '../projectLocalConfig';
+import { projectLocalRoot, readProjectLocalConfig, removeProjectLocalHistory, saveProjectLocalHistory, saveProjectLocalPath, selectProjectLocalRoot } from '../projectLocalConfig';
 
-type JdkPickItem = vscode.QuickPickItem & ({ javaHome: string } | { action: 'input' | 'browse' });
+type JdkPickItem = vscode.QuickPickItem & ({ javaHome: string } | { action: 'browse' | 'removeHistory'; historyPath?: string });
 
-export const GRADLE_JAVA_HOME_CONFIG = 'gradleJavaHome';
-const CONFIG_SOURCE = '.vscode/android-ide.local.json: gradleJavaHome';
+export const GRADLE_JDK_HOME_CONFIG = 'gradleJdkHome';
+const CONFIG_SOURCE = '.vscode/android-ide.local.json: gradleJdkHome';
 const MISSING_JAVA_HOME = `Neither ${CONFIG_SOURCE} nor JAVA_HOME is set. Select a JDK in Gradle JDK Setting.`;
 type JavaHomeSelection = { home: unknown; source: string };
 export type GradleJavaRuntime = { home: string; java: string };
@@ -34,7 +34,7 @@ export function classifyGradleJdkError(error: unknown): unknown {
 
 /**
  * 功能：为内置 Java 进程解析唯一的有效 JDK。
- * 输入：当前项目本机 JSON；只有 gradleJavaHome 未设置时读取宿主继承的 JAVA_HOME。
+ * 输入：当前项目本机 JSON；只有 gradleJdkHome 未设置时读取宿主继承的 JAVA_HOME。
  * 输出：绝对 JDK 根目录及其 Java 可执行文件；无效路径报英文错误，不改用其他 JVM。
  * 验证：node --test tests/gradle-java-home.test.js tests/android-build.test.js tests/jvm-debugger.test.js。
  */
@@ -87,44 +87,53 @@ export async function ensureGradleJavaHome(reportMissing: (error: GradleJdkError
   const current = effectiveJavaHome(root);
   if (current) { resolveJavaRuntime(current); return; }
   reportMissing(new GradleJdkError(MISSING_JAVA_HOME));
-  await chooseAndSaveGradleJavaHome(root);
+  await chooseAndSaveGradleJavaHome(root, undefined, readProjectLocalConfig(root).gradleJdkHomeHistory ?? []);
 }
 
 /**
  * 功能：打开 Gradle JDK 选择器，供用户查看或更改本扩展的设置。
  * 输入：当前项目根；未明确时先选择唯一工作区。
- * 输出：可用的当前路径带靶子图标置顶，随后是手动输入和浏览文件夹；JDK 路径项显示可读取的版本号，确认有效路径后保存，取消不写入。
+ * 输出：可用的当前路径带靶子图标置顶，随后是浏览文件夹和自动发现项；JDK 路径项显示可读取的版本号，确认有效路径后保存，取消不写入。
  * 验证：node --test tests/gradle-java-home.test.js 的版本描述、排序、目录浏览、校验与保存用例。
  */
 export async function selectGradleJavaHome(projectRoot?: string): Promise<void> {
   const root = await selectProjectLocalRoot(projectRoot);
   if (root !== undefined) {
     const selected = effectiveJavaHome(root);
-    await chooseAndSaveGradleJavaHome(root, selected && isUsableJavaHome(selected) ? selected : undefined);
+    await chooseAndSaveGradleJavaHome(root, selected && isUsableJavaHome(selected) ? selected : undefined, readProjectLocalConfig(root).gradleJdkHomeHistory ?? []);
   }
 }
 
 /**
  * 功能：共享初始化与菜单的 JDK 选择及项目保存。
- * 输入：明确项目根和可选当前 JDK；目录可由自动候选、手动输入或文件夹浏览提供。
+ * 输入：明确项目根和可选当前 JDK；目录可由自动候选或文件夹浏览提供。
  * 输出：只保存用户确认且通过校验的路径，保留文件中其他字段。
  * 验证：node --test tests/gradle-java-home.test.js。
  */
-async function chooseAndSaveGradleJavaHome(root: string, current?: JavaHomeSelection): Promise<void> {
-  const selected = await pickJavaHome(path.join(os.homedir(), '.jdks'), current);
+type JdkChoice = { home: string; saveHistory: boolean };
+
+/**
+ * 功能：共享初始化与菜单的 JDK 选择及项目保存。
+ * 输入：明确项目根、可选当前 JDK 和已保存历史；目录可由自动候选或文件夹浏览提供。
+ * 输出：只保存用户确认且通过校验的路径；浏览确认的路径同时写入项目历史，保留文件中其他字段。
+ * 验证：node --test tests/gradle-java-home.test.js。
+ */
+async function chooseAndSaveGradleJavaHome(root: string, current?: JavaHomeSelection, history: string[] = []): Promise<void> {
+  const selected = await pickJavaHome(path.join(os.homedir(), '.jdks'), current, history, root);
   if (selected) {
-    const runtime = resolveJavaRuntime({ home: selected, source: CONFIG_SOURCE });
-    await saveProjectLocalPath(root, 'gradleJavaHome', runtime.home);
+    const runtime = resolveJavaRuntime({ home: selected.home, source: CONFIG_SOURCE });
+    await saveProjectLocalPath(root, 'gradleJdkHome', runtime.home);
+    if (selected.saveHistory) await saveProjectLocalHistory(root, 'gradleJdkHomeHistory', runtime.home);
   }
 }
 
 /**
  * 功能：解释项目本机 JDK 和宿主默认值，不访问旧 VS Code 路径设置。
- * 输入：明确项目根；输出项目 gradleJavaHome 优先，未配置时使用 JAVA_HOME。
+ * 输入：明确项目根；输出项目 gradleJdkHome 优先，未配置时使用 JAVA_HOME。
  * 验证：tests/gradle-java-home.test.js 的项目隔离、默认值和非法配置用例。
  */
 function effectiveJavaHome(projectRoot?: string): JavaHomeSelection | undefined {
-  const explicit = readProjectLocalConfig(projectRoot).gradleJavaHome;
+  const explicit = readProjectLocalConfig(projectRoot).gradleJdkHome;
   if (explicit !== undefined) return { home: explicit, source: CONFIG_SOURCE };
   const inherited = process.env.JAVA_HOME?.trim();
   return inherited ? { home: inherited, source: 'JAVA_HOME' } : undefined;
@@ -142,26 +151,24 @@ function isUsableJavaHome({ home, source }: JavaHomeSelection): boolean {
 }
 
 /**
- * 功能：从 .jdks 一级子目录、手动输入项和文件夹浏览项中选择 Gradle JDK。
+ * 功能：从 .jdks 一级子目录和文件夹浏览项中选择 Gradle JDK。
  * 输入：JDK 根目录和可选当前 JDK；目录不存在时按无自动候选处理，其他读取错误继续抛出。
- * 输出：当前路径置顶并带靶子图标，其后是手动输入和浏览文件夹；没有当前路径时两个操作项前移。自动候选按名称排序，所有路径项均展示可读取的 JDK 版本号，操作项不展示版本。失焦关闭遵循 VS Code 的 closeOnFocusLost 设置，取消或输入空值时返回 undefined。
- * 验证：node --test tests/gradle-java-home.test.js 的当前标记、浏览项、版本描述、来源详情、手动输入排序、失焦配置和取消场景。
+ * 输出：当前路径置顶并带靶子图标，浏览文件夹排在操作项位置；自动候选按名称排序，所有路径项均展示可读取的 JDK 版本号。失焦关闭遵循 VS Code 的 closeOnFocusLost 设置，取消时返回 undefined。
+ * 验证：node --test tests/gradle-java-home.test.js 的当前标记、浏览项、版本描述、来源详情、操作项顺序、失焦配置和取消场景。
  */
-async function pickJavaHome(jdksDirectory: string, current?: JavaHomeSelection): Promise<string | undefined> {
+async function pickJavaHome(jdksDirectory: string, current?: JavaHomeSelection, history: string[] = [], root?: string): Promise<JdkChoice | undefined> {
   const candidates: JdkPickItem[] = [];
   const currentHome = typeof current?.home === 'string' ? current.home : undefined;
+  const pathKey = (value: string): string => process.platform === 'win32' ? value.toLowerCase() : value;
   if (currentHome !== undefined) {
     candidates.push({
       label: `$(target) ${currentHome}`,
       description: await readJavaVersion(currentHome),
-      detail: current?.source === 'JAVA_HOME' ? 'Source: JAVA_HOME' : 'Source: .vscode/android-ide.local.json · gradleJavaHome',
+      detail: current?.source === 'JAVA_HOME' ? 'Source: JAVA_HOME' : 'Source: .vscode/android-ide.local.json · gradleJdkHome',
       javaHome: currentHome,
     });
   }
-  candidates.push(
-    { label: 'Enter a JDK path manually', detail: 'Source: Manual input', action: 'input' },
-    { label: 'Browse for a JDK folder', detail: 'Source: Folder picker', action: 'browse' },
-  );
+  candidates.push({ label: 'Browse for a JDK folder', detail: 'Source: Folder picker', action: 'browse' });
   try {
     const entries = await fs.readdir(jdksDirectory, { withFileTypes: true });
     for (const entry of entries.filter(entry => entry.isDirectory()).sort((left, right) => left.name.localeCompare(right.name))) {
@@ -172,10 +179,22 @@ async function pickJavaHome(jdksDirectory: string, current?: JavaHomeSelection):
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
+  const known = new Set(candidates.filter((item): item is JdkPickItem & { javaHome: string } => 'javaHome' in item).map(item => pathKey(item.javaHome)));
+  for (const value of history.filter(value => !known.has(pathKey(value)))) {
+    candidates.push({ label: value, description: await readJavaVersion(value), detail: 'Source: Saved history', javaHome: value });
+  }
+  if (history.length) candidates.push({ label: 'Delete a saved JDK path', detail: 'Source: Saved history', action: 'removeHistory' });
 
-  const picked = await vscode.window.showQuickPick(candidates, { title: 'Select the JDK for Gradle', placeHolder: 'Select a JDK from ~/.jdks, browse for a folder, or enter a path manually', ignoreFocusOut: false });
+  const picked = await vscode.window.showQuickPick(candidates, { title: 'Select the JDK for Gradle', placeHolder: 'Select a detected JDK, saved history, or browse for a JDK folder', ignoreFocusOut: false });
   if (!picked) return undefined;
-  if ('javaHome' in picked) return picked.javaHome;
+  if ('javaHome' in picked) return { home: picked.javaHome, saveHistory: false };
+  if (picked.action === 'removeHistory' && root) {
+    const removable = history.map(value => ({ label: value, detail: 'Source: Saved history', action: 'removeHistory' as const, historyPath: value }));
+    const remove = await vscode.window.showQuickPick(removable, { title: 'Delete a saved JDK path', placeHolder: 'Select a saved path to delete', ignoreFocusOut: false });
+    if (!remove?.historyPath) return undefined;
+    await removeProjectLocalHistory(root, 'gradleJdkHomeHistory', remove.historyPath);
+    return pickJavaHome(jdksDirectory, current, history.filter(value => pathKey(value) !== pathKey(remove.historyPath!)), root);
+  }
   if (picked.action === 'browse') {
     const selected = (await vscode.window.showOpenDialog({
       title: 'Select the JDK home directory',
@@ -184,10 +203,9 @@ async function pickJavaHome(jdksDirectory: string, current?: JavaHomeSelection):
       canSelectMany: false,
       defaultUri: currentHome === undefined ? undefined : vscode.Uri.file(currentHome),
     }))?.[0]?.fsPath;
-    return selected === undefined ? undefined : resolveJdkHome(selected, path.basename(selected));
+    return selected === undefined ? undefined : { home: await resolveJdkHome(selected, path.basename(selected)), saveHistory: true };
   }
-  const input = await vscode.window.showInputBox({ title: 'Enter a JDK path', prompt: 'Enter the JDK home directory path', placeHolder: 'For example, C:\\Program Files\\Java\\jdk-17', ignoreFocusOut: false });
-  return input?.trim() || undefined;
+  return undefined;
 }
 
 /**

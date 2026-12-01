@@ -2,10 +2,10 @@
  * 功能点：Gradle/JVM 项目本机 JDK 配置、默认环境与菜单保存。
  * 受影响对象：android-compiler/gradleJavaHome.ts、GradleJdkError 与项目路径保存边界。
  * 复现路径：Node>=22，内存加载真实模块，模拟设置及缺失 JDK 引导；注入项目配置、JAVA_HOME、扫描目录、release 文件，以及文件夹选择或取消结果。
- * 测试范围：当前项及扫描项的版本描述、版本缺失或读取失败、操作项顺序、文件夹对话框参数、普通路径和 macOS bundle 校验与保存，及项目隔离、失焦选项和运行时错误回归。
+ * 测试范围：当前项及扫描项的版本描述、版本缺失或读取失败、浏览项顺序、文件夹对话框参数、普通路径和 macOS bundle 校验与保存，及项目隔离、失焦选项和运行时错误回归。
  * 执行入口：node --test tests/gradle-java-home.test.js。
- * 预期结果：可读取的版本仅出现在实际 JDK 项，无版本不猜测且不阻断选择；有当前项时浏览排第三，否则排第二；取消不写入，合法目录保存后置顶。
- * 判据：顺序、标签、版本原文、来源、对话框参数、精确读写路径及错误匹配断言；不执行 Java，原生文件对话框和图标渲染不在模拟测试范围。
+ * 预期结果：可读取的版本仅出现在实际 JDK 项，无版本不猜测且不阻断选择；菜单不包含手动输入项，有当前项时浏览排第二，否则排第一；取消不写入，合法目录保存后置顶。
+ * 判据：顺序、无手动输入项、标签、版本原文、来源、对话框参数、精确读写路径及错误匹配断言；不执行 Java，原生文件对话框和图标渲染不在模拟测试范围。
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -16,7 +16,7 @@ const { transformSync } = require('esbuild');
 
 /** 功能：加载真实 JDK 模块并隔离宿主；输入候选和错误；输出 API 与只读/保存账本；验证：本文件。 */
 function fixture(options = {}) {
-  const state = { project: 'C:/project', local: new Map(), saves: [], picks: [], errors: [], entries: [],
+  const state = { project: 'C:/project', local: new Map(), histories: new Map(), saves: [], historySaves: [], historyRemovals: [], picks: [], errors: [], entries: [],
     releases: new Map([['C:/system-jdk/release', 'JAVA_VERSION="17.0.19"\n'], ['C:/Users/tester/.jdks/zulu/release', 'JAVA_VERSION="21.0.6"\n']]),
     releaseReads: [], dialogs: [], bundleHomes: new Set(), warnings: [], ...options };
   const module = { exports: {} };
@@ -51,8 +51,10 @@ function fixture(options = {}) {
       if (id === '../projectLocalConfig') return {
         projectLocalRoot: root => root ?? state.project,
         selectProjectLocalRoot: async root => state.cancelProject ? undefined : root ?? state.project,
-        readProjectLocalConfig: root => ({ gradleJavaHome: state.local.get(root ?? state.project) }),
+        readProjectLocalConfig: root => ({ gradleJdkHome: state.local.get(root ?? state.project), gradleJdkHomeHistory: state.histories.get(root ?? state.project) ?? [] }),
         async saveProjectLocalPath(root, key, value) { if (state.writeError) throw state.writeError; state.saves.push([root, key, value]); state.local.set(root, value); },
+        async saveProjectLocalHistory(root, key, value) { if (state.writeError) throw state.writeError; state.historySaves.push([root, key, value]); const history = state.histories.get(root) ?? []; if (!history.includes(value)) history.push(value); state.histories.set(root, history); },
+        async removeProjectLocalHistory(root, key, value) { state.historyRemovals.push([root, key, value]); state.histories.set(root, (state.histories.get(root) ?? []).filter(item => item !== value)); },
       };
       throw new Error('未声明依赖：' + id);
     },
@@ -70,13 +72,10 @@ test('项目 JDK 优先且各根独立，未设置时使用 JAVA_HOME 并不写�
   assert.deepEqual(f.state.picks, []); assert.deepEqual(f.state.saves, []);
 });
 
-test('当前项置顶，手动输入和浏览紧随其后，路径项显示版本而非说明或目录', async () => {
+test('当前项置顶，浏览紧随其后，路径项显示版本而非说明或目录', async () => {
   const f = fixture({ javaHome: 'C:/system-jdk', entries: [{ name: 'zulu', isDirectory: () => true }] });
   await f.api.selectGradleJavaHome('C:/chosen');
-  const [current, manual, browse, discovered] = f.state.picks[0];
-  assert.equal(manual.label, 'Enter a JDK path manually');
-  assert.equal(manual.description, undefined);
-  assert.equal(manual.detail, 'Source: Manual input');
+  const [current, browse, discovered] = f.state.picks[0];
   assert.equal(browse.label, 'Browse for a JDK folder');
   assert.equal(browse.description, undefined);
   assert.equal(browse.detail, 'Source: Folder picker');
@@ -88,24 +87,26 @@ test('当前项置顶，手动输入和浏览紧随其后，路径项显示版�
   assert.equal(discovered.detail, 'Source: C:\\Users\\tester\\.jdks');
   assert.deepEqual(f.state.releaseReads, ['C:\\system-jdk\\release', 'C:\\Users\\tester\\.jdks\\zulu\\release']);
   f.state.choose = items => items[1];
+  f.state.browse = undefined;
   await f.api.selectGradleJavaHome('C:/chosen');
   assert.deepEqual(f.state.saves, []);
-  f.state.input = '  D:/Java/jdk-21  ';
+  f.state.browse = 'D:/Java/jdk-21';
+  f.state.releases.set('D:/Java/jdk-21/release', 'JAVA_VERSION="21.0.6"\n');
   await f.api.selectGradleJavaHome('C:/chosen');
-  assert.deepEqual(f.state.saves, [['C:/chosen', 'gradleJavaHome', 'D:\\Java\\jdk-21']]);
+  assert.deepEqual(f.state.saves, [['C:/chosen', 'gradleJdkHome', 'D:\\Java\\jdk-21']]);
   f.state.choose = undefined;
   await f.api.selectGradleJavaHome('C:/chosen');
   const updated = f.state.picks.at(-1)[0];
   assert.equal(updated.label, '$(target) D:\\Java\\jdk-21');
-  assert.equal(updated.description, undefined);
-  assert.equal(updated.detail, 'Source: .vscode/android-ide.local.json · gradleJavaHome');
+  assert.equal(updated.description, '21.0.6');
+  assert.equal(updated.detail, 'Source: .vscode/android-ide.local.json · gradleJdkHome');
   assert.equal(f.state.saves.length, 1);
 });
 
 test('缺失 JDK 引导选择，缺失根或项目选择取消均不保存', async () => {
   const f = fixture();
   await f.api.ensureGradleJavaHome(error => f.state.errors.push(error.message));
-  assert.match(f.state.errors[0], /gradleJavaHome.*JAVA_HOME/);
+  assert.match(f.state.errors[0], /gradleJdkHome.*JAVA_HOME/);
   f.state.project = undefined;
   const count = f.state.picks.length;
   await f.api.ensureGradleJavaHome(() => assert.fail('无根不引导'));
@@ -122,7 +123,7 @@ test('显式无效 JDK 不回落，权限与保存错误传播', async () => {
   assert.throws(() => f.api.requireGradleJavaRuntime(), /not found/);
   f.state.missing = false; f.state.statError = new Error('denied');
   assert.throws(() => f.api.requireGradleJavaRuntime(), error => error.cause === f.state.statError);
-  f.state.statError = undefined; f.state.choose = items => items[1]; f.state.input = 'C:/new'; f.state.writeError = new Error('read-only');
+  f.state.statError = undefined; f.state.choose = items => items[1]; f.state.browse = 'C:/new'; f.state.writeError = new Error('read-only');
   await assert.rejects(f.api.selectGradleJavaHome(), /read-only/);
 });
 
@@ -131,8 +132,7 @@ test('失效项目 JDK 不标记当前，也不回落到 JAVA_HOME', async () =>
   f.state.local.set('C:/project', 'C:/missing');
   f.state.missing = true;
   await f.api.selectGradleJavaHome('C:/project');
-  const manual = f.state.picks[0].find(item => item.label === 'Enter a JDK path manually');
-  assert.equal(manual.detail, 'Source: Manual input');
+  assert.equal(f.state.picks[0][0].label, 'Browse for a JDK folder');
   assert.equal(f.state.picks[0].some(item => item.label.startsWith('$(target) ')), false);
 });
 
@@ -141,19 +141,17 @@ test('有效项目 JDK 优先于 JAVA_HOME 并标记实际使用路径', async (
   f.state.local.set('C:/project', 'C:/project-jdk');
   await f.api.selectGradleJavaHome('C:/project');
   assert.equal(f.state.picks[0][0].label, '$(target) C:/project-jdk');
-  assert.equal(f.state.picks[0][0].detail, 'Source: .vscode/android-ide.local.json · gradleJavaHome');
+  assert.equal(f.state.picks[0][0].detail, 'Source: .vscode/android-ide.local.json · gradleJdkHome');
 });
 
-test('无当前项时手动输入和浏览排前，候选按名称排序且扫描目录的权限错误继续抛出', async () => {
+test('无当前项时浏览排前，候选按名称排序且扫描目录的权限错误继续抛出', async () => {
   const f = fixture({ entries: ['zulu', 'adoptium'].map(name => ({ name, isDirectory: () => true })) });
   await f.api.selectGradleJavaHome();
-  assert.equal(f.state.picks[0][0].label, 'Enter a JDK path manually');
-  assert.equal(f.state.picks[0][0].detail, 'Source: Manual input');
-  assert.equal(f.state.picks[0][1].label, 'Browse for a JDK folder');
-  assert.equal(f.state.picks[0][1].detail, 'Source: Folder picker');
-  assert.equal(f.state.picks[0][2].label, 'adoptium');
-  assert.equal(f.state.picks[0][3].label, 'zulu');
-  assert.deepEqual([...f.state.picks[0].map(item => item.detail)], ['Source: Manual input', 'Source: Folder picker', 'Source: C:\\Users\\tester\\.jdks', 'Source: C:\\Users\\tester\\.jdks']);
+  assert.equal(f.state.picks[0][0].label, 'Browse for a JDK folder');
+  assert.equal(f.state.picks[0][0].detail, 'Source: Folder picker');
+  assert.equal(f.state.picks[0][1].label, 'adoptium');
+  assert.equal(f.state.picks[0][2].label, 'zulu');
+  assert.deepEqual([...f.state.picks[0].map(item => item.detail)], ['Source: Folder picker', 'Source: C:\\Users\\tester\\.jdks', 'Source: C:\\Users\\tester\\.jdks']);
   f.state.readError = Object.assign(new Error('directory denied'), { code: 'EACCES' });
   await assert.rejects(f.api.selectGradleJavaHome(), /directory denied/);
 });
@@ -174,7 +172,7 @@ test('浏览 JDK 文件夹取消不保存，选择后复用现有校验和保存
   f.state.browse = 'D:/Java/jdk-21';
   f.state.releases.set('D:/Java/jdk-21/release', 'JAVA_VERSION="21.0.6"\n');
   await f.api.selectGradleJavaHome('C:/project');
-  assert.deepEqual(f.state.saves, [['C:/project', 'gradleJavaHome', 'D:\\Java\\jdk-21']]);
+  assert.deepEqual(f.state.saves, [['C:/project', 'gradleJdkHome', 'D:\\Java\\jdk-21']]);
   f.state.choose = undefined;
   await f.api.selectGradleJavaHome('C:/project');
   assert.equal(f.state.picks.at(-1)[0].label, '$(target) D:\\Java\\jdk-21');
@@ -186,13 +184,33 @@ test('缺失 JDK 引导允许浏览 bundle 并保存实际 Home，扫描项也�
   const home = bundle + '\\Contents\\Home';
   const f = fixture({ entries: [{ name: 'Custom.jdk', isDirectory: () => true }], bundleHomes: new Set([home]), browse: bundle });
   f.state.releases.set(home.replaceAll('\\', '/') + '/release', 'IMPLEMENTOR="Vendor"\r\nJAVA_VERSION="26-ea+7"\r\n');
-  f.state.choose = items => items[1];
+  f.state.choose = items => items[0];
   await f.api.ensureGradleJavaHome(error => f.state.errors.push(error.message));
   assert.equal(f.state.errors.length, 1);
   assert.equal(f.state.dialogs[0].defaultUri, undefined);
-  assert.equal(f.state.picks[0][2].description, '26-ea+7');
+  assert.equal(f.state.picks[0][1].description, '26-ea+7');
   assert.deepEqual(f.state.releaseReads, [home + '\\release']);
-  assert.deepEqual(f.state.saves, [['C:/project', 'gradleJavaHome', home]]);
+  assert.deepEqual(f.state.saves, [['C:/project', 'gradleJdkHome', home]]);
+});
+
+test('JDK 历史可再次选择并可删除，删除不改变当前路径', async () => {
+  const f = fixture({ javaHome: 'C:/system-jdk' });
+  const history = 'D:/Java/jdk-history';
+  f.state.histories.set('C:/project', [history]);
+  f.state.releases.set(history + '/release', 'JAVA_VERSION="21.0.6"\n');
+  f.state.choose = items => items.find(item => item.javaHome === history);
+  await f.api.selectGradleJavaHome('C:/project');
+  assert.deepEqual(f.state.saves, [['C:/project', 'gradleJdkHome', 'D:\\Java\\jdk-history']]);
+  assert.deepEqual(f.state.historySaves, []);
+  f.state.choose = (() => {
+    let step = 0;
+    return items => step++ === 0 ? items.find(item => item.action === 'removeHistory') : step === 2 ? items.find(item => item.historyPath === history) : undefined;
+  })();
+  f.state.local.set('C:/project', 'C:/system-jdk');
+  await f.api.selectGradleJavaHome('C:/project');
+  assert.deepEqual(f.state.historyRemovals, [['C:/project', 'gradleJdkHomeHistory', history]]);
+  assert.equal(f.state.local.get('C:/project'), 'C:/system-jdk');
+  assert.deepEqual(f.state.histories.get('C:/project'), []);
 });
 
 test('版本缺失、格式不符或读取失败时不猜测且不阻断候选', async () => {
@@ -201,7 +219,7 @@ test('版本缺失、格式不符或读取失败时不猜测且不阻断候选',
   f.state.releases.set('C:/Users/tester/.jdks/denied/release', denied);
   f.state.releases.set('C:/Users/tester/.jdks/no-version/release', 'JAVA_RUNTIME_VERSION="25.0.1"\n');
   await f.api.selectGradleJavaHome('C:/project');
-  const [current, , , ...discovered] = f.state.picks[0];
+  const [current, , ...discovered] = f.state.picks[0];
   assert.equal(current.description, '17.0.19');
   assert.deepEqual(discovered.map(item => [item.label, item.description]), [
     ['denied', undefined], ['jdk-24', undefined], ['no-version', undefined], ['zulu', '21.0.6'],

@@ -31,7 +31,7 @@ test('无 ABI 应用真实 Native 与 Dual 附加和精确回收', { skip: proce
   fs.copyFileSync(path.join(root, 'tests/fixtures/android-debugger/kotlin/app/src/main/java/dev/androidtools/kotlindebugfixture/DebugActivity.kt'), path.join(sources, 'DebugActivity.kt'));
   fs.writeFileSync(path.join(workspace, '.vscode/settings.json'), JSON.stringify({ 'android-ide.deviceViewMode': 'hidden', 'android-ide.mirrorVisible': false }));
   // 项目路径使用正式本机 JSON；隔离宿主不写旧 VS Code JDK 设置。
-  fs.writeFileSync(path.join(workspace, '.vscode/android-ide.local.json'), JSON.stringify({ sdkPath: sdk, gradleJavaHome: javaHome, debugger: { ndkPath: ndk } }, null, 2));
+  fs.writeFileSync(path.join(workspace, '.vscode/android-ide.local.json'), JSON.stringify({ sdkPath: sdk, gradleJdkHome: javaHome, debugger: { ndkPath: ndk } }, null, 2));
 
   /** 功能：执行已授权设备命令；输入参数；输出原始文本，非零退出保留失败；验证：前置与后置断言。 */
   const text = args => execFileSync(adb, ['-s', serial, ...args], { encoding: 'utf8', windowsHide: true, timeout: 10000 }).trim();
