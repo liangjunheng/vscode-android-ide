@@ -99,7 +99,8 @@ select:focus-visible,button:focus-visible{outline:1px solid var(--vscode-focusBo
 .build-view-separator{display:none}
 .build-view-modes{grid-area:views;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:2px;height:26px;min-width:0;width:82px}
 .build-view-modes button[aria-pressed="true"]{background:var(--vscode-toolbar-activeBackground,var(--vscode-list-inactiveSelectionBackground))}
-.build-view-modes button:disabled{color:var(--vscode-disabledForeground);background:transparent;cursor:default}
+/* 设备无在线选择时仅使用主题禁用色，不叠加通用按钮的透明度，保持右侧三个设备按钮清晰可辨。 */
+.build-view-modes button:disabled{color:var(--vscode-disabledForeground);background:transparent;cursor:default;opacity:1}
 #device-explorer[hidden]{display:none!important}
 #build-mirror[aria-pressed="true"]{background:var(--vscode-toolbar-activeBackground,var(--vscode-list-inactiveSelectionBackground))}
 body.mirror-hidden #wrap,body.mirror-hidden #bar,body.mirror-hidden #msg,body.mirror-hidden #empty{display:none}

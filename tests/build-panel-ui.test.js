@@ -810,6 +810,7 @@ test('build panel bridge routes selected serial and publishes snapshots', async 
   assert.match(css, /\.build-project-row,\.build-target-row\{[^}]*height:29px[^}]*border:1px solid/);
   assert.match(css, /\.build-target-line\{[^}]*grid-template-columns:minmax\(0,1fr\) 104px/);
   assert.match(css, /\.build-device-row\{[^}]*grid-template-columns:minmax\(0,1fr\) 82px/);
+  assert.match(css, /\.build-view-modes button:disabled\{[^}]*opacity:1/);
   assert.match(css, /#build-project::picker\(select\)\{position-anchor:--project-row;width:anchor-size\(width\)/);
   assert.match(css, /#build-target::picker\(select\)\{position-anchor:--variant-row;width:anchor-size\(width\)/);
   assert.match(css, /#tab\{[^}]*height:29px[^}]*border:1px solid var\(--vscode-dropdown-border[^}]*border-radius:4px/);
